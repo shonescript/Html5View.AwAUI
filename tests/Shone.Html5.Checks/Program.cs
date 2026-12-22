@@ -1,0 +1,164 @@
+using System.Globalization;
+using AwAUI;
+using AwAUI.Graphics;
+using AwAUI.Headless;
+using AwAUI.Platform;
+using AwAUI.Render;
+using AwAUI.Text.Testing;
+using AwAUI.UI;
+
+namespace Shone.Html5;
+
+internal static class Program
+{
+    private static int Main(string[] args)
+    {
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (Console.IsOutputRedirected) Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        try
+        {
+            if (args is ["--audit", var output])
+            {
+                BuildAudit.Run(output);
+                return 0;
+            }
+            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--audit report-directory]");
+            JauntChecks.Run();
+            CheckCanvas();
+            CheckViewport();
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+
+    private static void CheckCanvas()
+    {
+        using var dc = new DrawingContext();
+        var text = new TestTextEngine();
+        var context = new Canvas2DContext(dc, text, new Size(100, 100));
+        var canvas = new Canvas2D(context);
+        var buffer = canvas.Commands;
+        buffer.SetFillColor(Color.White);
+        for (int i = 0; i < 10_000; ++i) buffer.FillRect(i % 100, i / 100, 1, 1);
+        canvas.Flush();
+        canvas.Flush();
+        var list = dc.Finish();
+        var reader = list.GetReader();
+        int rects = 0;
+        while (reader.MoveNext())
+        {
+            Require(reader.Op == DrawOp.FillRects, "unexpected command in rectangle run");
+            rects += reader.GetRects().Length;
+        }
+        Require(rects == 10_000 && list.CommandCount <= 100 && buffer.CommandCount == 0, "rectangle batching");
+
+        dc.Reset();
+        // Exercise an explicit state barrier, a segment boundary, alpha accumulation and negative width.
+        using var reference = new DrawingContext();
+        var single = new Canvas2DContext(reference, text, new Size(100, 100));
+        single.FillStyle = new CanvasStyle(Color.White);
+        single.GlobalAlpha = .5f;
+        single.FillRect(0, 0, 60, 40);
+        single.FillRect(80, 0, -50, 40);
+        single.Save();
+        single.Translate(10, 45);
+        single.FillStyle = new CanvasStyle(Color.Black);
+        single.FillRect(0, 0, 15, 20);
+        single.Restore();
+        single.FillRect(10, 75, 20, 10);
+        buffer.SetGlobalAlpha(.5f);
+        buffer.FillRect(0, 0, 60, 40);
+        buffer.FillRect(80, 0, -50, 40);
+        buffer.Save();
+        buffer.Translate(10, 45);
+        buffer.SetFillColor(Color.Black);
+        canvas.Flush();
+        buffer.FillRect(0, 0, 15, 20);
+        buffer.Restore();
+        buffer.FillRect(10, 75, 20, 10);
+        canvas.Flush();
+        using var backend = new SoftwareRenderBackend();
+        using var target = backend.CreateOffscreenTarget(new PixelSize(100, 100), 1);
+        byte[] Pixels(DisplayList commands)
+        {
+            target.Render(commands, new RenderOptions(Color.Transparent));
+            var data = new byte[100 * 100 * 4];
+            target.ReadPixels(new PixelRect(0, 0, 100, 100), data, PixelFormat.Rgba8888);
+            return data;
+        }
+        byte[] result = Pixels(dc.Finish());
+        Require(result.AsSpan().SequenceEqual(Pixels(reference.Finish())), "batch pixels differ from single draws");
+        Require(result[3] is 127 or 128 && result[40 * 4 + 3] is 191 or 192, "overlap must blend twice");
+        Require(result[4 * (50 * 100 + 15)] == 0 && result[4 * (50 * 100 + 15) + 3] > 0, "translated black rectangle");
+        for (int i = 0; i < Canvas2DCommandBuffer.MaxCommands; i++) buffer.BeginPath();
+        bool rejected = false;
+        try { buffer.BeginPath(); }
+        catch (InvalidOperationException) { rejected = true; }
+        Require(rejected, "command limit");
+        buffer.Clear();
+        Console.WriteLine($"Canvas PASS: {rects} rectangles, {list.CommandCount} batch command(s), pixel diff=0, barriers, bounds.");
+    }
+
+    private static void CheckViewport()
+    {
+        var platform = new HeadlessPlatform();
+        using var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Size = new Size(320, 180) });
+        using var backend = new SoftwareRenderBackend();
+        using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher);
+        int step = 0, paints = 0;
+        using var session = new TrustedJauntSession(() => step, value => step = value);
+        var script = TrustedJauntSession.CompileTrusted("Promise.resolve().then(() => writeProbe(readProbe() + 1));");
+        var view = new Html5View
+        {
+            AdvanceScene = () =>
+            {
+                Require(session.TryPost(session.Generation, script), "post pointer turn");
+                session.RunNext();
+            },
+            RecordScene = (commands, size) =>
+            {
+                paints++;
+                // Same eight-bit marker and inverse used by the external WebView fixture.
+                float w = size.Width / 8, h = size.Height / 3;
+                for (int col = 0; col < 8; col++)
+                {
+                    bool bit = (step & (1 << col)) != 0;
+                    commands.SetFillColor(bit ? Color.White : Color.Black);
+                    commands.FillRect(col * w, 0, w, h);
+                    commands.SetFillColor(Color.Parse(col == step % 8 ? "#F89538" : "#13263C"));
+                    commands.FillRect(col * w, h, w, h);
+                    commands.SetFillColor(bit ? Color.Black : Color.White);
+                    commands.FillRect(col * w, 2 * h, w, h);
+                }
+            }
+        };
+        window.Show();
+        host.Mount(view);
+        platform.RunFrame();
+        Require(paints > 0 && FrameCheck.Inspect(window.Framebuffer!, 0, null).Verdict == FrameVerdict.Normal,
+            "initial headless frame");
+        for (int i = 1; i <= 8; i++)
+        {
+            window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, new Point(160, 90),
+                PointerButtons.Left, PointerButtons.Left, KeyModifiers.None, TimeSpan.FromMilliseconds(20 * i)));
+            window.SendPointer(new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1, new Point(160, 90),
+                PointerButtons.Left, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(20 * i + 5)));
+            platform.RunFrame();
+            var frame = FrameCheck.Inspect(window.Framebuffer!, i, i - 1);
+            Require(step == i && frame.Verdict == FrameVerdict.Normal, $"pointer -> Promise -> frame: step={step}, {frame}");
+        }
+        int settled = paints;
+        for (int i = 0; i < 3600; i++) platform.RunFrame();
+        Require(paints == settled, "idle viewport repainted");
+        Console.WriteLine("Headless PASS: 8 clicks -> Jaunt Promise -> 8 verified frame markers, 3600 idle ticks with no viewport paint.");
+    }
+
+    private static void Require(bool condition, string name)
+    {
+        if (!condition) throw new InvalidOperationException($"G1 check failed: {name}");
+    }
+}

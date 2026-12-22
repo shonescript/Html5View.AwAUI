@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Shone.Html5.Core/Shone.Html5.Core.csproj" />
+    <PackageReference Include="AwAUI.UI" Version="$(AwAUIVersion)" />
+    <InternalsVisibleTo Include="Shone.Html5.Checks" />
+    <InternalsVisibleTo Include="Shone.Html5.GpuProbe" />
+    <InternalsVisibleTo Include="Shone.Html5View.Demo" />
+    <None Update="Canvas2D/LICENSE" TargetPath="AwAUI.Canvas2D.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../external/Jaunt.X/LICENSE" TargetPath="Jaunt.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

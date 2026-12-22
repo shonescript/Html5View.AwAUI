@@ -1,0 +1,81 @@
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Text.Json;
+
+namespace Shone.Html5;
+
+// Inspect the built files without loading the demo, the WebView runtime or any target assembly.
+internal static class BuildAudit
+{
+    private const string JauntCommit = "8487f9c757f5eac30f07aa51fed157eb89fc4c42";
+
+    internal static void Run(string output)
+    {
+        if (File.ReadAllText(Path.Combine(output, "revision.txt")).Trim() != JauntCommit ||
+            !string.IsNullOrWhiteSpace(File.ReadAllText(Path.Combine(output, "changes.txt"))))
+            throw new InvalidDataException("A clean, pinned Jaunt.X checkout is required for the baseline.");
+
+        string demo = Path.Combine(output, "demo");
+        foreach (string file in new[] { "Shone.Html5View.Demo.exe", "Shone.Html5View.dll", "Shone.Html5.Core.dll",
+                     "Acornima.dll", "Jaunt.dll", "Jaunt.LICENSE.txt", "Jaunt.THIRD_PARTY_NOTICES.md", "AwAUI.Canvas2D.LICENSE.txt" })
+            if (!File.Exists(Path.Combine(demo, file))) throw new FileNotFoundException(file);
+        foreach (string path in Directory.EnumerateFiles(demo, "*.dll", SearchOption.AllDirectories))
+        {
+            string file = Path.GetFileName(path);
+            if (file.StartsWith("AwAUI.WebView", StringComparison.OrdinalIgnoreCase) ||
+                file.StartsWith("Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase) ||
+                file is "AwAUI.Canvas2D.dll" or "Jaunt.Generators.dll")
+                throw new InvalidDataException($"Unexpected runtime dependency: {file}");
+        }
+
+        string[] projects = ["src/Shone.Html5.Core", "src/Shone.Html5View", "samples/Shone.Html5View.Demo",
+            "tools/Shone.Html5.GpuProbe", "tools/Shone.Html5.WebViewProbe", "tests/Shone.Html5.Checks",
+            "external/Jaunt.X/src/Jaunt", "external/Jaunt.X/src/Jaunt.Generators"];
+        using var evidence = File.CreateText(Path.Combine(output, "packages.tsv"));
+        foreach (string project in projects)
+        {
+            string id = Path.GetFileName(project);
+            if (id.StartsWith("Shone.", StringComparison.Ordinal)) CheckTypes(project, id);
+            using var assets = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(project, "obj/project.assets.json")));
+            foreach (var library in assets.RootElement.GetProperty("libraries").EnumerateObject())
+            {
+                if (library.Value.GetProperty("type").GetString() != "package") continue;
+                if (!Allowed(id, library.Name)) throw new InvalidDataException($"Unexpected package in {id}: {library.Name}");
+                evidence.WriteLine($"{id}\t{library.Name}\t{library.Value.GetProperty("sha512").GetString()}");
+            }
+        }
+        Console.WriteLine("PASS: pinned sources, package graph, namespaces, demo outputs and notices.");
+    }
+
+    private static bool Allowed(string id, string package) => package switch
+    {
+        "Microsoft.NET.ILLink.Tasks/11.0.0" or "Acornima/1.9.1" => true,
+        "Microsoft.CodeAnalysis.CSharp/4.8.0" or "Microsoft.CodeAnalysis.Common/4.8.0" or
+        "Microsoft.CodeAnalysis.Analyzers/3.3.4" or "System.Collections.Immutable/7.0.0" or
+        "System.Reflection.Metadata/7.0.0" or "System.Runtime.CompilerServices.Unsafe/6.0.0" => id == "Jaunt.Generators",
+        _ => package.StartsWith("AwAUI.", StringComparison.Ordinal) && package.EndsWith("/0.2.25", StringComparison.Ordinal) &&
+             !package.StartsWith("AwAUI.Canvas2D/", StringComparison.Ordinal) &&
+             (!package.StartsWith("AwAUI.WebView", StringComparison.Ordinal) || id == "Shone.Html5.WebViewProbe")
+    };
+
+    private static void CheckTypes(string project, string id)
+    {
+        using var file = File.OpenRead(Path.Combine(project, "bin/Release/net11.0", id + ".dll"));
+        using var pe = new PEReader(file);
+        var metadata = pe.GetMetadataReader();
+        bool foundView = false;
+        foreach (var handle in metadata.TypeDefinitions)
+        {
+            var type = metadata.GetTypeDefinition(handle);
+            string name = metadata.GetString(type.Name);
+            if (type.IsNested || name.StartsWith('<')) continue;
+            string ns = metadata.GetString(type.Namespace);
+            // AwAUI.Desktop.Windows 0.2.25 injects this exact class through buildTransitive.
+            if (id is "Shone.Html5View.Demo" or "Shone.Html5.WebViewProbe" &&
+                ns == "AwAUI.Desktop.Windows" && name == "WindowsDesktopBootstrap") continue;
+            if (id == "Shone.Html5View" && ns == "Shone" && name == "Html5View") foundView = true;
+            else if (ns != "Shone.Html5") throw new InvalidDataException($"Unexpected type in {id}: {ns}.{name}");
+        }
+        if (id == "Shone.Html5View" && !foundView) throw new InvalidDataException("Missing Shone.Html5View");
+    }
+}

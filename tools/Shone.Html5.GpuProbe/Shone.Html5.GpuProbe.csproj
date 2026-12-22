@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
+    <PackageReference Include="AwAUI.Render" Version="$(AwAUIVersion)" />
+    <PackageReference Include="AwAUI.Rhi.D3D11" Version="$(AwAUIVersion)" />
+  </ItemGroup>
+</Project>

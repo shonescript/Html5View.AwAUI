@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../tests/Shared/FrameCheck.cs" Link="FrameCheck.cs" />
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />
+    <PackageReference Include="AwAUI.WebView.Win32" Version="$(AwAUIVersion)" />
+  </ItemGroup>
+</Project>

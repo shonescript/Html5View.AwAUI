@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />
+  </ItemGroup>
+</Project>

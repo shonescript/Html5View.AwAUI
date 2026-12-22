@@ -1,0 +1,50 @@
+using AwAUI;
+using AwAUI.Desktop;
+using AwAUI.Platform;
+using AwAUI.UI;
+
+namespace Shone.Html5;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args) => AwAppBuilder.Create()
+        .UsePlatformDetect()
+        .UseGpuRenderer(!args.Contains("--software"))
+        .UseDefaultTextEngine()
+        .Run<DemoApplication>(args);
+}
+
+internal sealed class DemoApplication : Application
+{
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (Lifetime is not DesktopApplicationLifetime desktop)
+            throw new PlatformNotSupportedException("G1 demo requires the desktop host.");
+
+        int sequence = 0;
+        var turn = TrustedJauntSession.CompileTrusted("Promise.resolve().then(() => writeProbe(readProbe() + 1))");
+        var session = new TrustedJauntSession(() => sequence, value => sequence = value);
+        void Advance()
+        {
+            if (!session.TryPost(session.Generation, turn))
+                throw new InvalidOperationException("Calibration task rejected.");
+            session.RunNext();
+        }
+        Advance();
+        var window = new Window(new WindowOptions
+        {
+            Title = "Shone.Html5View  /  G1 绘制与任务验证",
+            Size = new Size(940, 600)
+        })
+        {
+            Content = new Html5View
+            {
+                AdvanceScene = Advance,
+                RecordScene = (commands, size) => CalibrationScene.Draw(commands, size, sequence)
+            }
+        };
+        window.Closed += _ => session.Dispose();
+        desktop.MainWindow = window;
+    }
+}

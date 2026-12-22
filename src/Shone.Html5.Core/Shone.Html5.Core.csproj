@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <JauntProject>$(MSBuildThisFileDirectory)../../external/Jaunt.X/src/Jaunt/Jaunt.csproj</JauntProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(JauntProject)" />
+    <InternalsVisibleTo Include="Shone.Html5.Checks" />
+    <InternalsVisibleTo Include="Shone.Html5View.Demo" />
+  </ItemGroup>
+  <Target Name="RequireJauntSubmodule" BeforeTargets="PrepareForBuild;CollectPackageReferences">
+    <Error Condition="!Exists('$(JauntProject)')" Text="Jaunt.X is required. From the repository root run: git submodule update --init --recursive" />
+  </Target>
+</Project>

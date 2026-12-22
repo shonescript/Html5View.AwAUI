@@ -1,0 +1,20 @@
+<Solution>
+  <Folder Name="/external/">
+    <Project Path="external/Jaunt.X/src/Jaunt.Generators/Jaunt.Generators.csproj" />
+    <Project Path="external/Jaunt.X/src/Jaunt/Jaunt.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Shone.Html5.Core/Shone.Html5.Core.csproj" />
+    <Project Path="src/Shone.Html5View/Shone.Html5View.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Shone.Html5View.Demo/Shone.Html5View.Demo.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Shone.Html5.Checks/Shone.Html5.Checks.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Shone.Html5.GpuProbe/Shone.Html5.GpuProbe.csproj" />
+    <Project Path="tools/Shone.Html5.WebViewProbe/Shone.Html5.WebViewProbe.csproj" />
+  </Folder>
+</Solution>
