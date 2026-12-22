@@ -303,20 +303,23 @@ internal sealed partial class DomTree
         Changed?.Invoke(id, DomChange.Children, null);
     }
 
-    internal void Append(int parent, int child)
+    internal void Append(int parent, int child) => InsertBefore(parent, child, -1);
+
+    internal void InsertBefore(int parent, int child, int before)
     {
         if (!Exists(parent) || At(parent).Text != null || Tag(parent) == "#doctype" || !Exists(child) || child == 0)
             throw new ArgumentException("Invalid parent or child.");
+        if (before != -1 && Parent(before) != parent) throw new ArgumentException("Invalid reference child.");
         if (Tag(child) == "#document-fragment")
         {
-            Transfer(parent, child, replace: false);
+            Transfer(parent, child, replace: false, before);
             return;
         }
         if (Tag(child) == "#doctype" && parent != 0)
             throw new InvalidOperationException("Invalid document type placement.");
         if (_templates != null) CheckAncestry(parent, child);
-        if (At(parent).Last == child) return;
         int old = At(child).Parent;
+        if (child == before || old == parent && NextSibling(child) == before) return;
         int delta = At(parent).Depth + 1 - At(child).Depth;
         if (delta > 0)
         {
@@ -326,7 +329,7 @@ internal sealed partial class DomTree
                 if (At(i).Depth + delta > MaxDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
             }
         }
-        Move(child, parent);
+        Move(child, parent, before);
         Attached?.Invoke(child);
         if (old >= 0 && old != parent) Changed?.Invoke(old, DomChange.Children, null);
         Changed?.Invoke(parent, DomChange.Children, null);
@@ -341,7 +344,35 @@ internal sealed partial class DomTree
         Changed?.Invoke(parent, DomChange.Children, null);
     }
 
-    private void Move(int child, int parent)
+    // Space sibling order keys by the node budget. A run of foster insertions
+    // before one table never has to walk the table's following siblings, even
+    // if a blocking script moved the table. ChildVersion uses the unscaled clock.
+    private void LinkChild(int parent, int child, int before)
+    {
+        ref var target = ref At(parent);
+        ref var node = ref At(child);
+        int previous = before < 0 ? target.Last : At(before).Previous;
+        node.Previous = previous;
+        node.Next = before;
+        if (previous < 0) target.First = child;
+        else At(previous).Next = child;
+        ++_order;
+        if (before < 0)
+        {
+            target.Last = child;
+            node.AppendOrder = _order * MaxNodes;
+            return;
+        }
+        ref var next = ref At(before);
+        next.Previous = child;
+        node.AppendOrder = previous < 0 ? next.AppendOrder - MaxNodes : At(previous).AppendOrder + 1;
+        // Dynamic inserts can subdivide a gap repeatedly. Re-space only an
+        // exhausted suffix; neither DOM order nor sibling identities change.
+        if (node.AppendOrder >= next.AppendOrder)
+            for (int i = before; i >= 0; i = At(i).Next) At(i).AppendOrder = ++_order * MaxNodes;
+    }
+
+    private void Move(int child, int parent, int before = -1)
     {
         ref var node = ref At(child);
         int previousParent = node.Parent;
@@ -354,15 +385,7 @@ internal sealed partial class DomTree
         }
         node.Parent = parent;
         node.Previous = node.Next = -1;
-        if (parent >= 0)
-        {
-            ref var target = ref At(parent);
-            node.Previous = target.Last;
-            if (target.Last < 0) target.First = child;
-            else At(target.Last).Next = child;
-            target.Last = child;
-            node.AppendOrder = ++_order;
-        }
+        if (parent >= 0) LinkChild(parent, child, before);
         else _order++;
         if (previousParent >= 0 && previousParent != parent) ChangedList(previousParent);
         if (parent >= 0) ChangedList(parent);

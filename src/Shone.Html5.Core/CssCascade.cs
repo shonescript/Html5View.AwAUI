@@ -93,8 +93,63 @@ internal sealed partial class CssCascade
             }
             Apply(_inlineBuffer.AsSpan(0, _inlineCount), Inline, winners);
         }
+        if (tag is "table" or "td" or "th" or "tr" or "col" or "colgroup" or "thead" or "tbody" or "tfoot") TableHints(id, tag, winners);
         return Resolve(tag, _dom.Attribute(id, "hidden") != null, inherited, winners,
             tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null);
+    }
+
+    // HTML presentational hints have lower priority than any author declaration, including auto.
+    private void TableHints(int id, string tag, Span<Declaration> winners)
+    {
+        if (tag is "table" or "td" or "th" or "col" or "colgroup") Hint(winners, Property.Width, _dom.Attribute(id, "width"), true);
+        if (tag is "table" or "td" or "th" or "tr") Hint(winners, Property.Height, _dom.Attribute(id, "height"), true);
+        if (tag is not ("col" or "colgroup"))
+        {
+            Span<char> token = stackalloc char[32];
+            if (winners[(int)Property.Background].Rank == 0 && _dom.Attribute(id, "bgcolor") is { Length: <= 32 } background)
+            {
+                int length = background.AsSpan().ToLowerInvariant(token);
+                if (length > 0 && TryColor(token[..length], out var color)) Put(winners, Property.Background, 0, new() { Color = color });
+            }
+            if (tag != "table")
+            {
+                if (winners[(int)Property.Vertical].Rank == 0 && _dom.Attribute(id, "valign") is { } valign)
+                {
+                    int count = valign.AsSpan().ToLowerInvariant(token);
+                    if (count > 0 && token[..count] is "top" or "middle" or "bottom" or "baseline")
+                        ParseDeclaration("vertical-align", token[..count], 0, winners);
+                }
+                if (winners[(int)Property.Align].Rank == 0 && _dom.Attribute(id, "align") is { } align)
+                {
+                    int count = align.AsSpan().ToLowerInvariant(token);
+                    if (count > 0 && token[..count] is "left" or "center" or "right" or "justify")
+                        ParseDeclaration("text-align", token[..count], 0, winners);
+                }
+            }
+        }
+        if (tag == "table" && _dom.Attribute(id, "cellspacing") is { } gap)
+        {
+            Hint(winners, Property.SpacingX, gap, false);
+            Hint(winners, Property.SpacingY, gap, false);
+        }
+        if (tag is "td" or "th")
+        {
+            if (winners[(int)Property.WhiteSpace].Rank == 0 && _dom.Attribute(id, "nowrap") != null)
+                ParseDeclaration("white-space", "nowrap", 0, winners);
+            int ancestor = _dom.Parent(id);
+            while (ancestor > 0 && _dom.Tag(ancestor) != "table") ancestor = _dom.Parent(ancestor);
+            if (ancestor > 0 && _dom.Attribute(ancestor, "cellpadding") is { } padding)
+                for (var p = Property.PaddingTop; p <= Property.PaddingLeft; p++) Hint(winners, p, padding, false);
+        }
+
+        static void Hint(Span<Declaration> values, Property key, string? raw, bool percent)
+        {
+            if (raw == null || values[(int)key].Rank != 0) return;
+            var s = raw.AsSpan().Trim();
+            bool fraction = percent && s.EndsWith("%");
+            if (!Number(fraction ? s[..^1] : s, out float n) || n < 0) return;
+            Put(values, key, 0, new() { Unit = fraction ? Unit.Fraction : Unit.Px, Number = fraction ? n / 100 : n });
+        }
     }
 
     // One reusable buffer handles both runs of identical inline styles and constantly

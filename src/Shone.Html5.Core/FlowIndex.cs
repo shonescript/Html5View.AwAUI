@@ -5,7 +5,7 @@ namespace Shone.Html5;
 
 // Block offsets stay relative to their formatting context, not the document. A height
 // change updates a logarithmic number of prefix sums, even in a 50,000-row document.
-internal sealed class FlowIndex
+internal class FlowIndex
 {
     internal struct Row
     {
@@ -18,19 +18,84 @@ internal sealed class FlowIndex
     private float[]? _sums;
     internal float Total { get; private set; }
     internal float Overhang { get; private set; }
+    internal float ContentOffset; // extra space above middle/bottom-aligned cell content
+    internal bool Horizontal; // all cells of a row share its block origin
+    internal int Prefix; // out-of-flow caption / column slots, always at the grid origin
+    private int[]? _ends;
+    private int _base;
 
     internal void Reset()
     {
         Rows.Clear();
-        Total = Overhang = 0;
+        Total = Overhang = ContentOffset = 0;
+        Horizontal = false;
+        Prefix = _base = 0;
     }
 
     internal void IncludeOverflow(float value) => Overhang = Math.Max(Overhang, value);
 
+    // Sparse vertical overlap is not a symmetric overhang. A single rowspan=0 must
+    // not expand every viewport to the entire group. Index max exclusive slot ends
+    // only for flows with spans; the normal prefix sums remain the primary index.
+    internal void SpanTo(int slot, int end, int capacity)
+    {
+        if (_base == 0)
+        {
+            _base = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)capacity);
+            if (_ends == null || _ends.Length < 2 * _base) _ends = new int[2 * _base];
+            else Array.Clear(_ends, 0, 2 * _base);
+        }
+        for (int i = slot + _base; i > 0 && _ends![i] < end; i >>= 1) _ends[i] = end;
+    }
+
+    private int Crossing(int index, int lo, int hi, int from, int first)
+    {
+        if (lo >= first || hi <= from || _ends![index] <= first) return first;
+        if (hi == lo + 1) return lo;
+        int mid = (lo + hi) >> 1;
+        int left = Crossing(2 * index, lo, mid, from, first);
+        return left < first ? left : Crossing(2 * index + 1, mid, hi, from, first);
+    }
+
+    internal VisibleRows Visible(float start, float end) => new(this, start - Overhang, end + Overhang);
+
+    internal struct VisibleRows
+    {
+        private readonly FlowIndex _flow;
+        private readonly int _first;
+        private readonly float _end;
+        private int _next;
+        private float _top;
+        public (int Slot, float Top) Current { get; private set; }
+
+        internal VisibleRows(FlowIndex flow, float start, float end)
+        {
+            _flow = flow;
+            _first = Math.Max(flow.Prefix, flow.FirstVisible(start));
+            _end = end;
+            _top = flow.Top(_first);
+        }
+
+        public readonly VisibleRows GetEnumerator() => this;
+        public bool MoveNext()
+        {
+            if (_next < _flow.Prefix) { Current = (_next++, 0); return true; }
+            if (_next < _first)
+            {
+                _next = _flow._base == 0 ? _first : _flow.Crossing(1, 0, _flow._base, _next, _first);
+                if (_next < _first) { Current = (_next, _flow.Top(_next)); _next++; return true; }
+            }
+            if (_next >= _flow.Rows.Count || _top > _end) return false;
+            Current = (_next, _top);
+            _top += _flow.Rows[_next++].Height;
+            return true;
+        }
+    }
+
     internal void Seal()
     {
         int count = Rows.Count;
-        if (count >= 16)
+        if (!Horizontal && count >= 16)
         {
             if (_sums is null || _sums.Length <= count) _sums = new float[count + 1];
             else Array.Clear(_sums, 0, count + 1);
@@ -61,6 +126,7 @@ internal sealed class FlowIndex
 
     internal float Top(int slot)
     {
+        if (Horizontal) return 0;
         float result = 0;
         if (_sums is null)
             for (int i = 0; i < slot; i++) result += Rows[i].Height;

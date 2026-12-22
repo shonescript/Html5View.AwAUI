@@ -19,13 +19,15 @@ internal static class Program
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (args is ["--g2"]) return G2Window.Run();
-        if (args.Any(arg => arg is not ("--software" or "--raw")))
+        bool tables = args is ["--g4"];
+        if (!tables && args.Any(arg => arg is not ("--software" or "--raw")))
         {
-            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2");
+            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2 | --g4");
             return 1;
         }
 
-        Console.WriteLine($"G1 B8 Canvas2D direct vs command buffer (encode + replay); offscreen={Width}x{Height} scale=1; no screen presentation or WebView comparison");
+        string title = tables ? "G4 tables" : "G1 B8 Canvas2D direct vs command buffer (encode + replay)";
+        Console.WriteLine($"{title}; offscreen={Width}x{Height} scale=1; no screen presentation or WebView comparison");
         Console.WriteLine($"OS={RuntimeInformation.OSDescription} arch={RuntimeInformation.ProcessArchitecture} runtime={Environment.Version}");
         try
         {
@@ -45,8 +47,17 @@ internal static class Program
 
             // Bypass the fallback target: a lost GPU must not silently turn a sample into CPU rendering.
             RenderBackend backend = d3d is null ? renderer : d3d.Gpu;
-            using var single = backend.CreateOffscreenTarget(new PixelSize(Width, Height), 1);
             using var batch = backend.CreateOffscreenTarget(new PixelSize(Width, Height), 1);
+            if (tables)
+            {
+                if (d3d is null || driver != "hardware" || batch is not GpuRenderTarget gpu)
+                    throw new InvalidOperationException("G4 requires a hardware D3D11 target.");
+                ProbeTables(gpu);
+                if (d3d.IsSoftwareFallback) throw new InvalidOperationException(d3d.FallbackReason);
+                Console.WriteLine("G4 tables PASS pixels=verified screen=unverified");
+                return 0;
+            }
+            using var single = backend.CreateOffscreenTarget(new PixelSize(Width, Height), 1);
             if (d3d is not null && (single is not GpuRenderTarget || batch is not GpuRenderTarget))
                 throw new InvalidOperationException("D3D11 did not supply GPU targets.");
 
@@ -63,7 +74,7 @@ internal static class Program
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine($"Canvas GPU probe failed: {error}");
+            Console.Error.WriteLine($"{title} GPU probe failed: {error}");
             return 1;
         }
     }
@@ -201,6 +212,64 @@ internal static class Program
         }
     }
 
+    private static void ProbeTables(GpuRenderTarget target)
+    {
+        const int columns = 40, rows = 25, cell = 30;
+        string row = "<tr>" + string.Concat(Enumerable.Repeat("<td></td>", columns)) + "</tr>";
+        string dense = $$"""
+            <!doctype html><style>body{margin:0}table{table-layout:fixed;width:{{columns * cell}}px;border-spacing:0}
+            tr{height:{{cell}}px}td{padding:0;background:blue}</style>
+            <table>{{string.Concat(Enumerable.Repeat(row, rows))}}</table>
+            """;
+        Draw(G4Fixture.Html, false);
+        Draw(dense, true);
+
+        void Draw(string html, bool solid)
+        {
+            using var doc = HtmlDocument.ParseTrusted(html);
+            doc.Layout(new TestTextEngine(), new Size(Width, Height));
+            doc.AdvanceFrame(0);
+            if (!solid && doc.GetText("out") is not "PASS")
+                throw new InvalidOperationException("G4 fixture: " + doc.GetText("out"));
+
+            using var dc = new DrawingContext();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            long start = Stopwatch.GetTimestamp();
+            doc.Paint(dc, new Rect(0, 0, Width, Height));
+            var list = dc.Finish();
+            double listUs = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+            target.Render(list, new RenderOptions(Color.White));
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            var stats = CheckStats(target)!;
+            int singles = 0, grouped = 0, batches = 0;
+            var reader = list.GetReader();
+            while (reader.MoveNext())
+            {
+                if (reader.Op == DrawOp.FillRect) singles++;
+                if (reader.Op != DrawOp.FillRects) continue;
+                grouped += reader.GetRects().Length;
+                batches++;
+            }
+            string scene = solid ? "dense stateBreak=none" : "mixed stateBreak=paint,text";
+            Report($"G4 {scene} blend=src-over backendBreak=unknown rects={singles + grouped} FillRect={singles} FillRects={batches}",
+                new Sample(list.CommandCount, listUs, allocated, stats));
+            if (solid)
+            {
+                CheckFrame(target, "G4 dense", (x, y) => x < columns * cell && y < rows * cell ? (0, 0, 255) : (255, 255, 255));
+                if (singles != 0 || grouped != columns * rows || batches != 1 || stats.Instances != grouped || stats.DrawCalls >= grouped)
+                    throw new InvalidOperationException("G4 same-color cells were not batched.");
+                return;
+            }
+            var pixels = ReadFrame(target);
+            G4Fixture.CheckPixels((x, y) =>
+            {
+                int i = (y * Width + x) * 4;
+                return Color.FromRgba(pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]);
+            });
+            Console.WriteLine("G4 mixed #out=PASS keyPixels=verified");
+        }
+    }
+
     private static void ProbeMixed(RenderTarget target)
     {
         Console.WriteLine("G2 B8 mixed: 4 fills, 2 ordered FillRects runs + 1 clear; stateBreak=paint,clip,Clear blend,segment; backendBreak=unknown");
@@ -232,7 +301,7 @@ internal static class Program
         while (runs.MoveNext())
             if (runs.Op != DrawOp.FillRects || runs.GetRects().Length != 2)
                 throw new InvalidOperationException("Mixed state barrier lost.");
-        byte[] batchedPixels = CheckFrame(target, "mixed", (x, y) =>
+        byte[] batchedPixels = CheckFrame(target, "G2 mixed", (x, y) =>
         {
             x -= 40;
             y -= 20;
@@ -258,9 +327,7 @@ internal static class Program
         direct.PopLayer();
         direct.Restore();
         target.Render(direct.Finish(), Options);
-        (target as GpuRenderTarget)?.WaitForGpu();
-        var scalar = new byte[batchedPixels.Length];
-        target.ReadPixels(new PixelRect(0, 0, Width, Height), scalar, PixelFormat.Rgba8888);
+        var scalar = ReadFrame(target);
         if (!scalar.AsSpan().SequenceEqual(batchedPixels)) throw new InvalidOperationException("Mixed batch differs from scalar replay.");
         Console.WriteLine("G2 mixed exact batch vs scalar pixel diff=0");
         Report("G2 mixed childCommands=3", new Sample(list.CommandCount + 3, recordingUs, allocated, stats));
@@ -313,7 +380,7 @@ internal static class Program
             int index = frame - Warmup - 2;
             if (index is -2 or -1)
             {
-                CheckFrame(target, "sprites", (x, y) => SpritePixel(x - frame, y));
+                CheckFrame(target, "G2 sprites", (x, y) => SpritePixel(x - frame, y));
                 Report($"checkpoint={frame} sprites", sample);
             }
             if (index >= 0) samples[index] = sample;
@@ -335,7 +402,7 @@ internal static class Program
         target.Render(incremental, Options);
         long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
         var retained = CheckStats(target);
-        CheckFrame(target, "incremental sprites", (x, y) =>
+        CheckFrame(target, "G2 incremental sprites", (x, y) =>
             x >= last && x < last + 8 && y is >= 100 and < 108 ? (0, 0, 255) : SpritePixel(x - last, y));
 
         int commands = incremental.CommandCount + incremental.Resources.OfType<DisplayList>().Sum(s => s.CommandCount);
@@ -350,15 +417,21 @@ internal static class Program
         if (target is not GpuRenderTarget gpu) return null;
         var stats = gpu.LastFrameStats;
         if (stats is not { DrawCalls: > 0, Instances: > 0, RenderPasses: > 0 })
-            throw new InvalidOperationException($"Missing G2 GPU statistics: {stats}");
+            throw new InvalidOperationException($"Missing GPU statistics: {stats}");
         return stats;
     }
 
-    private static byte[] CheckFrame(RenderTarget target, string name, Func<int, int, (int, int, int)> expected, bool halfAlpha = false)
+    private static byte[] ReadFrame(RenderTarget target)
     {
         (target as GpuRenderTarget)?.WaitForGpu();
         var pixels = new byte[Width * Height * 4];
         target.ReadPixels(new PixelRect(0, 0, Width, Height), pixels, PixelFormat.Rgba8888);
+        return pixels;
+    }
+
+    private static byte[] CheckFrame(RenderTarget target, string name, Func<int, int, (int, int, int)> expected, bool halfAlpha = false)
+    {
+        var pixels = ReadFrame(target);
         int wrong = 0, maxError = 0;
         for (int y = 0; y < Height; y++)
             for (int x = 0; x < Width; x++)
@@ -370,7 +443,7 @@ internal static class Program
                 bool blended = halfAlpha && r == 255 && g == b && g is 64 or 127;
                 if (error > (blended ? 1 : 0) || pixels[i + 3] != 255) wrong++;
             }
-        Console.WriteLine($"G2 {name} wrongVsExpected={wrong} maxChannelError={maxError} opaqueTolerance=0 halfAlpha={halfAlpha}");
+        Console.WriteLine($"{name} wrongVsExpected={wrong} maxChannelError={maxError} opaqueTolerance=0 halfAlpha={halfAlpha}");
         if (wrong != 0) throw new InvalidOperationException($"{name} pixel verification failed.");
         return pixels;
     }

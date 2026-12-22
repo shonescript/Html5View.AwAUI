@@ -6,9 +6,23 @@ using AwAUI.Text;
 namespace Shone.Html5;
 
 internal enum DomChange { Attribute, Text, Children }
-internal enum BoxDisplay : byte { None, Block, Inline, InlineBlock }
+internal enum BoxDisplay : byte
+{
+    None, Inline, InlineBlock, Block, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell
+}
+internal enum CellAlign : byte { Baseline, Top, Middle, Bottom }
 
-// Dimensions are CSS pixels; null means auto, percentages are fractions.
+// A size has one unit, never both. Keep auto, 0px and 0% distinct without
+// paying for four Nullable<float> slots on every node (including text).
+internal enum SizeUnit : byte { Auto, Pixels, Fraction }
+internal readonly record struct BoxSize(float Value, SizeUnit Unit)
+{
+    internal float? Resolve(float basis) => Unit switch
+    {
+        SizeUnit.Pixels => Value, SizeUnit.Fraction => Value * basis, _ => null
+    };
+}
+
 internal readonly record struct BoxStyle
 {
     // A unitless line-height inherits as a factor, a length (including em and %) as pixels.
@@ -19,10 +33,19 @@ internal readonly record struct BoxStyle
     internal WhiteSpace WhiteSpace { get; init; }
     internal TextDecorationLine Decoration { get; init; }
     internal BoxDisplay Display { get; init; }
-    internal float? Width { get; init; }
-    internal float? Height { get; init; }
-    internal float? WidthFraction { get; init; }
-    internal float? HeightFraction { get; init; }
+    internal TextAlign Align { get; init; }
+    internal CellAlign Vertical { get; init; }
+    internal bool FixedTable { get; init; }
+    internal bool Collapse { get; init; }
+    internal bool CaptionBelow { get; init; }
+    internal float SpacingX { get; init; }
+    internal float SpacingY { get; init; }
+    internal BoxSize WidthSize { get; init; }
+    internal BoxSize HeightSize { get; init; }
+    internal float? Width => WidthSize.Unit == SizeUnit.Pixels ? WidthSize.Value : null;
+    internal float? Height => HeightSize.Unit == SizeUnit.Pixels ? HeightSize.Value : null;
+    internal float? WidthFraction => WidthSize.Unit == SizeUnit.Fraction ? WidthSize.Value : null;
+    internal float? HeightFraction => HeightSize.Unit == SizeUnit.Fraction ? HeightSize.Value : null;
     internal float PaddingTop { get; init; }
     internal float PaddingRight { get; init; }
     internal float PaddingBottom { get; init; }

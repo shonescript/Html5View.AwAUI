@@ -48,6 +48,7 @@ internal sealed partial class PageScript : IDisposable
         {
             engine.SetFunction<string, int>("__page_byId", dom.ById);
             BindTree(engine, dom);
+            BindTables(engine, dom);
             engine.SetFunction<string, int>("__page_element", dom.CreateElement);
             engine.SetFunction<string, int>("__page_textNode", dom.CreateText);
             engine.SetFunction<int, int>("__page_parent", dom.Parent);
@@ -59,6 +60,11 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<int, string>("__page_text", dom.TextContent);
             engine.SetFunction<int, string, JsValue>("__page_setText", (id, text) => { dom.SetText(id, text); return default; });
             engine.SetFunction<int, int, JsValue>("__page_append", (id, child) => { dom.Append(id, child); return default; });
+            engine.SetFunction<int, int, int, JsValue>("__page_insert", (id, child, before) =>
+            {
+                dom.InsertBefore(id, child, before);
+                return default;
+            });
             engine.SetFunction<int>("__page_remove", dom.Remove);
             engine.SetFunction<int, string, string?>("__page_attr", dom.Attribute);
             engine.SetFunction<int, string, string?, JsValue>("__page_setAttr", (id, name, value) =>
@@ -283,6 +289,8 @@ internal sealed partial class PageScript : IDisposable
         _click = null;
         _window = default;
         _reported = null;
+        _tables?.Dispose();
+        _tables = null;
         _engine?.Dispose();
         _engine = null;
     }
@@ -428,9 +436,18 @@ internal sealed partial class PageScript : IDisposable
             get textContent() { return host.text(idOf(this)); }
             set textContent(value) { host.setText(idOf(this), String(value ?? '')); }
             appendChild(child) { host.append(idOf(this), idOf(child)); return child; }
+            insertBefore(child, reference) {
+              if (arguments.length < 2) throw new TypeError('Expected a reference node');
+              const parent = idOf(this), id = idOf(child), before = reference == null ? -1 : idOf(reference);
+              for (let i = parent; i >= 0; i = host.parent(i))
+                if (id === i) throw new DOMException('Cannot insert an ancestor', 'HierarchyRequestError');
+              if (before >= 0 && host.parent(before) !== parent) throw new DOMException('Not a child', 'NotFoundError');
+              host.insert(parent, id, before);
+              return child;
+            }
             removeChild(child) {
               const id = idOf(child);
-              if (host.parent(id) !== idOf(this)) throw new Error('NotFoundError');
+              if (host.parent(id) !== idOf(this)) throw new DOMException('Not a child', 'NotFoundError');
               host.remove(id);
               return child;
             }
@@ -476,7 +493,7 @@ internal sealed partial class PageScript : IDisposable
               finally { clicking.delete(this); }
             }
           }
-        """ + SemanticBindings + TreeBindings + """
+        """ + SemanticBindings + TreeBindings + TableBindings + """
           class CSSStyleDeclaration {
             #id;
             constructor(element) { this.#id = idOf(element); }
@@ -493,6 +510,7 @@ internal sealed partial class PageScript : IDisposable
           for (const name of ['width','height','color','backgroundColor','background','opacity','transform',
             'display','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
             'textDecorationLine','listStyleType','overflow','position','top','left','boxSizing',
+            'tableLayout','borderSpacing','borderCollapse','verticalAlign','textAlign','captionSide',
             'padding','paddingTop','paddingRight','paddingBottom','paddingLeft',
             'margin','marginTop','marginRight','marginBottom','marginLeft']) {
             const css = name.replace(/[A-Z]/g, c => '-' + c.toLowerCase());

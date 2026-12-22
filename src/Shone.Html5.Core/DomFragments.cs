@@ -89,18 +89,14 @@ internal sealed partial class DomTree
 
     // Fresh parser slots have no old parent, descendants or public identity. Install links,
     // complete attributes and the ID index before publishing one structural change.
-    private void AppendParsed(int parent, int id)
+    private void AppendParsed(int parent, int id, int before = -1)
     {
         ref var target = ref At(parent);
         if (target.Depth >= MaxDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
         ref var node = ref At(id);
         node.Depth = target.Depth + 1;
         node.Parent = parent;
-        node.Previous = target.Last;
-        node.AppendOrder = ++_order;
-        if (target.Last < 0) target.First = id;
-        else At(target.Last).Next = id;
-        target.Last = id;
+        LinkChild(parent, id, before);
         ChangedList(parent);
         node.Connected = target.Connected;
         if (!node.Connected) return;
@@ -120,7 +116,7 @@ internal sealed partial class DomTree
         string tag = Tag(context);
         int parent = tag == "template" ? TemplateContent(context) : context;
         markup = NormalizeInput(markup);
-        if (IsRaw(tag) || !markup.AsSpan().ContainsAny('<', '&')) { SetText(parent, markup); return; }
+        if (IsRaw(tag) || tag != "colgroup" && !markup.AsSpan().ContainsAny('<', '&')) { SetText(parent, markup); return; }
         // Build under a detached root in this same arena. Never schedule fragment scripts,
         // collect styles or initialize resources before the entire insertion is validated.
         int checkpoint = Count, values = _valueChars, attrs = _attributeCount;
@@ -164,7 +160,7 @@ internal sealed partial class DomTree
             if (At(i).Depth + delta > MaxDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
     }
 
-    private void Transfer(int parent, int fragment, bool replace)
+    private void Transfer(int parent, int fragment, bool replace, int before = -1)
     {
         if (!replace) ValidateTransfer(parent, fragment);
         if (FirstChild(fragment) < 0 && (!replace || FirstChild(parent) < 0)) return;
@@ -172,7 +168,7 @@ internal sealed partial class DomTree
         while (FirstChild(fragment) >= 0)
         {
             int child = FirstChild(fragment);
-            Move(child, parent);
+            Move(child, parent, before);
             Attached?.Invoke(child);
         }
         if (!replace) Changed?.Invoke(fragment, DomChange.Children, null);

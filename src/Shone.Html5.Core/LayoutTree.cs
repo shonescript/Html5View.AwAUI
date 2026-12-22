@@ -91,6 +91,8 @@ internal sealed partial class LayoutTree
             }
             if (name is "start" or "reversed" && _dom.Tag(id) == "ol") Invalidate(id);
             if (name == "value" && _dom.Tag(id) == "li") Invalidate(_dom.Parent(id));
+            if (name == "cellpadding" && _dom.Tag(id) == "table") _subtrees.Add(id);
+            if (name is "rowspan" or "colspan" or "span" && _dom.Tag(id) is "td" or "th" or "col" or "colgroup") Invalidate(id);
             if (_css.AffectsDescendants(name!)) _subtrees.Add(id);
             if (name is "width" or "height" && _dom.Tag(id) is "canvas" or "img") Invalidate(id);
         }
@@ -103,13 +105,21 @@ internal sealed partial class LayoutTree
                 _style.Add(parent);
                 _subtrees.Add(parent);
             }
-            Invalidate(parent);
+            if (kind == DomChange.Text && CanUpdateCell(parent))
+            {
+                _layout.Add(parent);
+                _boxes[parent].Dirty = true;
+                if (_boxes[parent].Style.Clip) ChangedPixels(parent);
+                else _fullDamage = true; // unbreakable runs can overhang the cell horizontally
+            }
+            else Invalidate(parent);
         }
     }
 
     internal void ChangedPixels(int id)
     {
-        if (id == _html || id == _body) _fullDamage = true;
+        if (id == _html || id == _body || (uint)id < _boxes.Length &&
+            _boxes[id].Style.Display is BoxDisplay.ColumnGroup or BoxDisplay.Column or BoxDisplay.Row) _fullDamage = true;
         if (!_fullDamage && (uint)id < _boxes.Length) Damage(Bounds(id).Inflate(1));
     }
 
@@ -137,6 +147,7 @@ internal sealed partial class LayoutTree
         while (id > 0 && _boxes[id].Style.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock && !_boxes[id].Style.Fixed)
             id = _dom.Parent(id);
         if (id < 0) return;
+        if (_hasTables) id = TableDependency(id);
         ref var box = ref _boxes[id];
         box.Dirty = true;
         _layout.Add(id);
@@ -189,7 +200,9 @@ internal sealed partial class LayoutTree
         }
         bool cascade = descend || before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
             before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.Bold != after.Bold ||
-            before.FontStyle != after.FontStyle || before.Family != after.Family || before.WhiteSpace != after.WhiteSpace || before.Marker != after.Marker;
+            before.FontStyle != after.FontStyle || before.Family != after.Family || before.WhiteSpace != after.WhiteSpace || before.Marker != after.Marker ||
+            before.Align != after.Align || before.Vertical != after.Vertical || before.CaptionBelow != after.CaptionBelow ||
+            before.Collapse != after.Collapse || before.SpacingX != after.SpacingX || before.SpacingY != after.SpacingY;
         if (cascade)
             for (int child = _dom.FirstChild(id); child >= 0; child = _dom.NextSibling(child)) Resolve(child, descend);
     }
@@ -224,7 +237,8 @@ internal sealed partial class LayoutTree
             {
                 ref var box = ref _boxes[id];
                 if (!box.Dirty || !_dom.Connected(id)) continue;
-                if (id == 0 || box.Style.Fixed) Measure(id, _viewport.Width, _viewport.Height);
+                if (box.Style.Display == BoxDisplay.Cell && CanUpdateCell(id)) UpdateCell(id);
+                else if (id == 0 || box.Style.Fixed) Measure(id, _viewport.Width, _viewport.Height);
                 else if (box.Measured && !box.Inline && box.Style.Display != BoxDisplay.None)
                 {
                     Measure(id, box.Available, box.AvailableHeight);
@@ -256,7 +270,8 @@ internal sealed partial class LayoutTree
         RevealViewport();
     }
 
-    private static float OuterHeight(in Box b) => Math.Max(0, b.Local.Height + b.Style.MarginTop + b.Style.MarginBottom);
+    private static float OuterHeight(in Box b) => Math.Max(0, b.Local.Height + b.Style.MarginTop + b.Style.MarginBottom +
+        (b.Flow is TableFlow table ? table.CaptionHeight : 0));
     private static float Overflow(in Box b) => Math.Abs(b.Style.TranslateY) + Math.Abs(Math.Min(0, b.Style.MarginTop)) +
         Math.Abs(Math.Min(0, b.Style.MarginBottom)) + (b.Style.Clip ? 0 : b.Flow is null ? b.DeferredExtent :
             b.Flow.Overhang + Math.Max(0, b.Flow.Total - b.Local.Height + b.Style.PaddingTop));
@@ -307,7 +322,13 @@ internal sealed partial class LayoutTree
         box.Available = available;
         box.AvailableHeight = availableHeight;
         float px = s.PaddingLeft + s.PaddingRight, py = s.PaddingTop + s.PaddingBottom;
-        float? width = s.Width ?? s.WidthFraction * available, height = s.Height ?? s.HeightFraction * availableHeight;
+        float? width = s.WidthSize.Resolve(available), height = s.HeightSize.Resolve(availableHeight);
+        if (s.Display == BoxDisplay.Table)
+        {
+            MeasureTable(id, available, availableHeight, width, height);
+            return;
+        }
+        if (box.Flow is TableFlow) box.Flow = null;
         string tag = _dom.Tag(id);
         bool replaced = tag is "canvas" or "img";
         if (replaced)
@@ -389,15 +410,12 @@ internal sealed partial class LayoutTree
             return;
         }
         if (box.Flow is not { } flow) return;
-        y += s.PaddingTop;
-        int start = flow.FirstVisible(-y - flow.Overhang);
-        float top = y + flow.Top(start);
-        for (int i = start; i < flow.Rows.Count && top <= _viewport.Height + flow.Overhang; i++)
+        y += s.PaddingTop + flow.ContentOffset;
+        foreach (var (i, offset) in flow.Visible(-y, _viewport.Height - y))
         {
             var row = flow.Rows[i];
-            if (row.Inline == null) Reveal(row.Node, top);
-            else foreach (int obj in row.Inline.Objects) Reveal(obj, top);
-            top += row.Height;
+            if (row.Inline == null) Reveal(row.Node, y + offset);
+            else foreach (int obj in row.Inline.Objects) Reveal(obj, y + offset);
         }
     }
 
@@ -420,7 +438,7 @@ internal sealed partial class LayoutTree
                 b.Inline = false;
                 Measure(child, _viewport.Width, _viewport.Height);
             }
-            else if (b.Style.Display == BoxDisplay.Block)
+            else if (b.Style.Display >= BoxDisplay.Block)
             {
                 b.Inline = false;
                 if (_dom.Tag(child) == "li")
@@ -439,7 +457,7 @@ internal sealed partial class LayoutTree
                 int end = next;
                 // Comments, scripts and display:none do not interrupt an inline formatting context.
                 while (end >= 0 && (_boxes[end].Style.Display == BoxDisplay.None ||
-                    (!_boxes[end].Style.Fixed && _boxes[end].Style.Display != BoxDisplay.Block)))
+                    (!_boxes[end].Style.Fixed && _boxes[end].Style.Display < BoxDisplay.Block)))
                     end = _dom.NextSibling(end);
                 var paragraph = BuildInline(id, child, end, width, height, flow.Rows.Count);
                 if (paragraph != null) flow.Rows.Add(new() { Node = child, Height = paragraph.Height, Inline = paragraph });
@@ -471,11 +489,11 @@ internal sealed partial class LayoutTree
 
     private ParagraphStyle Formatting(in BoxStyle style)
     {
-        if (_lastFormat != null && style.WhiteSpace == _lastStyle.WhiteSpace && SameFont(style, _lastStyle)) return _lastFormat;
+        if (_lastFormat != null && style.WhiteSpace == _lastStyle.WhiteSpace && style.Align == _lastStyle.Align && SameFont(style, _lastStyle)) return _lastFormat;
         _lastStyle = style;
         return _lastFormat = new ParagraphStyle
         {
-            TextStyle = Font(style), LineHeight = LineHeight.Pixels(style.LineHeight), WhiteSpace = style.WhiteSpace
+            TextStyle = Font(style), LineHeight = LineHeight.Pixels(style.LineHeight), WhiteSpace = style.WhiteSpace, TextAlign = style.Align
         };
     }
 
@@ -496,14 +514,19 @@ internal sealed partial class LayoutTree
             if (OnlyCollapsible(text, root.WhiteSpace)) return null;
             _paragraphs++;
             var line = _text.CreateLayout(text, Formatting(root), width);
-            ref var leaf = ref _boxes[first];
-            leaf.Owner = owner;
-            leaf.Slot = slot;
-            leaf.Inline = true;
-            leaf.Local = new Rect(0, 0, line.Width, line.Height);
-            return new Paragraph(line, [first], [], [], [], []);
+            return SingleText(owner, first, slot, line);
         }
         return BuildRuns(owner, first, end, width, height, slot);
+    }
+
+    private Paragraph SingleText(int owner, int first, int slot, TextLayout line)
+    {
+        ref var leaf = ref _boxes[first];
+        leaf.Owner = owner;
+        leaf.Slot = slot;
+        leaf.Inline = true;
+        leaf.Local = new Rect(line.LineCount == 1 ? line.GetLine(0).Left : 0, 0, line.Width, line.Height);
+        return new Paragraph(line, [first], [], [], [], []);
     }
 
     private ParagraphBuilder? _builder;

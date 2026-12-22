@@ -7,6 +7,7 @@
     <Compile Include="../../tests/Shared/FrameCheck.cs" Link="FrameCheck.cs" />
     <Compile Include="../../tests/Shared/G2Fixture.cs" Link="G2Fixture.cs" />
     <Compile Include="../../tests/Shared/G3Fixture.cs" Link="G3Fixture.cs" />
+    <Compile Include="../../tests/Shared/G4*.cs" />
     <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />
     <PackageReference Include="AwAUI.WebView.Win32" Version="$(AwAUIVersion)" />
   </ItemGroup>

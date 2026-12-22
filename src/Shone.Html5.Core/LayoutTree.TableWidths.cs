@@ -1,0 +1,141 @@
+using System.Runtime.InteropServices;
+using AwAUI.Text;
+
+namespace Shone.Html5;
+
+internal sealed partial class LayoutTree
+{
+    // CSS 2 table width algorithms: first allocate column hints, then first-row
+    // hints (fixed) or intrinsic ranges (auto). Internal gaps belong to a span.
+    private float SizeTracks(TableScratch data, float available, float? specified, float gap, bool fixedLayout)
+    {
+        var tracks = CollectionsMarshal.AsSpan(data.Tracks);
+        if (tracks.IsEmpty) return Math.Max(0, specified ?? 0);
+        float spacing = gap * (tracks.Length + 1);
+        float basis = Math.Max(0, (specified ?? available) - spacing);
+        foreach (ref var track in tracks) track.Max = track.Min = Math.Max(track.Min, track.Width * basis);
+        var cells = CollectionsMarshal.AsSpan(data.Cells);
+        if (fixedLayout && data.Rows.Count != 0) cells = cells[..data.Rows[0].Limit];
+        // Resolve single tracks first; an explicit <col> wins over first-row hints.
+        for (int pass = 0; pass < 2; pass++)
+        foreach (ref var cell in cells)
+        {
+            if ((cell.Span == 1) != (pass == 0)) continue;
+            var range = tracks.Slice(cell.Column, cell.Span);
+            ref readonly var s = ref _boxes[cell.Id].Style;
+            float padding = s.PaddingLeft + s.PaddingRight;
+            float? hint = s.WidthSize.Resolve(basis);
+            float requested = hint.HasValue ? hint.Value + (s.BorderBox ? 0 : padding) : 0;
+            if (fixedLayout)
+            {
+                if (!hint.HasValue) continue;
+                float remaining = requested - gap * (range.Length - 1);
+                int free = 0;
+                foreach (ref var t in range)
+                    if (t.Specified) remaining -= t.Min; else free++;
+                if (free == 0) continue;
+                foreach (ref var t in range)
+                {
+                    if (t.Specified) continue;
+                    t.Min = t.Max = Math.Max(0, remaining / free);
+                    t.Specified = true;
+                }
+                continue;
+            }
+            var (min, max) = CellIntrinsic(ref cell);
+            float gaps = gap * (range.Length - 1);
+            min = Math.Max(min + padding, requested) - gaps;
+            max = Math.Max(max + padding - gaps, min);
+            if (range.Length == 1)
+            {
+                range[0].Min = Math.Max(range[0].Min, min);
+                range[0].Max = Math.Max(range[0].Max, max);
+                range[0].Specified |= hint.HasValue;
+                continue;
+            }
+            foreach (ref var t in range) { min -= t.Min; max -= t.Max; }
+            foreach (ref var t in range)
+            {
+                t.Min += Math.Max(0, min) / range.Length;
+                t.Max = Math.Max(t.Min, t.Max + Math.Max(0, max) / range.Length);
+            }
+        }
+        float minimum = 0, preferred = 0, flexible = 0;
+        int auto = 0;
+        foreach (ref var t in tracks)
+        {
+            minimum += t.Min;
+            preferred += t.Max;
+            if (!t.Specified) { auto++; flexible += t.Max; }
+        }
+        float used = Math.Max(minimum, specified.HasValue ? basis : Math.Min(preferred, basis));
+        float ratio = preferred > minimum ? Math.Clamp((used - minimum) / (preferred - minimum), 0, 1) : 0;
+        float surplus = Math.Max(0, used - preferred);
+        float left = 0;
+        foreach (ref var t in tracks)
+        {
+            t.Left = left;
+            t.Width = t.Min + (t.Max - t.Min) * ratio;
+            if (auto == 0) t.Width += surplus * (preferred > 0 ? t.Max / preferred : 1f / tracks.Length);
+            else if (!t.Specified) t.Width += surplus * (flexible > 0 ? t.Max / flexible : 1f / auto);
+            left += t.Width + gap;
+        }
+        return used + spacing;
+    }
+
+    private (float Min, float Max) CellIntrinsic(ref TableCell cell)
+    {
+        int id = cell.Id, child = _dom.FirstChild(id);
+        if (child < 0) return default;
+        if (_dom.Tag(child) != "#text" || _dom.NextSibling(child) >= 0) return IntrinsicChildren(id);
+        ref var box = ref _boxes[id];
+        if (!_all && box.Measured && !box.Dirty && box.Flow is { Rows.Count: 1 } flow && flow.Rows[0].Inline is { } line)
+            cell.Text = line.Layout;
+        else
+        {
+            string value = _dom.TextContent(child);
+            if (OnlyCollapsible(value, box.Style.WhiteSpace)) return default;
+            _paragraphs++;
+            cell.Text = _text.CreateLayout(value, Formatting(box.Style), float.PositiveInfinity);
+        }
+        return (cell.Text.MinIntrinsicWidth, cell.Text.MaxIntrinsicWidth);
+    }
+
+    private (float Min, float Max) IntrinsicChildren(int parent)
+    {
+        float min = 0, max = 0, run = 0;
+        for (int n = _dom.FirstChild(parent); n >= 0; n = _dom.NextSibling(n))
+        {
+            ref readonly var s = ref _boxes[n].Style;
+            if (s.Fixed || s.Display == BoxDisplay.None) continue;
+            float lo, hi;
+            if (_dom.Tag(n) == "#text")
+            {
+                string value = _dom.TextContent(n);
+                if (OnlyCollapsible(value, s.WhiteSpace)) continue;
+                _paragraphs++;
+                var layout = _text.CreateLayout(value, Formatting(s), float.PositiveInfinity);
+                lo = layout.MinIntrinsicWidth;
+                hi = layout.MaxIntrinsicWidth;
+            }
+            else
+            {
+                if (s.Width.HasValue) lo = hi = s.Width.Value;
+                else if (_dom.Tag(n) is "img" or "canvas")
+                    lo = hi = Dimension(n, "width") ?? (_images.TryGetValue(n, out var bmp) ? bmp.Width : _dom.Tag(n) == "canvas" ? 300 : 0);
+                else (lo, hi) = IntrinsicChildren(n);
+                float edges = s.MarginLeft + s.MarginRight + (s.BorderBox && s.Width.HasValue ? 0 : s.PaddingLeft + s.PaddingRight);
+                lo += edges;
+                hi += edges;
+            }
+            min = Math.Max(min, lo);
+            if (s.Display >= BoxDisplay.Block)
+            {
+                max = Math.Max(max, Math.Max(run, hi));
+                run = 0;
+            }
+            else run += hi;
+        }
+        return (min, Math.Max(max, run));
+    }
+}

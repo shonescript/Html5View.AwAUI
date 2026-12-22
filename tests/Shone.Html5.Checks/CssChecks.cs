@@ -114,7 +114,9 @@ internal static class CssChecks
         dom.SetAttribute(id, "style", "transform: translateX(5px) translateY(-1.5px) translate(3px, 4px); opacity:.25");
         Require(Read() == (original with { TranslateX = 8, TranslateY = 2.5f, Opacity = .25f }), "transform only");
         dom.SetAttribute(id, "style", "width: 80px; height:auto; transform: rotate(30deg); opacity:-1");
-        Require(Read() == (original with { Width = 80, WidthFraction = null, HeightFraction = null, Opacity = 0 }), "width change, invalid transform");
+        Require(Read() == (original with { WidthSize = new(80, SizeUnit.Pixels), HeightSize = default, Opacity = 0 }), "width change, invalid transform");
+        dom.SetAttribute(id, "style", "width:0;height:0%");
+        Require(Read() is { Width: 0, WidthFraction: null, Height: null, HeightFraction: 0 }, "zero units must not become auto");
         dom.SetAttribute(id, "style", null);
         Require(Read() == original, "clear animation");
     }

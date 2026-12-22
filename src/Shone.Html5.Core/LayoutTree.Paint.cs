@@ -23,7 +23,11 @@ internal sealed partial class LayoutTree
     internal Rect Geometry(int id)
     {
         Ensure(true);
-        return Bounds(id);
+        var bounds = Bounds(id);
+        // CSSOM View includes the caption boxes, while the table background covers only the grid.
+        return bounds != default && _boxes[id].Flow is TableFlow table
+            ? new Rect(bounds.X, bounds.Y - table.CaptionAbove, bounds.Width, bounds.Height + table.CaptionHeight)
+            : bounds;
     }
 
     private Rect Bounds(int id)
@@ -39,7 +43,7 @@ internal sealed partial class LayoutTree
             id = box.Owner;
             ref var parent = ref _boxes[id];
             if (parent.Style.Display == BoxDisplay.None || parent.Flow is not { } flow || box.Slot >= flow.Rows.Count) return default;
-            result = result.Offset(parent.Local.X + parent.Style.PaddingLeft, parent.Local.Y + parent.Style.PaddingTop + flow.Top(box.Slot));
+            result = result.Offset(parent.Local.X + parent.Style.PaddingLeft, parent.Local.Y + parent.Style.PaddingTop + flow.ContentOffset + flow.Top(box.Slot));
         }
     }
 
@@ -63,12 +67,11 @@ internal sealed partial class LayoutTree
         var rect = Bounds(id);
         bool inside = rect.Contains(p);
         if (box.Style.Display == BoxDisplay.None || (!inside && box.Style.Clip)) return -1;
+        if (box.Style.Display is BoxDisplay.Column or BoxDisplay.ColumnGroup) return -1;
         int result = inside ? id : -1;
         if (box.Flow is not { } flow) return result;
-        float local = p.Y - rect.Y - box.Style.PaddingTop;
-        int start = flow.FirstVisible(local - flow.Overhang);
-        float top = flow.Top(start);
-        for (int i = start; i < flow.Rows.Count && top <= local + flow.Overhang; i++)
+        float local = p.Y - rect.Y - box.Style.PaddingTop - flow.ContentOffset;
+        foreach (var (i, top) in flow.Visible(local, local))
         {
             var row = flow.Rows[i];
             if (row.Inline is { } text)
@@ -85,9 +88,9 @@ internal sealed partial class LayoutTree
             else
             {
                 int h = HitBox(row.Node, p);
-                if (h >= 0) result = h;
+                // A cell extending from an earlier row is above this row's background.
+                if (h >= 0 && !(h == row.Node && _boxes[h].Style.Display == BoxDisplay.Row && result != id && result >= 0)) result = h;
             }
-            top += row.Height;
         }
         return result;
     }
@@ -155,13 +158,34 @@ internal sealed partial class LayoutTree
         return true;
     }
 
+    // In the separated model row and column layers are painted only underneath
+    // originating cells. A later row cannot cover a cell spanning down from above.
+    private void CellBackdrop(DrawingContext dc, in Box cell, Rect rect)
+    {
+        if (cell.Style.Background.IsOpaque && cell.Style.Opacity == 1) return;
+        int column = cell.Ordinal;
+        if (column > 0)
+        {
+            int group = _dom.Parent(column);
+            if (group > 0 && _boxes[group].Style.Display == BoxDisplay.ColumnGroup) Fill(dc, rect, _boxes[group].Style.Background);
+            Fill(dc, rect, _boxes[column].Style.Background);
+        }
+        ref var row = ref _boxes[cell.Owner];
+        ref var section = ref _boxes[row.Owner];
+        if (section.Style.Display is BoxDisplay.HeaderGroup or BoxDisplay.RowGroup or BoxDisplay.FooterGroup)
+            Fill(dc, rect, section.Style.Background);
+        Fill(dc, rect, row.Style.Background);
+    }
+
     private void PaintBox(DrawingContext dc, int id, float originX, float originY, Rect clip)
     {
         ref var box = ref _boxes[id];
         ref readonly var s = ref box.Style;
-        if (s.Display == BoxDisplay.None || s.Opacity <= 0) return;
+        if (s.Display is BoxDisplay.None or BoxDisplay.Column or BoxDisplay.ColumnGroup) return;
         var rect = box.Local.Offset(originX + s.TranslateX, originY + s.TranslateY);
         if (!rect.Intersects(clip) && (s.Clip || box.Flow == null)) return;
+        if (s.Display == BoxDisplay.Cell && _boxes[box.Owner].Flow is { Horizontal: true }) CellBackdrop(dc, box, rect);
+        if (s.Opacity <= 0) return;
         bool layer = s.Opacity < 1;
         if (layer)
         {
@@ -170,7 +194,7 @@ internal sealed partial class LayoutTree
             Flush(dc);
             dc.PushLayer(new LayerOptions(s.Opacity));
         }
-        if (id != CanvasBackground && !s.Background.IsTransparent)
+        if (id != CanvasBackground && !s.Background.IsTransparent && s.Display is not (BoxDisplay.Row or BoxDisplay.RowGroup or BoxDisplay.HeaderGroup or BoxDisplay.FooterGroup))
         {
             _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);
             Fill(dc, rect, s.Background);
@@ -186,15 +210,14 @@ internal sealed partial class LayoutTree
         float x = rect.X + s.PaddingLeft, y = rect.Y + s.PaddingTop;
         if (box.Flow is { } flow)
         {
-            int start = flow.FirstVisible(clip.Top - y - flow.Overhang);
-            float top = y + flow.Top(start);
-            for (int slot = start; slot < flow.Rows.Count && top < clip.Bottom + flow.Overhang; slot++)
+            y += flow.ContentOffset;
+            foreach (var (slot, offset) in flow.Visible(clip.Top - y, clip.Bottom - y))
             {
                 var row = flow.Rows[slot];
+                float top = y + offset;
                 _visited++;
                 if (row.Inline is { } paragraph) PaintInline(dc, paragraph, s, x, top, clip);
                 else PaintBox(dc, row.Node, x, top, clip);
-                top += row.Height;
             }
         }
         else if (_dom.Tag(id) is "canvas" or "img")

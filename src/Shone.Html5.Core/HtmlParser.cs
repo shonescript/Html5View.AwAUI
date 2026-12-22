@@ -62,7 +62,54 @@ internal sealed partial class DomTree
             _parent = id;
         }
 
-        private void PopTo(int depth) => _parent = _ancestors[_depth = depth];
+        // A fragment starts in its context's insertion mode, but its host is not
+        // an open element. No end token can pop that host or reach its siblings.
+        private enum Mode : byte { Body, Template, Table, Columns, Caption, Section, Row, Cell }
+        private Mode _mode = context switch
+        {
+            "template" => Mode.Template, "table" => Mode.Table, "colgroup" => Mode.Columns,
+            "caption" => Mode.Caption, "thead" or "tbody" or "tfoot" => Mode.Section,
+            "tr" => Mode.Row, _ => Mode.Body
+        };
+        private int _scope;
+        private Stack<(Mode Mode, int Depth)>? _modes;
+        private int _form = -1;
+        private int _mergedText = -1;
+        private StringBuilder? _mergedValue;
+
+        private void PushMode(int id, Mode mode)
+        {
+            Push(id);
+            (_modes ??= new()).Push((_mode, _scope));
+            _mode = mode;
+            _scope = _depth;
+        }
+
+        private void PopTo(int depth)
+        {
+            if (depth == _depth) return;
+            _parent = _ancestors[_depth = depth];
+            while (_scope > depth) (_mode, _scope) = _modes!.Pop();
+        }
+
+        private int OpenAt(int depth) => depth == _depth ? _parent : _ancestors[depth];
+        private bool RealScope => _scope > 0 && tree.Tag(OpenAt(_scope))[0] != '#';
+        private bool InTable => _mode is Mode.Table or Mode.Section or Mode.Row;
+
+        // The stack determines which table is active. Its current DOM parent
+        // determines where to insert, and can change between blocking scripts.
+        private (int Parent, int Before) FosterLocation()
+        {
+            for (int depth = _scope; depth > 0; depth--)
+            {
+                int id = OpenAt(depth);
+                if (tree.Tag(id) == "#document-fragment") return (id, -1);
+                if (tree.Tag(id) != "table") continue;
+                int parent = tree.Parent(id);
+                return parent >= 0 ? (parent, id) : (_ancestors[depth - 1], -1);
+            }
+            return (_root, -1);
+        }
 
         internal bool Read(bool pause)
         {
@@ -104,6 +151,7 @@ internal sealed partial class DomTree
                 else ReadElement();
                 if (pause && _scripts != null && _scripts.Count > prior) { paused = true; break; }
             }
+            FlushMergedText();
             if (!paused && document && _body < 0) EnsureBody();
             if (prior == 0 && _root == 0)
             {
@@ -115,7 +163,60 @@ internal sealed partial class DomTree
 
         private void AddText(string text)
         {
-            if (text.Length != 0) tree.AppendParsed(_parent, tree.CreateText(text));
+            if (text.Length == 0) return;
+            if (_mode == Mode.Columns)
+            {
+                int prefix = 0;
+                while (prefix < text.Length && IsSpace(text[prefix])) prefix++;
+                if (prefix < text.Length && !RealScope)
+                {
+                    // A virtual colgroup cannot be popped. Ignore non-space
+                    // characters individually, keeping later whitespace too.
+                    int count = prefix;
+                    for (int i = prefix + 1; i < text.Length; i++) if (IsSpace(text[i])) count++;
+                    text = string.Create(count, text, static (buffer, source) =>
+                    {
+                        int index = 0;
+                        foreach (char c in source) if (IsSpace(c)) buffer[index++] = c;
+                    });
+                    prefix = count;
+                }
+                if (prefix != 0) tree.AppendParsed(_parent, tree.CreateText(text[..prefix]));
+                if (prefix == text.Length) return;
+                PopTo(_scope - 1);
+                text = text[prefix..];
+            }
+            // One non-space character moves the entire pending table text run,
+            // including decoded entities and surrounding ASCII whitespace.
+            if (InTable && _depth == _scope && !text.AsSpan().Trim(Space).IsEmpty)
+            {
+                var (parent, before) = FosterLocation();
+                int previous = before < 0 ? tree.LastChild(parent) : tree.PreviousSibling(before);
+                if (tree.Tag(previous) == "#text")
+                {
+                    // Repeated text between rows must not repeatedly copy a growing
+                    // string. Commit before returning control to a blocking script.
+                    if (_mergedText != previous)
+                    {
+                        FlushMergedText();
+                        _mergedText = previous;
+                        _mergedValue = new StringBuilder(tree.At(previous).Text);
+                    }
+                    tree.ReserveValues(text.Length);
+                    _mergedValue!.Append(text);
+                }
+                else tree.AppendParsed(parent, tree.CreateText(text), before);
+            }
+            else tree.AppendParsed(_parent, tree.CreateText(text));
+        }
+
+        private void FlushMergedText()
+        {
+            if (_mergedText < 0) return;
+            tree.At(_mergedText).Text = _mergedValue!.ToString();
+            if (tree.Connected(_mergedText)) tree.Changed?.Invoke(_mergedText, DomChange.Text, null);
+            _mergedText = -1;
+            _mergedValue = null;
         }
 
         private void ReadText()
@@ -160,7 +261,7 @@ internal sealed partial class DomTree
             return html.AsSpan(start, _pos - start);
         }
 
-        private int Insert(int parent, string tag, int count = 0)
+        private int Insert(int parent, string tag, int count = 0, int before = -1)
         {
             int id = tree.Add(tag, null);
             ref var node = ref tree.At(id);
@@ -174,7 +275,7 @@ internal sealed partial class DomTree
                 node.Attributes = _attrs[..count];
                 node.PendingResource = tag is "img" or "canvas";
             }
-            tree.AppendParsed(parent, id);
+            tree.AppendParsed(parent, id, before);
             return id;
         }
 
@@ -238,7 +339,14 @@ internal sealed partial class DomTree
                 if (InTemplate) PopTo(_templates!.Pop());
                 return;
             }
+            if (_mode == Mode.Columns)
+            {
+                if (!RealScope || tag.Equals("col", StringComparison.OrdinalIgnoreCase)) return;
+                PopTo(_scope - 1);
+                if (tag.Equals("colgroup", StringComparison.OrdinalIgnoreCase)) return;
+            }
             if (tag.Equals("html", StringComparison.OrdinalIgnoreCase) || tag.Equals("body", StringComparison.OrdinalIgnoreCase)) return;
+            if (!InTemplate && tag.Equals("form", StringComparison.OrdinalIgnoreCase)) _form = -1;
             if (tag.Equals("head", StringComparison.OrdinalIgnoreCase))
             {
                 if (InDocument && _body < 0) { EnsureHead(); _parent = _html; _headClosed = true; }
@@ -247,13 +355,13 @@ internal sealed partial class DomTree
             if (tag.Equals("br", StringComparison.OrdinalIgnoreCase))
             {
                 if (InDocument && _body < 0) EnsureBody();
-                Insert(_parent, "br");
+                InsertOrdinary("br", 0);
                 return;
             }
             if (!Close(tag) && tag.Equals("p", StringComparison.OrdinalIgnoreCase))
             {
                 if (InDocument && _body < 0) EnsureBody();
-                Insert(_parent, "p");
+                InsertOrdinary("p", 0);
             }
         }
 
@@ -265,14 +373,18 @@ internal sealed partial class DomTree
                 string open = tree.Tag(i);
                 if (open[0] == '#') break;
                 if (tag.Equals(open, StringComparison.OrdinalIgnoreCase) || (Heading(tag) && Heading(open)) ||
-                    implied && (tag is "dt" or "dd" && open is "dt" or "dd" || tag is "td" or "th" && open is "td" or "th"))
+                    implied && tag is "dt" or "dd" && open is "dt" or "dd")
                 {
                     PopTo(level);
                     return true;
                 }
-                if (open is "html" or "body" or "head" || (open == "table" && tag is not "table") ||
+                if (open is "html" or "body" or "head" or "table" ||
                     (open is "ol" or "ul" or "menu" && tag is "li") || (open == "dl" && tag is "dt" or "dd") ||
-                    (implied && open is "button" or "td" or "th" && tag is not "tr")) break;
+                    (implied && open == "button")) break;
+                // A matching outer row/group may end an unfinished cell, but an
+                // unrelated end tag must never pop through it to a foster parent.
+                if (open is "td" or "th" or "tr" or "caption" or "thead" or "tbody" or "tfoot" &&
+                    (implied || !IsTableEnd(tag))) break;
             }
             return false;
         }
@@ -291,13 +403,71 @@ internal sealed partial class DomTree
                     if (Current == "option" && _depth > 0) PopTo(_depth - 1);
                     if (tag == "optgroup" && Current == tag && _depth > 0) PopTo(_depth - 1);
                     break;
-                case "tr" or "td" or "th":
-                    if (tag == "tr") Close("tr", implied: true);
-                    else Close(tag, implied: true);
-                    if (Current == "table") Push(Insert(_parent, "tbody"));
-                    if (tag != "tr" && Current is "tbody" or "thead" or "tfoot") Push(Insert(_parent, "tr"));
-                    break;
             }
+        }
+
+        private static bool IsTableEnd(ReadOnlySpan<char> tag) =>
+            tag.Equals("table", StringComparison.OrdinalIgnoreCase) || tag.Equals("tr", StringComparison.OrdinalIgnoreCase) ||
+            tag.Equals("thead", StringComparison.OrdinalIgnoreCase) || tag.Equals("tbody", StringComparison.OrdinalIgnoreCase) ||
+            tag.Equals("tfoot", StringComparison.OrdinalIgnoreCase);
+
+        private int InsertOrdinary(string tag, int count)
+        {
+            if (!InTable || _depth != _scope || tag is "script" or "style" or "template") return Insert(_parent, tag, count);
+            if (tag == "input")
+                for (int i = 0; i < count; i++)
+                    if (_attrs[i].Name == "type" && _attrs[i].Value.Equals("hidden", StringComparison.OrdinalIgnoreCase))
+                        return Insert(_parent, tag, count);
+            var (parent, before) = FosterLocation();
+            return Insert(parent, tag, count, before);
+        }
+
+        // Structural tokens clear fostered open elements, then close only those
+        // scopes the token actually ends. Implied nodes own no token attributes.
+        private bool TableStart(string tag, int count)
+        {
+            if (_mode == Mode.Template && tag is not ("base" or "link" or "meta" or "script" or "style" or "template" or "title" or "noframes"))
+                _mode = tag switch
+                {
+                    "caption" or "colgroup" or "thead" or "tbody" or "tfoot" => Mode.Table,
+                    "col" => Mode.Columns, "tr" => Mode.Section, "td" or "th" => Mode.Row, _ => Mode.Body
+                };
+            if (_mode == Mode.Columns)
+            {
+                if (tag is "col" or "template") return false;
+                if (!RealScope) return true;
+                PopTo(_scope - 1);
+            }
+            if (tag == "table") return InTable && !Close("table");
+            if (tag == "form" && InTable)
+            {
+                if (!InTemplate && _form < 0) _form = Insert(_parent, tag, count);
+                return true;
+            }
+            Mode part = tag switch
+            {
+                "caption" => Mode.Caption, "colgroup" or "col" => Mode.Columns,
+                "thead" or "tbody" or "tfoot" => Mode.Section, "tr" => Mode.Row,
+                "td" or "th" => Mode.Cell, _ => Mode.Body
+            };
+            if (part == Mode.Body) return false;
+            if (_mode == Mode.Body) return true;
+            while (_mode is Mode.Cell or Mode.Caption || _mode == Mode.Row && part != Mode.Cell ||
+                   _mode == Mode.Section && part is not (Mode.Row or Mode.Cell))
+            {
+                if (!RealScope) return true;
+                PopTo(_scope - 1);
+            }
+            PopTo(_scope);
+            if (_mode == Mode.Table && part is Mode.Row or Mode.Cell) PushMode(Insert(_parent, "tbody"), Mode.Section);
+            if (_mode == Mode.Section && part == Mode.Cell) PushMode(Insert(_parent, "tr"), Mode.Row);
+            if (tag == "col")
+            {
+                PushMode(Insert(_parent, "colgroup"), Mode.Columns);
+                Insert(_parent, tag, count);
+            }
+            else PushMode(Insert(_parent, tag, count), part);
+            return true;
         }
 
         private void ReadElement()
@@ -311,15 +481,18 @@ internal sealed partial class DomTree
                 if (DocumentTag(tag, count)) return;
             }
             else if ((_root != 0 || InTemplate) && tag is "html" or "head" or "body") return;
+            if ((_mode != Mode.Body || tag[0] is 'c' or 't') && TableStart(tag, count)) return;
             Prepare(tag);
-            int id = Insert(_parent, tag, count);
+            int id = InsertOrdinary(tag, count);
             if (IsVoid(tag)) return;
+            if (tag == "table") { PushMode(id, Mode.Table); return; }
+            if (tag == "form" && !InTemplate) _form = id;
             if (tag == "template")
             {
                 _templates ??= new();
                 if (_templates.Count >= MaxDepth) throw new InvalidOperationException("Template depth exceeded.");
                 _templates.Push(_depth);
-                Push(tree.TemplateContent(id));
+                PushMode(tree.TemplateContent(id), Mode.Template);
                 return;
             }
             if (tag is "pre" or "listing" or "textarea" && _pos < html.Length && html[_pos] == '\n') ++_pos;

@@ -17,22 +17,24 @@ internal static class Program
     {
         if (args is ["--g2"]) ProbeApplication.G2 = new G2Probe();
         ProbeApplication.G3 = args is ["--g3"];
+        ProbeApplication.G4 = args is ["--g4"];
         try
         {
             if (args is ["--self-test"]) return FrameCheck.SelfTest();
-            if (args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"]))
+            if (args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"]))
             {
-                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3]");
+                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g4]");
                 return 2;
             }
 
-            if (ProbeApplication.G2 is null && !ProbeApplication.G3)
+            if (ProbeApplication.G2 is null && !ProbeApplication.G3 && !ProbeApplication.G4)
                 Console.WriteLine("G1: WebView2 CapturePreview pixels only. External presentation, display repeats, FPS, latency and GPU draws: UNVERIFIED.");
             if (!OperatingSystem.IsWindows() || !WebView2RuntimeLocator.TryLocate(out string dll, out _))
                 throw new PlatformNotSupportedException("Windows with an installed WebView2 runtime is required.");
             ProbeApplication.InjectFaults = args is ["--inject-faults"];
             var version = FileVersionInfo.GetVersionInfo(dll).FileVersion;
             if (ProbeApplication.G2 is not null) G2Probe.WriteHeader(version);
+            else if (ProbeApplication.G4) Console.WriteLine($"G4: table semantics and geometry. OS={Environment.OSVersion} WebView2={version}");
             else if (ProbeApplication.G3) Console.WriteLine($"G3: DOM semantics only. OS={Environment.OSVersion} WebView2={version}");
             else Console.WriteLine($"OS={Environment.OSVersion} WebView2={version} inject={ProbeApplication.InjectFaults}");
 
@@ -61,6 +63,8 @@ internal sealed class ProbeApplication : Application
 {
     internal static G2Probe? G2 { get; set; }
     internal static bool G3 { get; set; }
+    internal static bool G4 { get; set; }
+    private static string Stage => G4 ? "G4" : "G3";
     internal static bool InjectFaults { get; set; }
 
     internal static void ReportError(string message)
@@ -79,6 +83,7 @@ internal sealed class ProbeApplication : Application
 
         var (html, title) = (G3, G2) switch
         {
+            _ when G4 => (G4Fixture.Html, "G4 · WebView2 tables"),
             (true, _) => (G3Fixture.Html, "G3 · WebView2 semantics"),
             (_, not null) => (G2Fixture.Html, "G2 · WebView2 preflight"),
             _ => (ProbePage.Create(InjectFaults), "G1 · WebView2 pixel probe")
@@ -109,7 +114,7 @@ internal sealed class ProbeApplication : Application
             },
             OnWebMessageReceived = e =>
             {
-                if (G3) Fail("Unexpected web message from the G3 fixture.");
+                if (G3 || G4) Fail($"Unexpected web message from the {Stage} fixture.");
                 else if (!_messages.Writer.TryWrite(e.Message)) Fail("Unexpected message overflow.");
             }
         };
@@ -118,10 +123,10 @@ internal sealed class ProbeApplication : Application
             {
                 if (e.IsSuccess) _ = G2Probe.InstallBridgeAsync(view.EffectiveController, Fail);
             };
-        if (G3)
+        if (G3 || G4)
             view.OnNavigationCompleted += e =>
             {
-                if (e.IsSuccess) _ = ReadG3ResultAsync(view.EffectiveController);
+                if (e.IsSuccess) _ = ReadFixtureResultAsync(view.EffectiveController);
             };
         var window = new Window(new WindowOptions
         {
@@ -136,13 +141,13 @@ internal sealed class ProbeApplication : Application
     private void Fail(string reason) => _messages.Writer.TryComplete(new InvalidOperationException(reason));
 
     // Read the result after navigation on the WebView thread, without modifying the shared page.
-    private async Task ReadG3ResultAsync(WebViewController controller)
+    private async Task ReadFixtureResultAsync(WebViewController controller)
     {
         try
         {
             var result = await controller.EvaluateScriptAsync("document.getElementById('out').textContent").ConfigureAwait(false);
-            if (!result.Succeeded || result.JsonResult is null) Fail($"G3 result unavailable: {result.ErrorMessage}");
-            else if (!_messages.Writer.TryWrite(result.JsonResult)) Fail("Could not deliver G3 result.");
+            if (!result.Succeeded || result.JsonResult is null) Fail($"{Stage} result unavailable: {result.ErrorMessage}");
+            else if (!_messages.Writer.TryWrite(result.JsonResult)) Fail($"Could not deliver {Stage} result.");
         }
         catch (Exception ex) { Fail(ex.Message); }
     }
@@ -167,11 +172,18 @@ internal sealed class ProbeApplication : Application
                 Result = 0;
                 return;
             }
-            if (G3)
+            if (G3 || G4)
             {
                 string observed = await _messages.Reader.ReadAsync(ct).ConfigureAwait(false);
-                if (observed != "\"PASS\"") throw new InvalidDataException($"G3 #out: expected PASS, observed {observed}.");
-                Console.WriteLine("PASS: G3 WebView2 DOM semantics and synchronous geometry.");
+                if (observed != "\"PASS\"") throw new InvalidDataException($"{Stage} #out: expected PASS, observed {observed}.");
+                if (G4)
+                {
+                    using var bitmap = await controller.CaptureSnapshotAsync(ct).ConfigureAwait(false)
+                        ?? throw new InvalidDataException("Missing WebView2 table snapshot.");
+                    G4Fixture.CheckPixels((x, y) => bitmap.GetPixel(x * bitmap.Width / 1280, y * bitmap.Height / 900));
+                    Console.WriteLine($"G4 WebView2 table pixels PASS ({bitmap.Width}x{bitmap.Height}, not presentation).");
+                }
+                Console.WriteLine($"PASS: {Stage} WebView2 DOM semantics and synchronous geometry.");
                 Result = 0;
                 return;
             }

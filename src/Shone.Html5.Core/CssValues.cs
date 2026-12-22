@@ -11,7 +11,8 @@ internal sealed partial class CssCascade
     {
         Display, Width, Height, PaddingTop, PaddingRight, PaddingBottom, PaddingLeft,
         MarginTop, MarginRight, MarginBottom, MarginLeft, FontSize, LineHeight, Bold,
-        FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, Fixed, Left, Top, BorderBox, Count
+        FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, Fixed, Left, Top, BorderBox,
+        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Count
     }
 
     private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor }
@@ -41,9 +42,24 @@ internal sealed partial class CssCascade
             "initial" => Unit.Initial,
             "inherit" => Unit.Inherit,
             "unset" => name is "font" or "font-size" or "line-height" or "font-weight" or "font-style" or "font-family" or
-                "white-space" or "color" or "list-style-type" or "list-style" ? Unit.Inherit : Unit.Initial,
+                "white-space" or "color" or "list-style-type" or "list-style" or "border-spacing" or "border-collapse" or
+                "text-align" or "caption-side" ? Unit.Inherit : Unit.Initial,
             _ => Unit.Px
         };
+        if (name is "border-spacing")
+        {
+            Declaration x = new() { Unit = wide }, y = x;
+            if (wide == Unit.Px)
+            {
+                int split = s.IndexOfAny(Whitespace);
+                if (!Length(split < 0 ? s : s[..split], Property.SpacingX, out x)) return;
+                if (split < 0) y = x;
+                else if (!Length(s[split..].TrimStart(), Property.SpacingY, out y)) return;
+            }
+            Put(block, Property.SpacingX, rank, x);
+            Put(block, Property.SpacingY, rank, y);
+            return;
+        }
         if (name is "padding" or "margin")
         {
             bool padding = name is "padding";
@@ -106,6 +122,11 @@ internal sealed partial class CssCascade
             "left" => Property.Left,
             "top" => Property.Top,
             "box-sizing" => Property.BorderBox,
+            "table-layout" => Property.FixedTable,
+            "border-collapse" => Property.Collapse,
+            "caption-side" => Property.CaptionBelow,
+            "vertical-align" => Property.Vertical,
+            "text-align" => Property.Align,
             _ => Property.Count
         };
         if (key == Property.Count) return;
@@ -146,6 +167,7 @@ internal sealed partial class CssCascade
                 case Property.Family:
                     value.Number = (int)Family(s);
                     break;
+                case Property.FixedTable or Property.Collapse or Property.CaptionBelow or Property.Vertical or Property.Align:
                 case Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Clip or Property.Fixed or Property.BorderBox:
                     int code = key switch
                     {
@@ -154,8 +176,24 @@ internal sealed partial class CssCascade
                         Property.WhiteSpace => s switch { "normal" => (int)WhiteSpace.Normal, "nowrap" => (int)WhiteSpace.NoWrap,
                             "pre" => (int)WhiteSpace.Pre, "pre-wrap" => (int)WhiteSpace.PreWrap, "pre-line" => (int)WhiteSpace.PreLine,
                             "break-spaces" => (int)WhiteSpace.BreakSpaces, _ => -1 },
-                        Property.Display => s switch { "none" => (int)BoxDisplay.None, "inline" => (int)BoxDisplay.Inline,
-                            "block" => (int)BoxDisplay.Block, "inline-block" => (int)BoxDisplay.InlineBlock, _ => -1 },
+                        Property.Display => s switch
+                        {
+                            "none" => (int)BoxDisplay.None, "inline" => (int)BoxDisplay.Inline,
+                            "block" => (int)BoxDisplay.Block, "inline-block" => (int)BoxDisplay.InlineBlock,
+                            "table" => (int)BoxDisplay.Table, "table-caption" => (int)BoxDisplay.Caption,
+                            "table-column-group" => (int)BoxDisplay.ColumnGroup, "table-column" => (int)BoxDisplay.Column,
+                            "table-header-group" => (int)BoxDisplay.HeaderGroup, "table-row-group" => (int)BoxDisplay.RowGroup,
+                            "table-footer-group" => (int)BoxDisplay.FooterGroup, "table-row" => (int)BoxDisplay.Row,
+                            "table-cell" => (int)BoxDisplay.Cell, _ => -1
+                        },
+                        Property.FixedTable => s switch { "auto" => 0, "fixed" => 1, _ => -1 },
+                        Property.Collapse => s switch { "separate" => 0, "collapse" => 1, _ => -1 },
+                        Property.CaptionBelow => s switch { "top" => 0, "bottom" => 1, _ => -1 },
+                        Property.Vertical => s switch { "top" => (int)CellAlign.Top, "middle" => (int)CellAlign.Middle,
+                            "bottom" => (int)CellAlign.Bottom, "baseline" => (int)CellAlign.Baseline, _ => -1 },
+                        Property.Align => s switch { "start" => (int)TextAlign.Start, "end" => (int)TextAlign.End,
+                            "left" => (int)TextAlign.Left, "right" => (int)TextAlign.Right, "center" => (int)TextAlign.Center,
+                            "justify" => (int)TextAlign.Justify, _ => -1 },
                         Property.Clip => s switch { "hidden" or "clip" or "scroll" or "auto" => 1, "visible" => 0, _ => -1 },
                         Property.Fixed => s switch { "fixed" => 1, "static" => 0, _ => -1 },
                         _ => s switch { "border-box" => 1, "content-box" => 0, _ => -1 }

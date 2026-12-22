@@ -17,11 +17,23 @@ internal sealed partial class CssCascade
             "p" or "ul" or "ol" or "li" or "dl" or "dt" or "dd" or "blockquote" or "pre" or "form" or "hr" or "address" or
             "menu" or "summary" or "details" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
             "canvas" or "img" or "input" or "button" => BoxDisplay.InlineBlock,
+            "table" => BoxDisplay.Table, "caption" => BoxDisplay.Caption,
+            "colgroup" => BoxDisplay.ColumnGroup, "col" => BoxDisplay.Column,
+            "thead" => BoxDisplay.HeaderGroup, "tbody" => BoxDisplay.RowGroup, "tfoot" => BoxDisplay.FooterGroup,
+            "tr" => BoxDisplay.Row, "th" or "td" => BoxDisplay.Cell,
             _ => BoxDisplay.Inline
         };
         if (hidden) display = BoxDisplay.None;
         display = (BoxDisplay)Scalar(values, Property.Display, (int)display, (int)parent.Display, (int)BoxDisplay.Inline);
         float margin = tag == "body" ? 8 : 0;
+        float padding = tag is "td" or "th" ? 1 : 0;
+        var verticalAlign = tag switch
+        {
+            "thead" or "tbody" or "tfoot" => CellAlign.Middle,
+            "tr" or "td" or "th" => parent.Vertical,
+            _ => CellAlign.Baseline
+        };
+        var align = tag == "caption" || (tag == "th" && parent.Align == TextAlign.Start) ? TextAlign.Center : parent.Align;
         // HTML Living Standard § Rendering: these are UA defaults, never added to the author cascade.
         var (scale, spacing) = tag switch
         {
@@ -46,7 +58,7 @@ internal sealed partial class CssCascade
             lh.Unit == Unit.Initial ? 1.25f : lh.Unit == Unit.Multiple ? lh.Number : -1;
         float line = lineScale >= 0 ? Math.Min(16_777_216, lineScale * font) :
             Scalar(values, Property.LineHeight, parent.LineHeight, parent.LineHeight, em: font);
-        bool bold = Flag(values, Property.Bold, parent.Bold, parent.Bold || tag is "strong" or "b" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6");
+        bool bold = Flag(values, Property.Bold, parent.Bold, parent.Bold || tag is "th" or "strong" or "b" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6");
         var style = tag is "em" or "i" or "cite" or "var" or "dfn" or "address" ? FontStyle.Italic : parent.FontStyle;
         var family = tag is "code" or "pre" or "kbd" or "samp" ? GenericFamily.Monospace : parent.Family;
         var space = tag == "pre" ? WhiteSpace.Pre : parent.WhiteSpace;
@@ -67,21 +79,27 @@ internal sealed partial class CssCascade
             Unit.Inherit => parent.Background,
             _ => bg.Color
         };
-        var (width, widthFraction) = Size(values[(int)Property.Width], font, parent.Width, parent.WidthFraction);
-        var (height, heightFraction) = Size(values[(int)Property.Height], font, parent.Height, parent.HeightFraction);
         var transform = values[(int)Property.Transform];
         return new()
         {
             Display = special ? BoxDisplay.None : display,
-            Width = width, WidthFraction = widthFraction, Height = height, HeightFraction = heightFraction,
+            WidthSize = Size(values[(int)Property.Width], font, parent.WidthSize),
+            HeightSize = Size(values[(int)Property.Height], font, parent.HeightSize),
             MarginTop = Scalar(values, Property.MarginTop, vertical, parent.MarginTop, em: font),
             MarginRight = Scalar(values, Property.MarginRight, horizontal, parent.MarginRight, em: font),
             MarginBottom = Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),
             MarginLeft = Scalar(values, Property.MarginLeft, tag == "dd" ? 40 : horizontal, parent.MarginLeft, em: font),
-            PaddingTop = Scalar(values, Property.PaddingTop, 0, parent.PaddingTop, em: font),
-            PaddingRight = Scalar(values, Property.PaddingRight, 0, parent.PaddingRight, em: font),
-            PaddingBottom = Scalar(values, Property.PaddingBottom, 0, parent.PaddingBottom, em: font),
-            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : 0, parent.PaddingLeft, em: font),
+            PaddingTop = Scalar(values, Property.PaddingTop, padding, parent.PaddingTop, em: font),
+            PaddingRight = Scalar(values, Property.PaddingRight, padding, parent.PaddingRight, em: font),
+            PaddingBottom = Scalar(values, Property.PaddingBottom, padding, parent.PaddingBottom, em: font),
+            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : padding, parent.PaddingLeft, em: font),
+            Align = (TextAlign)Scalar(values, Property.Align, (int)align, (int)parent.Align),
+            Vertical = (CellAlign)Scalar(values, Property.Vertical, (int)verticalAlign, (int)parent.Vertical),
+            FixedTable = Flag(values, Property.FixedTable, parent.FixedTable),
+            CaptionBelow = Flag(values, Property.CaptionBelow, parent.CaptionBelow, parent.CaptionBelow),
+            Collapse = Flag(values, Property.Collapse, parent.Collapse, tag != "table" && parent.Collapse),
+            SpacingX = Scalar(values, Property.SpacingX, tag == "table" ? 2 : parent.SpacingX, parent.SpacingX, em: font),
+            SpacingY = Scalar(values, Property.SpacingY, tag == "table" ? 2 : parent.SpacingY, parent.SpacingY, em: font),
             Marker = (MarkerType)Scalar(values, Property.Marker, (int)marker, (int)parent.Marker, (int)MarkerType.Disc),
             FontSize = font, LineHeight = line, LineScale = lineScale, Bold = bold, Foreground = foreground, Background = background,
             FontStyle = (FontStyle)Scalar(values, Property.FontStyle, (int)style, (int)parent.FontStyle),
@@ -94,7 +112,7 @@ internal sealed partial class CssCascade
             Clip = Flag(values, Property.Clip, parent.Clip), Fixed = Flag(values, Property.Fixed, parent.Fixed),
             Left = Scalar(values, Property.Left, 0, parent.Left, em: font),
             Top = Scalar(values, Property.Top, 0, parent.Top, em: font),
-            BorderBox = Flag(values, Property.BorderBox, parent.BorderBox)
+            BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table")
         };
     }
 
@@ -114,13 +132,12 @@ internal sealed partial class CssCascade
         };
     }
 
-    private static (float? Pixels, float? Fraction) Size(Declaration value, float font, float? parentPixels, float? parentFraction) =>
-        value.Unit switch
-        {
-            Unit.Inherit => (parentPixels, parentFraction),
-            Unit.Fraction => (null, value.Number),
-            Unit.Em => (value.Number * font, null),
-            Unit.Px when value.Rank != 0 => (value.Number, null),
-            _ => (null, null)
-        };
+    private static BoxSize Size(Declaration value, float font, BoxSize parent) => value.Unit switch
+    {
+        Unit.Inherit => parent,
+        Unit.Fraction => new(value.Number, SizeUnit.Fraction),
+        Unit.Em => new(value.Number * font, SizeUnit.Pixels),
+        Unit.Px when value.Rank != 0 => new(value.Number, SizeUnit.Pixels),
+        _ => default
+    };
 }

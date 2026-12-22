@@ -27,6 +27,16 @@ internal static class Program
                 G2Compare.Run(directory);
                 return 0;
             }
+            if (args is ["--g4"])
+            {
+                TableParsingChecks.Run();
+                using var doc = HtmlDocument.ParseTrusted(G4Fixture.Html);
+                doc.Layout(new TestTextEngine(), new Size(1280, 900));
+                Require(doc.GetText("out") == "PASS", "G4 fixture: " + doc.GetText("out"));
+                Console.WriteLine("G4 shared table DOM and synchronous geometry PASS");
+                TableLayoutChecks.Run(doc);
+                return 0;
+            }
             if (args is ["--g3"])
             {
                 using var doc = HtmlDocument.ParseTrusted(G3Fixture.Html);
@@ -37,6 +47,11 @@ internal static class Program
                 SemanticObjectChecks.Run();
                 SemanticStyleChecks.Run();
                 Console.WriteLine("G3 semantic objects and style PASS");
+                return 0;
+            }
+            if (args is ["--bench-table"])
+            {
+                TableBench.Run();
                 return 0;
             }
             if (args is ["--bench-parse"])
@@ -52,7 +67,7 @@ internal static class Program
                 G2Checks.Run();
                 return 0;
             }
-            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --bench-parse | --compare-g2 directory | --audit report-directory]");
+            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g4 | --bench-table | --bench-parse | --compare-g2 directory | --audit report-directory]");
             JauntChecks.Run();
             CheckCanvas();
             CheckViewport();
