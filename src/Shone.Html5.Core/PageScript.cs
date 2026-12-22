@@ -74,6 +74,11 @@ internal sealed partial class PageScript : IDisposable
             });
             engine.SetFunction<int, string, string>("__page_style", (id, name) =>
                 CssCascade.GetProperty(dom.Attribute(id, "style"), name) ?? "");
+            engine.SetFunction<int, string, string>("__page_priority", (id, name) =>
+            {
+                CssCascade.GetProperty(dom.Attribute(id, "style"), name, out bool important);
+                return important ? "important" : "";
+            });
             engine.SetFunction<int, string, string?, JsValue>("__page_setStyle", (id, name, value) =>
             {
                 dom.SetAttribute(id, "style", CssCascade.SetProperty(dom.Attribute(id, "style"), name, value));
@@ -500,7 +505,15 @@ internal sealed partial class PageScript : IDisposable
             get cssText() { return host.attr(this.#id, 'style') ?? ''; }
             set cssText(value) { host.setAttr(this.#id, 'style', String(value)); }
             getPropertyValue(name) { return host.style(this.#id, String(name)); }
-            setProperty(name, value) { host.setStyle(this.#id, String(name), String(value ?? '')); }
+            getPropertyPriority(name) { return host.priority(this.#id, String(name)); }
+            setProperty(name, value, priority = '') {
+              value = String(value ?? '');
+              if (value && priority != null && priority !== '') {
+                if (String(priority).toLowerCase() !== 'important') return;
+                value += ' !important';
+              }
+              host.setStyle(this.#id, String(name), value);
+            }
             removeProperty(name) {
               const old = this.getPropertyValue(name);
               host.setStyle(this.#id, String(name), null);
@@ -511,6 +524,10 @@ internal sealed partial class PageScript : IDisposable
             'display','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
             'textDecorationLine','listStyleType','overflow','position','top','left','boxSizing',
             'tableLayout','borderSpacing','borderCollapse','verticalAlign','textAlign','captionSide',
+            'grid','gridTemplate','gridTemplateColumns','gridTemplateRows','gridTemplateAreas','gridAutoColumns','gridAutoRows','gridAutoFlow',
+            'gridArea','gridColumn','gridColumnStart','gridColumnEnd','gridRow','gridRowStart','gridRowEnd',
+            'gap','columnGap','rowGap','gridGap','gridColumnGap','gridRowGap','order','zIndex','minWidth','minHeight',
+            'justifyContent','justifyItems','justifySelf','alignContent','alignItems','alignSelf','placeContent','placeItems','placeSelf',
             'padding','paddingTop','paddingRight','paddingBottom','paddingLeft',
             'margin','marginTop','marginRight','marginBottom','marginLeft']) {
             const css = name.replace(/[A-Z]/g, c => '-' + c.toLowerCase());

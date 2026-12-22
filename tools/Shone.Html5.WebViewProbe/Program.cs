@@ -17,13 +17,14 @@ internal static class Program
     {
         if (args is ["--g2"]) ProbeApplication.G2 = new G2Probe();
         ProbeApplication.G3 = args is ["--g3"];
-        ProbeApplication.G4 = args is ["--g4"];
+        ProbeApplication.Tables = args is ["--g4"];
+        ProbeApplication.Grid = args is ["--g4-grid"];
         try
         {
             if (args is ["--self-test"]) return FrameCheck.SelfTest();
-            if (args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"]))
+            if (args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"]))
             {
-                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g4]");
+                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g4 | --g4-grid]");
                 return 2;
             }
 
@@ -34,7 +35,7 @@ internal static class Program
             ProbeApplication.InjectFaults = args is ["--inject-faults"];
             var version = FileVersionInfo.GetVersionInfo(dll).FileVersion;
             if (ProbeApplication.G2 is not null) G2Probe.WriteHeader(version);
-            else if (ProbeApplication.G4) Console.WriteLine($"G4: table semantics and geometry. OS={Environment.OSVersion} WebView2={version}");
+            else if (ProbeApplication.G4) Console.WriteLine($"G4: {ProbeApplication.G4Feature} semantics and geometry. OS={Environment.OSVersion} WebView2={version}");
             else if (ProbeApplication.G3) Console.WriteLine($"G3: DOM semantics only. OS={Environment.OSVersion} WebView2={version}");
             else Console.WriteLine($"OS={Environment.OSVersion} WebView2={version} inject={ProbeApplication.InjectFaults}");
 
@@ -63,8 +64,11 @@ internal sealed class ProbeApplication : Application
 {
     internal static G2Probe? G2 { get; set; }
     internal static bool G3 { get; set; }
-    internal static bool G4 { get; set; }
-    private static string Stage => G4 ? "G4" : "G3";
+    internal static bool Tables { get; set; }
+    internal static bool Grid { get; set; }
+    internal static bool G4 => Tables || Grid;
+    internal static string G4Feature => Grid ? "Grid" : "table";
+    private static string Stage => Grid ? "G4 Grid" : Tables ? "G4" : "G3";
     internal static bool InjectFaults { get; set; }
 
     internal static void ReportError(string message)
@@ -83,7 +87,8 @@ internal sealed class ProbeApplication : Application
 
         var (html, title) = (G3, G2) switch
         {
-            _ when G4 => (G4Fixture.Html, "G4 · WebView2 tables"),
+            _ when Grid => (G4GridFixture.Html, "G4 · WebView2 Grid"),
+            _ when Tables => (G4Fixture.Html, "G4 · WebView2 tables"),
             (true, _) => (G3Fixture.Html, "G3 · WebView2 semantics"),
             (_, not null) => (G2Fixture.Html, "G2 · WebView2 preflight"),
             _ => (ProbePage.Create(InjectFaults), "G1 · WebView2 pixel probe")
@@ -179,9 +184,11 @@ internal sealed class ProbeApplication : Application
                 if (G4)
                 {
                     using var bitmap = await controller.CaptureSnapshotAsync(ct).ConfigureAwait(false)
-                        ?? throw new InvalidDataException("Missing WebView2 table snapshot.");
-                    G4Fixture.CheckPixels((x, y) => bitmap.GetPixel(x * bitmap.Width / 1280, y * bitmap.Height / 900));
-                    Console.WriteLine($"G4 WebView2 table pixels PASS ({bitmap.Width}x{bitmap.Height}, not presentation).");
+                        ?? throw new InvalidDataException($"Missing WebView2 {G4Feature} snapshot.");
+                    Color Sample(int x, int y) => bitmap.GetPixel(x * bitmap.Width / 1280, y * bitmap.Height / 900);
+                    if (Grid) G4GridFixture.CheckPixels(Sample);
+                    else G4Fixture.CheckPixels(Sample);
+                    Console.WriteLine($"G4 WebView2 {G4Feature} pixels PASS ({bitmap.Width}x{bitmap.Height}, not presentation).");
                 }
                 Console.WriteLine($"PASS: {Stage} WebView2 DOM semantics and synchronous geometry.");
                 Result = 0;

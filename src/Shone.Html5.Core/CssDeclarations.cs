@@ -4,13 +4,17 @@ namespace Shone.Html5;
 
 internal sealed partial class CssCascade
 {
-    internal static string? GetProperty(string? cssText, string name)
+    internal static string? GetProperty(string? cssText, string name) => GetProperty(cssText, name, out _);
+
+    internal static string? GetProperty(string? cssText, string name, out bool important)
     {
+        important = false;
         if (string.IsNullOrEmpty(cssText)) return null;
         Require(cssText.Length <= MaxInlineLength);
         ReadOnlySpan<char> css = WithoutComments(cssText);
+        GridKey gridKey = InlineGridKey(name);
+        if (gridKey != GridKey.None) return GetGrid(css, gridKey, out important);
         string? found = null;
-        bool important = false;
         while (Next(ref css, out var key, out var value))
         {
             if (!key.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
@@ -30,11 +34,34 @@ internal sealed partial class CssCascade
         if (name.Length == 0 || name.AsSpan().ContainsAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") ||
             Boundary(replacement, ";{}") != replacement.Length) return cssText;
 
+        var gridKey = InlineGridKey(name);
+        if (gridKey != GridKey.None && !replacement.IsEmpty)
+        {
+            var input = replacement;
+            StripPriority(ref input);
+            if (input.Length > GridTemplate.MaxLength || ParseGrid(gridKey, WithoutComments(input.ToString()).Trim()).Length == 0)
+                return cssText;
+        }
         ReadOnlySpan<char> css = WithoutComments(cssText);
         StringBuilder? builder = null;
         while (Next(ref css, out var key, out var old))
         {
             if (key.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (gridKey != GridKey.None && InlineGridKey(key) is var oldKey && Overlap(gridKey, oldKey))
+            {
+                // Removing one longhand must not reveal a declaration shadowed by
+                // an earlier !important shorthand, or drop the unaffected parts.
+                if (GridParts(oldKey).IsEmpty) continue;
+                bool priority = StripPriority(ref old);
+                if (old.Length > GridTemplate.MaxLength) continue;
+                foreach (var part in ParseGrid(oldKey, old.ToString()))
+                {
+                    if (Overlap(gridKey, part.Key)) continue;
+                    builder ??= new(cssText.Length + 16);
+                    builder.Append(LonghandName(part.Key)).Append(':').Append(part.Text).Append(priority ? " !important;" : ";");
+                }
+                continue;
+            }
             builder ??= new(cssText.Length + 16);
             builder.Append(key).Append(':').Append(old).Append(';');
         }
@@ -46,6 +73,128 @@ internal sealed partial class CssCascade
         }
         Require(builder?.Length is not > MaxInlineLength);
         return builder?.ToString() ?? "";
+    }
+
+    private static GridKey InlineGridKey(ReadOnlySpan<char> name)
+    {
+        Span<char> buffer = stackalloc char[32];
+        int length = name.ToLowerInvariant(buffer);
+        return length <= 0 ? GridKey.None : GridProperty(buffer[..length]);
+    }
+
+    private static string LonghandName(GridKey key) => key switch
+    {
+        GridKey.Rows => "grid-template-rows", GridKey.Columns => "grid-template-columns", GridKey.Areas => "grid-template-areas",
+        GridKey.AutoRows => "grid-auto-rows", GridKey.AutoColumns => "grid-auto-columns", GridKey.Flow => "grid-auto-flow",
+        GridKey.RowGap => "row-gap", GridKey.ColumnGap => "column-gap",
+        GridKey.RowStart => "grid-row-start", GridKey.RowEnd => "grid-row-end",
+        GridKey.ColumnStart => "grid-column-start", GridKey.ColumnEnd => "grid-column-end",
+        GridKey.AlignItems => "align-items", GridKey.JustifyItems => "justify-items",
+        GridKey.AlignSelf => "align-self", GridKey.JustifySelf => "justify-self",
+        GridKey.AlignContent => "align-content", GridKey.JustifyContent => "justify-content",
+        _ => throw new InvalidOperationException("Unexpected grid shorthand component.")
+    };
+
+    private static bool Overlap(GridKey a, GridKey b)
+    {
+        if (a == b) return true;
+        var first = GridParts(a);
+        var second = GridParts(b);
+        foreach (var part in first)
+        {
+            if (part == b) return true;
+            foreach (var other in second) if (part == other) return true;
+        }
+        foreach (var part in second) if (part == a) return true;
+        return false;
+    }
+
+    private static string? GetGrid(ReadOnlySpan<char> css, GridKey key, out bool important)
+    {
+        important = false;
+        var winners = new GridSlot[(int)GridKey.Gap];
+        while (Next(ref css, out var name, out var value))
+        {
+            var found = InlineGridKey(name);
+            if (!Overlap(key, found)) continue;
+            bool priority = StripPriority(ref value);
+            if (value.Length > GridTemplate.MaxLength) continue;
+            foreach (var part in ParseGrid(found, value.ToString()))
+            {
+                ref var slot = ref winners[(int)part.Key];
+                if (slot.Rank == 0 || priority) slot = new(part, priority ? Important : 0);
+            }
+        }
+        var parts = GridParts(key);
+        var first = winners[(int)(parts.IsEmpty ? key : parts[0])];
+        if (first.Value.Text == null) return null;
+        if (parts.IsEmpty) { important = first.Rank != 0; return first.Value.Text; }
+        foreach (var part in parts)
+        {
+            var winner = winners[(int)part];
+            if (winner.Value.Text == null || winner.Rank != first.Rank) return null;
+            if (winner.Value.Text != first.Value.Text && (Wide(winner.Value.Text) || Wide(first.Value.Text))) return null;
+        }
+        important = first.Rank != 0;
+        string start = first.Value.Text;
+        if (Wide(start)) return start;
+        if (key is GridKey.Template or GridKey.Grid) return SerializeGrid(winners, key == GridKey.Grid);
+        string second = winners[(int)parts[1]].Value.Text;
+        if (key is not (GridKey.Area or GridKey.Row or GridKey.Column)) return second == start ? start : start + " " + second;
+        string omitted = DefaultEnd(first.Value);
+        if (key != GridKey.Area) return second == omitted ? start : start + " / " + second;
+        string third = winners[(int)parts[2]].Value.Text, fourth = winners[(int)parts[3]].Value.Text;
+        if (fourth != DefaultEnd(winners[(int)parts[1]].Value)) return $"{start} / {second} / {third} / {fourth}";
+        if (third != omitted) return $"{start} / {second} / {third}";
+        return second == omitted ? start : start + " / " + second;
+
+        static string DefaultEnd(GridValue item) => item.Data is GridLine { Number: 0, Name: not null } ? item.Text : "auto";
+        static bool Wide(string text) => text is "initial" or "inherit" or "unset";
+    }
+
+    private static string? SerializeGrid(GridSlot[] slots, bool includeAuto)
+    {
+        var rows = slots[(int)GridKey.Rows].Value;
+        var columns = slots[(int)GridKey.Columns].Value;
+        var areas = slots[(int)GridKey.Areas].Value;
+        if (includeAuto)
+        {
+            var autoRows = slots[(int)GridKey.AutoRows].Value;
+            var autoColumns = slots[(int)GridKey.AutoColumns].Value;
+            var (column, dense) = ((bool, bool))slots[(int)GridKey.Flow].Value.Data!;
+            if (column || dense || autoRows.Data != null || autoColumns.Data != null)
+            {
+                if (areas.Data != null) return null;
+                string flow = dense ? "auto-flow dense" : "auto-flow";
+                if (column)
+                {
+                    if (columns.Data != null || autoRows.Data != null) return null;
+                    return rows.Text + " / " + flow + (autoColumns.Data == null ? "" : " " + autoColumns.Text);
+                }
+                if (rows.Data != null || autoColumns.Data != null) return null;
+                return flow + (autoRows.Data == null ? "" : " " + autoRows.Text) + " / " + columns.Text;
+            }
+        }
+        if (areas.Data == null) return rows.Data == null && columns.Data == null ? "none" : rows.Text + " / " + columns.Text;
+        if (columns.Text.Contains("repeat(", StringComparison.OrdinalIgnoreCase)) return null;
+        var names = areas.Text.AsSpan();
+        var sizes = rows.Text.AsSpan();
+        var result = new StringBuilder();
+        while (!names.IsEmpty)
+        {
+            if (!LineNames(ref sizes, result) || sizes.IsEmpty) return null;
+            int end = names[1..].IndexOf(names[0]) + 2;
+            if (result.Length > 0) result.Append(' ');
+            result.Append(names[..end]);
+            names = names[end..].TrimStart();
+            var before = sizes;
+            if (!GridTemplate.Track(ref sizes, out _)) return null;
+            var track = before[..(before.Length - sizes.Length)].TrimEnd();
+            if (!track.Equals("auto", StringComparison.OrdinalIgnoreCase)) result.Append(' ').Append(track);
+        }
+        if (!LineNames(ref sizes, result) || !sizes.IsEmpty) return null;
+        if (columns.Data != null) result.Append(" / ").Append(columns.Text);
+        return result.ToString();
     }
 
     // Skip separators inside strings, attribute selectors and function arguments.
@@ -124,19 +273,31 @@ internal sealed partial class CssCascade
 
     // Expand shorthands before comparing priority. Collapse repeats to a single
     // winner per longhand, then pack the occupied slots for cheap rule replay.
-    private static int Compile(ReadOnlySpan<char> css, Span<Declaration> buffer)
+    private int Compile(ReadOnlySpan<char> css, Span<Declaration> buffer, bool inline = false)
     {
         buffer.Clear();
         Span<char> keyBuffer = stackalloc char[32];
         Span<char> valueBuffer = stackalloc char[512];
+        bool hasGrid = false;
         while (Next(ref css, out var name, out var value))
         {
             ulong rank = StripPriority(ref value) ? Important : 0;
-            if (value.IsEmpty || name.Length > keyBuffer.Length || value.Length > valueBuffer.Length) continue;
-            int nk = name.ToLowerInvariant(keyBuffer), nv = value.ToLowerInvariant(valueBuffer);
-            if (nk < 0 || nv < 0) continue;
-            ParseDeclaration(keyBuffer[..nk], valueBuffer[..nv], rank, buffer);
+            if (value.IsEmpty || name.Length > keyBuffer.Length) continue;
+            int nk = name.ToLowerInvariant(keyBuffer);
+            if (nk < 0) continue;
+            var key = keyBuffer[..nk];
+            var gridKey = GridProperty(key);
+            if (gridKey != GridKey.None)
+            {
+                if (value.Length <= GridTemplate.MaxLength)
+                    hasGrid |= (_grid ??= new()).Compile(gridKey, value, rank, !hasGrid);
+                continue;
+            }
+            if (value.Length > valueBuffer.Length) continue;
+            int nv = value.ToLowerInvariant(valueBuffer);
+            if (nv >= 0) ParseDeclaration(key, valueBuffer[..nv], rank, buffer);
         }
+        if (hasGrid) Put(buffer, Property.Grid, 0, new() { Number = _grid!.Finish(inline) });
         int count = 0;
         for (int i = 0; i < buffer.Length; i++)
             if (buffer[i].Rank != 0) buffer[count++] = buffer[i];

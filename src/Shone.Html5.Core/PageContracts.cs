@@ -8,9 +8,11 @@ namespace Shone.Html5;
 internal enum DomChange { Attribute, Text, Children }
 internal enum BoxDisplay : byte
 {
-    None, Inline, InlineBlock, Block, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell
+    None, Inline, InlineBlock, InlineGrid, Block, Grid, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell
 }
 internal enum CellAlign : byte { Baseline, Top, Middle, Bottom }
+[Flags]
+internal enum AutoMargin : byte { None = 0, Top = 1, Right = 2, Bottom = 4, Left = 8 }
 
 // A size has one unit, never both. Keep auto, 0px and 0% distinct without
 // paying for four Nullable<float> slots on every node (including text).
@@ -33,8 +35,10 @@ internal readonly record struct BoxStyle
     internal WhiteSpace WhiteSpace { get; init; }
     internal TextDecorationLine Decoration { get; init; }
     internal BoxDisplay Display { get; init; }
+    internal GridStyle? Grid { get; init; }
     internal TextAlign Align { get; init; }
     internal CellAlign Vertical { get; init; }
+    internal AutoMargin AutoMargins { get; init; }
     internal bool FixedTable { get; init; }
     internal bool Collapse { get; init; }
     internal bool CaptionBelow { get; init; }

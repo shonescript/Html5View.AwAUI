@@ -68,7 +68,7 @@ internal sealed partial class LayoutTree
         bool inside = rect.Contains(p);
         if (box.Style.Display == BoxDisplay.None || (!inside && box.Style.Clip)) return -1;
         if (box.Style.Display is BoxDisplay.Column or BoxDisplay.ColumnGroup) return -1;
-        int result = inside ? id : -1;
+        int result = inside ? (_dom.Tag(id) == "#text" ? _dom.Parent(id) : id) : -1;
         if (box.Flow is not { } flow) return result;
         float local = p.Y - rect.Y - box.Style.PaddingTop - flow.ContentOffset;
         foreach (var (i, top) in flow.Visible(local, local))
@@ -144,7 +144,7 @@ internal sealed partial class LayoutTree
         ref var b = ref _boxes[id];
         ref readonly var style = ref b.Style;
         if (!_backdrop.IsOpaque || rect.Y < _paintedBottom || !style.Background.IsOpaque || style.Clip ||
-            id == CanvasBackground || style.Fixed || b.Inline || style.Decoration != 0 || rect.IsEmpty) return false;
+            id == CanvasBackground || style.Fixed || b.Inline || b.Flow is GridFlow || style.Decoration != 0 || rect.IsEmpty) return false;
         int leaf = _dom.FirstChild(id);
         if (leaf < 0 || _dom.NextSibling(leaf) >= 0 || _dom.Tag(leaf) != "#text" ||
             b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { } paragraph ||

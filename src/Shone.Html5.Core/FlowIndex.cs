@@ -16,7 +16,7 @@ internal class FlowIndex
 
     internal readonly List<Row> Rows = [];
     private float[]? _sums;
-    internal float Total { get; private set; }
+    internal float Total { get; private protected set; }
     internal float Overhang { get; private set; }
     internal float ContentOffset; // extra space above middle/bottom-aligned cell content
     internal bool Horizontal; // all cells of a row share its block origin
@@ -57,13 +57,13 @@ internal class FlowIndex
         return left < first ? left : Crossing(2 * index + 1, mid, hi, from, first);
     }
 
-    internal VisibleRows Visible(float start, float end) => new(this, start - Overhang, end + Overhang);
+    internal VisibleRows Visible(float start, float end) => this is GridFlow ? new(this, start, end) : new(this, start - Overhang, end + Overhang);
 
     internal struct VisibleRows
     {
         private readonly FlowIndex _flow;
         private readonly int _first;
-        private readonly float _end;
+        private readonly float _start, _end;
         private int _next;
         private float _top;
         public (int Slot, float Top) Current { get; private set; }
@@ -71,6 +71,7 @@ internal class FlowIndex
         internal VisibleRows(FlowIndex flow, float start, float end)
         {
             _flow = flow;
+            _start = start;
             _first = Math.Max(flow.Prefix, flow.FirstVisible(start));
             _end = end;
             _top = flow.Top(_first);
@@ -79,6 +80,13 @@ internal class FlowIndex
         public readonly VisibleRows GetEnumerator() => this;
         public bool MoveNext()
         {
+            if (_flow is GridFlow grid)
+            {
+                _next = grid.Next(_next, _start, _end);
+                if (_next >= grid.Rows.Count) return false;
+                Current = (_next++, 0);
+                return true;
+            }
             if (_next < _flow.Prefix) { Current = (_next++, 0); return true; }
             if (_next < _first)
             {

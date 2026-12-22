@@ -27,6 +27,18 @@ internal static class Program
                 G2Compare.Run(directory);
                 return 0;
             }
+            if (args is ["--g4-grid"])
+            {
+                GridStyleChecks.Run();
+                GridPlacementChecks.Run();
+                using var doc = HtmlDocument.ParseTrusted(G4GridFixture.Html);
+                doc.Layout(new TestTextEngine(), new Size(1280, 900));
+                doc.AdvanceFrame(0);
+                if (doc.GetText("out") != "PASS") throw new InvalidDataException("G4 Grid: " + doc.GetText("out"));
+                Console.WriteLine("G4 shared Grid placement and synchronous geometry PASS");
+                GridLayoutChecks.Run(doc);
+                return 0;
+            }
             if (args is ["--g4"])
             {
                 TableParsingChecks.Run();
@@ -49,6 +61,11 @@ internal static class Program
                 Console.WriteLine("G3 semantic objects and style PASS");
                 return 0;
             }
+            if (args is ["--bench-grid"])
+            {
+                GridBench.Run();
+                return 0;
+            }
             if (args is ["--bench-table"])
             {
                 TableBench.Run();
@@ -67,7 +84,7 @@ internal static class Program
                 G2Checks.Run();
                 return 0;
             }
-            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g4 | --bench-table | --bench-parse | --compare-g2 directory | --audit report-directory]");
+            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g4 | --g4-grid | --bench-grid | --bench-table | --bench-parse | --compare-g2 directory | --audit report-directory]");
             JauntChecks.Run();
             CheckCanvas();
             CheckViewport();

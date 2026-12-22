@@ -65,18 +65,6 @@ internal sealed partial class LayoutTree
         }
     }
 
-    private int TableDependency(int id)
-    {
-        int owner = id;
-        for (int p = id; p > 0; p = _dom.Parent(p))
-        {
-            if (_boxes[p].Style.Display == BoxDisplay.Table) owner = p;
-            if (_boxes[p].Style.Fixed) break;
-        }
-        for (int p = id; p != owner; p = _dom.Parent(p)) _boxes[p].Dirty = true;
-        return owner;
-    }
-
     // Pure text changes in a fixed grid cannot change track widths. If a definite
     // row minimum still contains the line boxes, no other cell or prefix sum moves.
     private bool CanUpdateCell(int id)
@@ -129,7 +117,7 @@ internal sealed partial class LayoutTree
             float dx = style.Collapse ? 0 : style.SpacingX, dy = style.Collapse ? 0 : style.SpacingY;
             float px = style.PaddingLeft + style.PaddingRight, py = style.PaddingTop + style.PaddingBottom;
             bool fixedLayout = style.FixedTable && width.HasValue;
-            flow.IndependentCells = fixedLayout && !height.HasValue && _tableDepth == 1;
+            flow.IndependentCells = fixedLayout && !height.HasValue && _tableDepth == 1 && _gridDepth == 0;
             CollectTable(id, scratch);
             PlaceCells(scratch, flow);
             float inner = SizeTracks(scratch, Math.Max(0, available - px - style.MarginLeft - style.MarginRight),
@@ -328,6 +316,7 @@ internal sealed partial class LayoutTree
             b.AvailableHeight = availableHeight;
             b.DeferredExtent = 0;
             int first = _dom.FirstChild(id);
+            if (b.Flow is TableFlow or GridFlow) b.Flow = null;
             if (first < 0) b.Flow = null;
             else if (text == null) BuildRows(id, inner, availableHeight);
             else
@@ -387,7 +376,7 @@ internal sealed partial class LayoutTree
         ref var box = ref _boxes[id];
         box.Local = rect;
         box.DeferredExtent = 0;
-        if (box.Flow is null or TableFlow) box.Flow = new FlowIndex();
+        if (box.Flow is null or TableFlow or GridFlow) box.Flow = new FlowIndex();
         box.Flow.Reset();
         return box.Flow;
     }

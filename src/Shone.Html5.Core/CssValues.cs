@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using AwAUI;
 using AwAUI.Graphics.Text;
 using AwAUI.Text;
@@ -12,7 +13,7 @@ internal sealed partial class CssCascade
         Display, Width, Height, PaddingTop, PaddingRight, PaddingBottom, PaddingLeft,
         MarginTop, MarginRight, MarginBottom, MarginLeft, FontSize, LineHeight, Bold,
         FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, Fixed, Left, Top, BorderBox,
-        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Count
+        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid, Count
     }
 
     private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor }
@@ -180,6 +181,7 @@ internal sealed partial class CssCascade
                         {
                             "none" => (int)BoxDisplay.None, "inline" => (int)BoxDisplay.Inline,
                             "block" => (int)BoxDisplay.Block, "inline-block" => (int)BoxDisplay.InlineBlock,
+                            "grid" => (int)BoxDisplay.Grid, "inline-grid" => (int)BoxDisplay.InlineGrid,
                             "table" => (int)BoxDisplay.Table, "table-caption" => (int)BoxDisplay.Caption,
                             "table-column-group" => (int)BoxDisplay.ColumnGroup, "table-column" => (int)BoxDisplay.Column,
                             "table-header-group" => (int)BoxDisplay.HeaderGroup, "table-row-group" => (int)BoxDisplay.RowGroup,
@@ -207,6 +209,438 @@ internal sealed partial class CssCascade
             }
         }
         Put(block, key, rank, value);
+    }
+
+    // Keep managed references out of the stack-allocated ordinary declaration buffer.
+    // One sentinel addresses a packed set of independently cascaded Grid longhands.
+    private GridCascade? _grid;
+    internal bool GridMayInherit => _grid?.MayInherit == true;
+    private enum GridKey : byte
+    {
+        None, Columns, Rows, Areas, AutoColumns, AutoRows, Flow, RowGap, ColumnGap,
+        RowStart, ColumnStart, RowEnd, ColumnEnd, AlignItems, JustifyItems, AlignSelf, JustifySelf,
+        AlignContent, JustifyContent, Order, ZIndex, MinWidth, MinHeight,
+        Gap, Row, Column, Area, PlaceItems, PlaceSelf, PlaceContent, Template, Grid, Count
+    }
+
+    private static GridKey GridProperty(ReadOnlySpan<char> name) => name switch
+    {
+        "grid" => GridKey.Grid, "grid-template" => GridKey.Template,
+        "grid-template-columns" => GridKey.Columns, "grid-template-rows" => GridKey.Rows,
+        "grid-template-areas" => GridKey.Areas, "grid-auto-columns" => GridKey.AutoColumns,
+        "grid-auto-rows" => GridKey.AutoRows, "grid-auto-flow" => GridKey.Flow,
+        "gap" or "grid-gap" => GridKey.Gap, "row-gap" or "grid-row-gap" => GridKey.RowGap,
+        "column-gap" or "grid-column-gap" => GridKey.ColumnGap,
+        "grid-row" => GridKey.Row, "grid-column" => GridKey.Column, "grid-area" => GridKey.Area,
+        "grid-row-start" => GridKey.RowStart, "grid-row-end" => GridKey.RowEnd,
+        "grid-column-start" => GridKey.ColumnStart, "grid-column-end" => GridKey.ColumnEnd,
+        "align-items" => GridKey.AlignItems, "justify-items" => GridKey.JustifyItems,
+        "align-self" => GridKey.AlignSelf, "justify-self" => GridKey.JustifySelf,
+        "align-content" => GridKey.AlignContent, "justify-content" => GridKey.JustifyContent,
+        "place-items" => GridKey.PlaceItems, "place-self" => GridKey.PlaceSelf, "place-content" => GridKey.PlaceContent,
+        "order" => GridKey.Order, "z-index" => GridKey.ZIndex,
+        "min-width" => GridKey.MinWidth, "min-height" => GridKey.MinHeight,
+        _ => GridKey.None
+    };
+
+    private static ReadOnlySpan<GridKey> GridParts(GridKey key) => key switch
+    {
+        GridKey.Template => [GridKey.Rows, GridKey.Columns, GridKey.Areas],
+        GridKey.Grid => [GridKey.Rows, GridKey.Columns, GridKey.Areas, GridKey.AutoRows, GridKey.AutoColumns, GridKey.Flow],
+        GridKey.Gap => [GridKey.RowGap, GridKey.ColumnGap],
+        GridKey.Row => [GridKey.RowStart, GridKey.RowEnd],
+        GridKey.Column => [GridKey.ColumnStart, GridKey.ColumnEnd],
+        GridKey.Area => [GridKey.RowStart, GridKey.ColumnStart, GridKey.RowEnd, GridKey.ColumnEnd],
+        GridKey.PlaceItems => [GridKey.AlignItems, GridKey.JustifyItems],
+        GridKey.PlaceSelf => [GridKey.AlignSelf, GridKey.JustifySelf],
+        GridKey.PlaceContent => [GridKey.AlignContent, GridKey.JustifyContent],
+        _ => []
+    };
+
+    private readonly record struct GridValue(GridKey Key, string Text, object? Data);
+    private readonly record struct GridSlot(GridValue Value, ulong Rank);
+
+    private sealed class GridCascade
+    {
+        private readonly List<GridSlot[]> _rules = [];
+        private readonly GridSlot[] _buffer = new GridSlot[(int)GridKey.Gap], _winners = new GridSlot[(int)GridKey.Gap];
+        private readonly Dictionary<string, GridValue[]>?[] _cache = new Dictionary<string, GridValue[]>[(int)GridKey.Count];
+        private int _entries, _characters, _inlineLength;
+        internal bool MayInherit { get; private set; }
+
+        internal bool Compile(GridKey key, ReadOnlySpan<char> text, ulong rank, bool first)
+        {
+            // Key on the property value, never on the whole animated style attribute.
+            var cache = _cache[(int)key] ??= new(StringComparer.Ordinal);
+            if (!cache.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(text, out var values))
+            {
+                string token = text.ToString();
+                values = ParseGrid(key, token);
+                if (_entries >= 256 || _characters + text.Length > 65_536)
+                {
+                    Array.Clear(_cache);
+                    _entries = _characters = 0;
+                    _cache[(int)key] = cache = new(StringComparer.Ordinal);
+                }
+                cache.Add(token, values);
+                _entries++;
+                _characters += text.Length;
+            }
+            if (values.Length == 0) return false;
+            if (values[0].Text == "inherit") MayInherit = true;
+            if (first) Array.Clear(_buffer);
+            foreach (var value in values)
+            {
+                ref var slot = ref _buffer[(int)value.Key];
+                if (slot.Rank <= (rank | 1)) slot = new(value, rank | 1);
+            }
+            return true;
+        }
+
+        internal int Finish(bool inline)
+        {
+            int count = 0;
+            for (int i = 0; i < _buffer.Length; i++)
+                if (_buffer[i].Rank != 0) _buffer[count++] = _buffer[i];
+            if (inline) { _inlineLength = count; return -1; }
+            _rules.Add(_buffer[..count]);
+            return _rules.Count - 1;
+        }
+
+        internal void Apply(int index, ulong rank, bool first)
+        {
+            if (first) Array.Clear(_winners);
+            ReadOnlySpan<GridSlot> values = index < 0 ? _buffer.AsSpan(0, _inlineLength) : _rules[index];
+            foreach (ref readonly var source in values)
+            {
+                ref var current = ref _winners[(int)source.Value.Key];
+                ulong priority = (source.Rank & Important) | rank;
+                if (priority >= current.Rank) current = new(source.Value, priority);
+            }
+        }
+
+        private readonly GridValue[] _last = new GridValue[(int)GridKey.Gap];
+        private GridStyle? _lastParent, _lastResult;
+        private float _parentEm;
+        internal GridStyle Resolve(GridStyle? inherited, float parentEm)
+        {
+            var parent = inherited ?? GridStyle.Default;
+            bool same = ReferenceEquals(parent, _lastParent) && parentEm == _parentEm;
+            for (int i = 1; i < _winners.Length; i++)
+            {
+                var value = _winners[i].Value;
+                same &= ReferenceEquals(_last[i].Text, value.Text);
+                _last[i] = value;
+            }
+            if (same) return _lastResult!;
+            _lastParent = parent;
+            _parentEm = parentEm;
+            var flow = Read(GridKey.Flow, (parent.ColumnFlow, parent.Dense), (false, false));
+            return _lastResult = new()
+            {
+                Columns = Template(GridKey.Columns, parent.Columns), Rows = Template(GridKey.Rows, parent.Rows),
+                Areas = Read(GridKey.Areas, parent.Areas), AutoColumns = AutoTracks(GridKey.AutoColumns, parent.AutoColumns),
+                AutoRows = AutoTracks(GridKey.AutoRows, parent.AutoRows), ColumnFlow = flow.Item1, Dense = flow.Item2,
+                RowGap = Read(GridKey.RowGap, parent.RowGap.Pixels(parentEm)), ColumnGap = Read(GridKey.ColumnGap, parent.ColumnGap.Pixels(parentEm)),
+                RowStart = Read(GridKey.RowStart, parent.RowStart), RowEnd = Read(GridKey.RowEnd, parent.RowEnd),
+                ColumnStart = Read(GridKey.ColumnStart, parent.ColumnStart), ColumnEnd = Read(GridKey.ColumnEnd, parent.ColumnEnd),
+                AlignItems = Read(GridKey.AlignItems, parent.AlignItems), JustifyItems = Read(GridKey.JustifyItems, parent.JustifyItems),
+                AlignSelf = Read(GridKey.AlignSelf, parent.AlignSelf, GridAlign.Auto),
+                JustifySelf = Read(GridKey.JustifySelf, parent.JustifySelf, GridAlign.Auto),
+                AlignContent = Read(GridKey.AlignContent, parent.AlignContent), JustifyContent = Read(GridKey.JustifyContent, parent.JustifyContent),
+                Order = Read(GridKey.Order, parent.Order), ZIndex = Read(GridKey.ZIndex, parent.ZIndex),
+                ZeroMinWidth = Read(GridKey.MinWidth, parent.ZeroMinWidth), ZeroMinHeight = Read(GridKey.MinHeight, parent.ZeroMinHeight)
+            };
+        }
+
+        private GridTemplate? Template(GridKey key, GridTemplate? parent) =>
+            _last[(int)key].Text == "inherit" ? parent?.Inherited(_parentEm) : _last[(int)key].Data as GridTemplate;
+
+        private GridTrack[]? AutoTracks(GridKey key, GridTrack[]? parent)
+        {
+            if (_last[(int)key].Text != "inherit") return _last[(int)key].Data as GridTrack[];
+            if (parent == null) return null;
+            GridTrack[]? copy = null;
+            for (int i = 0; i < parent.Length; i++)
+            {
+                var track = parent[i];
+                if (track.Min.Unit == GridUnit.Em || track.Max.Unit == GridUnit.Em)
+                    (copy ??= (GridTrack[])parent.Clone())[i] = track.Pixels(_parentEm);
+            }
+            return copy ?? parent;
+        }
+
+        private T Read<T>(GridKey key, T parent, T initial = default!)
+        {
+            var value = _last[(int)key];
+            return value.Text == "inherit" ? parent : value.Data is T data ? data : initial;
+        }
+    }
+
+    private static GridValue[] ParseGrid(GridKey key, string text)
+    {
+        if (text.Length is 0 or > GridTemplate.MaxLength) return [];
+        const StringComparison ignore = StringComparison.OrdinalIgnoreCase;
+        var keys = GridParts(key);
+        bool inherit = text.Equals("inherit", ignore);
+        if (inherit || text.Equals("initial", ignore) || text.Equals("unset", ignore))
+        {
+            string wide = text.ToLowerInvariant();
+            if (keys.IsEmpty) return [new(key, wide, null)];
+            var reset = new GridValue[keys.Length];
+            for (int i = 0; i < reset.Length; i++) reset[i] = new(keys[i], wide, null);
+            return reset;
+        }
+        if (keys.IsEmpty) return GridLonghand(key, text, out var item) ? [item] : [];
+        if (key is GridKey.Grid or GridKey.Template) return GridShorthand(key, text);
+        var values = new GridValue[keys.Length];
+        var input = text.AsSpan();
+        if (key is GridKey.Area or GridKey.Row or GridKey.Column)
+        {
+            int count = 0;
+            foreach (var range in input.Split('/'))
+            {
+                if (count >= keys.Length || !GridLonghand(keys[count], input[range].Trim().ToString(), out values[count])) return [];
+                count++;
+            }
+            // Omitted ends copy only a bare custom-ident, never a number or span.
+            for (; count < keys.Length; count++)
+            {
+                var start = values[count == 3 ? 1 : 0];
+                values[count] = start.Data is GridLine { Name: not null, Number: 0, Span: false }
+                    ? start with { Key = keys[count] } : new(keys[count], "auto", default(GridLine));
+            }
+        }
+        else
+        {
+            int split = input.IndexOfAny(Whitespace);
+            string first = split < 0 ? text : text[..split];
+            string second = split < 0 ? text : input[split..].TrimStart().ToString();
+            if (split < 0 && key == GridKey.PlaceContent && first.Equals("baseline", ignore)) second = "start";
+            if (!GridLonghand(keys[0], first, out values[0]) || !GridLonghand(keys[1], second, out values[1])) return [];
+        }
+        return values;
+    }
+
+    private static GridValue[] GridShorthand(GridKey key, ReadOnlySpan<char> text)
+    {
+        const StringComparison ignore = StringComparison.OrdinalIgnoreCase;
+        string rows = "none", columns = "none", areas = "none", autoRows = "auto", autoColumns = "auto", flow = "row";
+        if (!text.Equals("none", ignore))
+        {
+            int slash = Boundary(text, "/");
+            var first = text[..slash].TrimEnd();
+            var second = slash == text.Length ? default : text[(slash + 1)..].TrimStart();
+            if (first.IsEmpty || slash < text.Length && second.IsEmpty) return [];
+            if (first.ContainsAny('\'', '"'))
+            {
+                // The quoted form takes one explicit size per row (default auto).
+                if (!AreaRows(first, out rows, out areas)) return [];
+                if (!second.IsEmpty)
+                {
+                    if (second.Contains("repeat(", ignore) || second.Equals("none", ignore)) return [];
+                    columns = second.ToString();
+                }
+            }
+            else if (second.IsEmpty) return [];
+            else if (key == GridKey.Grid && AutoFlowPrefix(first, out bool rowDense, out string rowSizes))
+            {
+                flow = rowDense ? "row dense" : "row";
+                autoRows = rowSizes;
+                columns = second.ToString();
+            }
+            else if (key == GridKey.Grid && AutoFlowPrefix(second, out bool columnDense, out string columnSizes))
+            {
+                flow = columnDense ? "column dense" : "column";
+                autoColumns = columnSizes;
+                rows = first.ToString();
+            }
+            else
+            {
+                rows = first.ToString();
+                columns = second.ToString();
+            }
+        }
+        // grid-template leaves auto tracks and flow intact. grid resets all three
+        // even in its explicit-template form, but never resets gutters or placement.
+        var result = new GridValue[key == GridKey.Grid ? 6 : 3];
+        if (!GridLonghand(GridKey.Rows, rows, out result[0]) || !GridLonghand(GridKey.Columns, columns, out result[1]) ||
+            !GridLonghand(GridKey.Areas, areas, out result[2])) return [];
+        if (key == GridKey.Grid && (!GridLonghand(GridKey.AutoRows, autoRows, out result[3]) ||
+            !GridLonghand(GridKey.AutoColumns, autoColumns, out result[4]) || !GridLonghand(GridKey.Flow, flow, out result[5]))) return [];
+        return result;
+    }
+
+    private static bool AutoFlowPrefix(ReadOnlySpan<char> text, out bool dense, out string tracks)
+    {
+        const StringComparison ignore = StringComparison.OrdinalIgnoreCase;
+        dense = false;
+        bool flow = false;
+        while (!text.IsEmpty)
+        {
+            int end = text.IndexOfAny(Whitespace);
+            if (end < 0) end = text.Length;
+            var word = text[..end];
+            if (!flow && word.Equals("auto-flow", ignore)) flow = true;
+            else if (!dense && word.Equals("dense", ignore)) dense = true;
+            else break;
+            text = text[end..].TrimStart();
+        }
+        tracks = !flow || text.IsEmpty ? "auto" : text.ToString();
+        return flow;
+    }
+
+    private static bool AreaRows(ReadOnlySpan<char> text, out string sizes, out string areas)
+    {
+        sizes = areas = "";
+        var tracks = new StringBuilder();
+        var names = new StringBuilder();
+        int rows = 0;
+        while (!text.IsEmpty)
+        {
+            if (++rows > GridStyle.MaxTracks) return false;
+            if (!LineNames(ref text, tracks) || text.IsEmpty || text[0] is not ('\'' or '"')) return false;
+            int quote = text[1..].IndexOf(text[0]);
+            if (quote < 0) return false;
+            if (names.Length > 0) names.Append(' ');
+            names.Append(text[..(quote + 2)]);
+            text = text[(quote + 2)..].TrimStart();
+            int next = text.IndexOfAny('[', '\'', '"');
+            if (next < 0) next = text.Length;
+            var size = text[..next].TrimEnd();
+            if (size.IsEmpty) size = "auto";
+            var remaining = size;
+            if (!GridTemplate.Track(ref remaining, out _) || !remaining.IsEmpty) return false;
+            if (tracks.Length > 0) tracks.Append(' ');
+            tracks.Append(size);
+            text = text[next..];
+            if (!LineNames(ref text, tracks)) return false;
+        }
+        if (tracks.Length > GridTemplate.MaxLength || names.Length > GridTemplate.MaxLength) return false;
+        sizes = tracks.ToString();
+        areas = names.ToString();
+        return true;
+    }
+
+    // Adjacent [end] [start] blocks in the quoted syntax describe the same line.
+    private static bool LineNames(ref ReadOnlySpan<char> text, StringBuilder tracks)
+    {
+        if (text.IsEmpty || text[0] != '[') return true;
+        int end = text.IndexOf(']');
+        if (end < 0) return false;
+        int start = 0;
+        if (tracks.Length > 0)
+        {
+            if (tracks[^1] == ']') { tracks.Length--; start = 1; }
+            tracks.Append(' ');
+        }
+        tracks.Append(text[start..(end + 1)]);
+        text = text[(end + 1)..].TrimStart();
+        return true;
+    }
+
+    private static bool GridLonghand(GridKey key, string text, out GridValue value)
+    {
+        value = default;
+        if (text.Length == 0) return false;
+        const StringComparison ignore = StringComparison.OrdinalIgnoreCase;
+        object? data;
+        switch (key)
+        {
+            case GridKey.Columns or GridKey.Rows or GridKey.Areas:
+                data = text.Equals("none", ignore) ? null : key == GridKey.Areas ? GridAreas.Parse(text) : GridTemplate.Parse(text);
+                if (data == null && !text.Equals("none", ignore)) return false;
+                break;
+            case GridKey.AutoColumns or GridKey.AutoRows:
+                if (text.Equals("auto", ignore)) { data = null; break; }
+                data = GridTemplate.ParseAuto(text);
+                if (data == null) return false;
+                break;
+            case GridKey.RowGap or GridKey.ColumnGap:
+                if (text.Equals("normal", ignore)) data = default(GridBreadth);
+                else if (!GridBreadth.Parse(text, out var gap) || !gap.Fixed) return false;
+                else data = gap;
+                break;
+            case GridKey.Flow:
+                bool axis = false, column = false, dense = false;
+                foreach (var range in text.AsSpan().SplitAny(Whitespace))
+                {
+                    var word = text.AsSpan()[range];
+                    if (word.IsEmpty) continue;
+                    if (!dense && word.Equals("dense", ignore)) dense = true;
+                    else if (!axis && (word.Equals("row", ignore) || word.Equals("column", ignore)))
+                    { axis = true; column = word.Equals("column", ignore); }
+                    else return false;
+                }
+                if (!axis && !dense) return false;
+                data = (column, dense);
+                break;
+            case GridKey.RowStart or GridKey.RowEnd or GridKey.ColumnStart or GridKey.ColumnEnd:
+                if (!ParseLine(text, out var line)) return false;
+                data = line;
+                break;
+            case GridKey.MinWidth or GridKey.MinHeight:
+                if (text.Equals("auto", ignore)) data = false;
+                else if (GridBreadth.Parse(text, out var min) && min.Fixed && min.Value == 0) data = true;
+                else return false;
+                break;
+            case GridKey.Order or GridKey.ZIndex:
+                if (key == GridKey.ZIndex && text.Equals("auto", ignore)) data = null;
+                else if (int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int number)) data = number;
+                else return false;
+                break;
+            default:
+                bool content = key is GridKey.AlignContent or GridKey.JustifyContent;
+                GridAlign? align = text.ToLowerInvariant() switch
+                {
+                    "normal" => GridAlign.Normal, "stretch" => GridAlign.Stretch, "center" => GridAlign.Center,
+                    "start" or "flex-start" => GridAlign.Start, "end" or "flex-end" => GridAlign.End,
+                    "self-start" when !content => GridAlign.Start, "self-end" when !content => GridAlign.End,
+                    "auto" when key is GridKey.AlignSelf or GridKey.JustifySelf => GridAlign.Auto,
+                    "baseline" when key != GridKey.JustifyContent => GridAlign.Baseline,
+                    "space-between" when content => GridAlign.SpaceBetween,
+                    "space-around" when content => GridAlign.SpaceAround,
+                    "space-evenly" when content => GridAlign.SpaceEvenly,
+                    "left" when key is GridKey.JustifyItems or GridKey.JustifyContent or GridKey.JustifySelf => GridAlign.Start,
+                    "right" when key is GridKey.JustifyItems or GridKey.JustifyContent or GridKey.JustifySelf => GridAlign.End,
+                    _ => null
+                };
+                if (!align.HasValue) return false;
+                data = align.Value;
+                break;
+        }
+        value = new(key, text, data);
+        return true;
+    }
+
+    private static bool ParseLine(ReadOnlySpan<char> text, out GridLine line)
+    {
+        line = default;
+        if (text.Equals("auto", StringComparison.OrdinalIgnoreCase)) return true;
+        int number = 0;
+        string? name = null;
+        bool span = false, spanLast = false;
+        foreach (var range in text.SplitAny(Whitespace))
+        {
+            var part = text[range];
+            if (part.IsEmpty) continue;
+            if (spanLast) return false;
+            if (!span && part.Equals("span", StringComparison.OrdinalIgnoreCase))
+            {
+                span = true;
+                spanLast = number != 0 || name != null;
+            }
+            else if (number == 0 && int.TryParse(part, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int n))
+            {
+                if (n is 0 or < -GridStyle.MaxTracks - 1 or > GridStyle.MaxTracks + 1) return false;
+                number = n;
+            }
+            else if (name == null && GridTemplate.ValidName(part)) name = part.ToString();
+            else return false;
+        }
+        if (name == null && number == 0 || span && (number < 0 || number > GridStyle.MaxTracks)) return false;
+        line = new(span && number == 0 ? 1 : number, name, span);
+        return true;
     }
 
     private static bool Number(ReadOnlySpan<char> s, out float n) =>

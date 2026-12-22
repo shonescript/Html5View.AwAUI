@@ -8,7 +8,7 @@ internal enum GenericFamily : byte { Default, Monospace, Serif, SansSerif, Syste
 
 internal sealed partial class CssCascade
 {
-    private static BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, ReadOnlySpan<Declaration> values, string? listType)
+    private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, ReadOnlySpan<Declaration> values, string? listType)
     {
         bool special = tag is "head" or "style" or "script" or "title" or "meta" or "link" or "base" or "template" or "noscript";
         BoxDisplay display = tag switch
@@ -80,11 +80,21 @@ internal sealed partial class CssCascade
             _ => bg.Color
         };
         var transform = values[(int)Property.Transform];
+        AutoMargin autoMargins = AutoMargin.None;
+        for (int i = 0; i < 4; i++)
+        {
+            var side = (AutoMargin)(1 << i);
+            var unit = values[(int)Property.MarginTop + i].Unit;
+            if (unit == Unit.Auto || unit == Unit.Inherit && (parent.AutoMargins & side) != 0) autoMargins |= side;
+        }
         return new()
         {
             Display = special ? BoxDisplay.None : display,
+            Grid = values[(int)Property.Grid].Rank != 0 ? _grid!.Resolve(parent.Grid, parent.FontSize) :
+                display is BoxDisplay.Grid or BoxDisplay.InlineGrid ? GridStyle.Default : null,
             WidthSize = Size(values[(int)Property.Width], font, parent.WidthSize),
             HeightSize = Size(values[(int)Property.Height], font, parent.HeightSize),
+            AutoMargins = autoMargins,
             MarginTop = Scalar(values, Property.MarginTop, vertical, parent.MarginTop, em: font),
             MarginRight = Scalar(values, Property.MarginRight, horizontal, parent.MarginRight, em: font),
             MarginBottom = Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),

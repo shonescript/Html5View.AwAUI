@@ -88,7 +88,7 @@ internal sealed partial class CssCascade
             Require(inline.Length <= MaxInlineLength);
             if (inline != _lastInline)
             {
-                _inlineCount = Compile(WithoutComments(inline), _inlineBuffer);
+                _inlineCount = Compile(WithoutComments(inline), _inlineBuffer, inline: true);
                 _lastInline = inline;
             }
             Apply(_inlineBuffer.AsSpan(0, _inlineCount), Inline, winners);
@@ -167,11 +167,17 @@ internal sealed partial class CssCascade
         }
     }
 
-    private static void Apply(ReadOnlySpan<Declaration> values, ulong rank, Span<Declaration> winners)
+    private void Apply(ReadOnlySpan<Declaration> values, ulong rank, Span<Declaration> winners)
     {
         foreach (ref readonly var value in values)
         {
             ref var winner = ref winners[(int)value.Key];
+            if (value.Key == Property.Grid)
+            {
+                _grid!.Apply((int)value.Number, rank, winner.Rank == 0);
+                winner = value;
+                continue;
+            }
             ulong priority = (value.Rank & Important) | rank;
             if (priority >= winner.Rank)
             {
