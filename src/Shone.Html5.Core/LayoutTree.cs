@@ -17,7 +17,7 @@ internal sealed partial class LayoutTree
         public BoxStyle Style;
         public Rect Local;
         public FlowIndex? Flow;
-        public int Owner, Slot;
+        public int Owner, Slot, Ordinal;
         public float Available, AvailableHeight, DeferredExtent;
         public bool Measured, Dirty, Inline;
     }
@@ -51,6 +51,7 @@ internal sealed partial class LayoutTree
         _boxes = new Box[dom.Count];
         dom.Attached += id =>
         {
+            if (_all || !dom.Connected(id)) return;
             _subtrees.Add(id);
             _style.Add(id);
             // Detached nodes may have changed without invalidating an active formatting context.
@@ -78,11 +79,18 @@ internal sealed partial class LayoutTree
 
     private void Changed(int id, DomChange kind, string? name)
     {
-        if (_boxes.Length < _dom.Count) Array.Resize(ref _boxes, Math.Max(_boxes.Length * 2, _dom.Count));
         if (!_dom.Connected(id)) return;
+        if (_boxes.Length < _dom.Count) Array.Resize(ref _boxes, Math.Max(_boxes.Length * 2, _dom.Count));
         if (kind == DomChange.Attribute)
         {
             _style.Add(id);
+            if (name == "open" && _dom.Tag(id) == "details")
+            {
+                _subtrees.Add(id);
+                Invalidate(id);
+            }
+            if (name is "start" or "reversed" && _dom.Tag(id) == "ol") Invalidate(id);
+            if (name == "value" && _dom.Tag(id) == "li") Invalidate(_dom.Parent(id));
             if (_css.AffectsDescendants(name!)) _subtrees.Add(id);
             if (name is "width" or "height" && _dom.Tag(id) is "canvas" or "img") Invalidate(id);
         }
@@ -90,6 +98,11 @@ internal sealed partial class LayoutTree
         {
             int parent = kind == DomChange.Text ? _dom.Parent(id) : id;
             if (_dom.Tag(parent) == "style") _newSheet = _all = true;
+            if (_dom.Tag(parent) == "details" && kind == DomChange.Children)
+            {
+                _style.Add(parent);
+                _subtrees.Add(parent);
+            }
             Invalidate(parent);
         }
     }
@@ -135,7 +148,7 @@ internal sealed partial class LayoutTree
 
     private static BoxStyle GeometryKey(BoxStyle style) => style with
     {
-        Foreground = default, Background = default, Opacity = 1, TranslateX = 0, TranslateY = 0, Clip = false
+        Foreground = default, Background = default, Decoration = default, Opacity = 1, TranslateX = 0, TranslateY = 0, Clip = false
     };
 
     private void Resolve(int id, bool descend)
@@ -144,6 +157,8 @@ internal sealed partial class LayoutTree
         ref var box = ref _boxes[id];
         var before = box.Style;
         var after = _css.Compute(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle());
+        if (_dom.Tag(parent) == "details" && _dom.Attribute(parent, "open") == null && !_dom.IsPrimarySummary(id))
+            after = after with { Display = BoxDisplay.None };
         _styles++;
         if (!_all && before != after)
         {
@@ -173,9 +188,10 @@ internal sealed partial class LayoutTree
             else ChangedPixels(id);
         }
         bool cascade = descend || before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
-            before.LineHeight != after.LineHeight || before.Bold != after.Bold;
+            before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.Bold != after.Bold ||
+            before.FontStyle != after.FontStyle || before.Family != after.Family || before.WhiteSpace != after.WhiteSpace || before.Marker != after.Marker;
         if (cascade)
-            for (int child = _dom.FirstChild(id); child >= 0; child = _dom.NextSibling(child)) Resolve(child, true);
+            for (int child = _dom.FirstChild(id); child >= 0; child = _dom.NextSibling(child)) Resolve(child, descend);
     }
 
     // A geometry getter drains dirty dependencies, but never executes tasks or submits a frame.
@@ -184,12 +200,16 @@ internal sealed partial class LayoutTree
         if (!_all && _style.Count == 0 && _layout.Count == 0) return;
         if (synchronous) _barriers++;
         if (_boxes.Length < _dom.Count) Array.Resize(ref _boxes, _dom.Count);
+        // A blocking script can read geometry before <body> has been parsed.
+        if (_all || _layout.Contains(0) || _layout.Contains(_html))
+        {
+            _html = _dom.DocumentElement;
+            _body = _dom.Body;
+        }
         if (_all)
         {
             if (_newSheet) { _dom.CollectStyleSheets(); _css = new(_dom); _newSheet = false; }
             _fixed.Clear();
-            _html = _dom.Query("html");
-            _body = _dom.Query("body");
             _refreshVisible = true;
             Resolve(0, true);
             Measure(0, _viewport.Width, _viewport.Height);
@@ -318,6 +338,7 @@ internal sealed partial class LayoutTree
         else if (!replaced && leaf >= 0) BuildRows(id, inner, childHeight);
         else box.Flow = null;
         float h = height.HasValue ? childHeight : box.Flow?.Total ?? 0;
+        if (!height.HasValue && tag == "li" && s.Marker != MarkerType.None) h = Math.Max(h, s.LineHeight);
         box.Local = new Rect(s.MarginLeft + (s.Fixed ? s.Left : 0), s.MarginTop + (s.Fixed ? s.Top : 0), inner + px, h + py);
     }
 
@@ -329,6 +350,7 @@ internal sealed partial class LayoutTree
     {
         _refreshVisible = false;
         if (!_hasDeferred) return;
+        _visibleMarkers.Clear();
         // Keep recently visible fixed-height text for reverse scrolling, but don't grow
         // the retained list to the size of the document as the user scrolls to the end.
         if (_realized.Count > 256)
@@ -356,6 +378,8 @@ internal sealed partial class LayoutTree
         ref readonly var s = ref box.Style;
         y += box.Local.Y + s.TranslateY;
         if (s.Display == BoxDisplay.None || (s.Clip && (y > _viewport.Height || y + box.Local.Height < 0))) return;
+        if (s.Marker != MarkerType.None && _dom.Tag(id) == "li" && s.Display == BoxDisplay.Block &&
+            y <= _viewport.Height && y + Math.Max(box.Local.Height, s.LineHeight) >= 0) PrepareMarker(id, box);
         if (box.DeferredExtent > 0)
         {
             if (y > _viewport.Height + s.FontSize || y + Math.Max(box.Local.Height, box.DeferredExtent) < 0) return;
@@ -381,6 +405,9 @@ internal sealed partial class LayoutTree
     {
         var flow = _boxes[id].Flow ??= new FlowIndex();
         flow.Reset();
+        bool ordered = _dom.Tag(id) == "ol";
+        bool reversed = ordered && _dom.Attribute(id, "reversed") != null;
+        int ordinal = ordered ? FirstOrdinal(id, reversed) : 1;
         for (int child = _dom.FirstChild(id); child >= 0;)
         {
             ref var b = ref _boxes[child];
@@ -396,6 +423,13 @@ internal sealed partial class LayoutTree
             else if (b.Style.Display == BoxDisplay.Block)
             {
                 b.Inline = false;
+                if (_dom.Tag(child) == "li")
+                {
+                    if (ordered) ordinal = Integer(_dom.Attribute(child, "value")) ?? ordinal;
+                    b.Ordinal = ordinal;
+                    ordinal = (int)Math.Clamp((long)ordinal + (reversed ? -1 : 1), int.MinValue, int.MaxValue);
+                    _hasDeferred = _refreshVisible = true;
+                }
                 Measure(child, width, height);
                 flow.IncludeOverflow(Overflow(b));
                 flow.Rows.Add(new() { Node = child, Height = OuterHeight(b) });
@@ -403,15 +437,12 @@ internal sealed partial class LayoutTree
             else
             {
                 int end = next;
-                while (end >= 0 && !_boxes[end].Style.Fixed && _boxes[end].Style.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock)
+                // Comments, scripts and display:none do not interrupt an inline formatting context.
+                while (end >= 0 && (_boxes[end].Style.Display == BoxDisplay.None ||
+                    (!_boxes[end].Style.Fixed && _boxes[end].Style.Display != BoxDisplay.Block)))
                     end = _dom.NextSibling(end);
-                if (next == end && _dom.Tag(child) == "#text" && _dom.TextContent(child).AsSpan().Trim(" \t\r\n\f").IsEmpty)
-                {
-                    child = next;
-                    continue;
-                }
                 var paragraph = BuildInline(id, child, end, width, height, flow.Rows.Count);
-                flow.Rows.Add(new() { Node = child, Height = paragraph.Layout.Height, Inline = paragraph });
+                if (paragraph != null) flow.Rows.Add(new() { Node = child, Height = paragraph.Height, Inline = paragraph });
                 next = end;
             }
             child = next;
@@ -419,45 +450,121 @@ internal sealed partial class LayoutTree
         flow.Seal();
     }
 
-    private static TextStyle Font(BoxStyle s) => new()
+    private static readonly string[] Monospace = ["monospace"], Serif = ["serif"], SansSerif = ["sans-serif"], SystemUi = ["system-ui"];
+
+    private static TextStyle Font(in BoxStyle s) => new()
     {
         FontSize = s.FontSize, LineHeight = LineHeight.Pixels(s.LineHeight),
-        FontWeight = s.Bold ? FontWeight.Bold : FontWeight.Normal
+        FontWeight = s.Bold ? FontWeight.Bold : FontWeight.Normal, FontStyle = s.FontStyle,
+        FontFamilies = s.Family switch
+        {
+            GenericFamily.Monospace => Monospace, GenericFamily.Serif => Serif, GenericFamily.SansSerif => SansSerif,
+            GenericFamily.System => SystemUi, _ => Array.Empty<string>()
+        }
+    };
+
+    private static bool SameFont(in BoxStyle a, in BoxStyle b) => a.Family == b.Family && a.FontStyle == b.FontStyle &&
+        a.Bold == b.Bold && a.FontSize == b.FontSize && a.LineHeight == b.LineHeight;
+
+    private ParagraphStyle? _lastFormat;
+    private BoxStyle _lastStyle;
+
+    private ParagraphStyle Formatting(in BoxStyle style)
+    {
+        if (_lastFormat != null && style.WhiteSpace == _lastStyle.WhiteSpace && SameFont(style, _lastStyle)) return _lastFormat;
+        _lastStyle = style;
+        return _lastFormat = new ParagraphStyle
+        {
+            TextStyle = Font(style), LineHeight = LineHeight.Pixels(style.LineHeight), WhiteSpace = style.WhiteSpace
+        };
+    }
+
+    private static bool OnlyCollapsible(string text, WhiteSpace space) => space switch
+    {
+        WhiteSpace.Normal or WhiteSpace.NoWrap => text.AsSpan().Trim(" \t\r\n\f").IsEmpty,
+        WhiteSpace.PreLine => text.AsSpan().Trim(" \t").IsEmpty,
+        _ => text.Length == 0
     };
 
     private readonly List<Rect> _selection = [];
-    private Paragraph BuildInline(int owner, int first, int end, float width, float height, int slot)
+    private Paragraph? BuildInline(int owner, int first, int end, float width, float height, int slot)
     {
-        _paragraphs++;
-        var rootStyle = _boxes[owner].Style;
-        var formatting = new ParagraphStyle { TextStyle = Font(rootStyle), LineHeight = LineHeight.Pixels(rootStyle.LineHeight) };
+        ref readonly var root = ref _boxes[owner].Style;
         if (_dom.NextSibling(first) == end && _dom.Tag(first) == "#text")
         {
-            var line = _text.CreateLayout(_dom.TextContent(first), formatting, width);
+            string text = _dom.TextContent(first);
+            if (OnlyCollapsible(text, root.WhiteSpace)) return null;
+            _paragraphs++;
+            var line = _text.CreateLayout(text, Formatting(root), width);
             ref var leaf = ref _boxes[first];
             leaf.Owner = owner;
             leaf.Slot = slot;
             leaf.Inline = true;
             leaf.Local = new Rect(0, 0, line.Width, line.Height);
-            return new Paragraph(line, [first], [], [], []);
+            return new Paragraph(line, [first], [], [], [], []);
         }
-        var builder = _text.CreateParagraphBuilder(formatting);
+        return BuildRuns(owner, first, end, width, height, slot);
+    }
+
+    private ParagraphBuilder? _builder;
+
+    private Paragraph? BuildRuns(int owner, int first, int end, float width, float height, int slot)
+    {
+        var root = _boxes[owner].Style;
+        WhiteSpace? mode = null;
+        bool mixed = false, afterSpace = true;
+        for (int i = first; i != end && !mixed; i = _dom.NextSibling(i)) CollectMode(i);
+        // AwAUI has a paragraph-wide white-space setting. Hand it the original, unmodified runs
+        // for uniform paragraphs; only mixed paragraphs need local collapse before shaping.
+        var space = !mixed ? mode ?? root.WhiteSpace :
+            root.WhiteSpace is WhiteSpace.Pre or WhiteSpace.NoWrap ? WhiteSpace.Pre : WhiteSpace.PreWrap;
+        var formatting = Formatting(root with { WhiteSpace = space });
+        var builder = _builder;
+        _builder = null; // measuring an inline-block may recursively build another paragraph
+        if (builder == null) builder = _text.CreateParagraphBuilder(formatting);
+        else builder.Reset(formatting);
         List<int> owners = [], breaks = [], labels = [], objects = [];
         List<(int Node, int Start, int End)> ranges = [];
         int offset = 0;
+        bool content = false;
         for (int i = first; i != end; i = _dom.NextSibling(i)) AppendInline(i);
+        if (!content && objects.Count == 0) return null;
+        _paragraphs++;
+        List<InlineFragment> fragments = [];
         var layout = builder.Build();
+        if (offset <= 4096 && owners.Count <= 256) _builder = builder;
         layout.Layout(width);
         foreach (var (node, start, finish) in ranges)
         {
             _selection.Clear();
             layout.GetSelectionRects(new TextRange(start, finish), _selection);
             Rect r = default;
-            foreach (var line in _selection) r = r.Union(line);
+            bool element = _dom.Tag(node) != "#text";
+            int line = 0;
+            foreach (var part in _selection)
+            {
+                r = r.Union(part);
+                if (!element) continue;
+                while (line + 1 < layout.LineCount && layout.GetLine(line + 1).Top <= part.Top) line++;
+                fragments.Add(new(node, part, layout.GetLine(line).Baseline));
+            }
             _boxes[node].Local = r;
         }
         for (int i = 0; i < objects.Count; ++i) _boxes[objects[i]].Local = layout.GetPlaceholderRect(i);
-        return new(layout, owners.ToArray(), breaks.ToArray(), labels.ToArray(), objects.ToArray());
+        return new(layout, owners.ToArray(), breaks.ToArray(), labels.ToArray(), objects.ToArray(), fragments.ToArray());
+
+        void CollectMode(int node)
+        {
+            ref readonly var style = ref _boxes[node].Style;
+            if (style.Display == BoxDisplay.None) return;
+            if (_dom.Tag(node) == "#text")
+            {
+                mode ??= style.WhiteSpace;
+                mixed = mode != style.WhiteSpace;
+            }
+            else if (style.Display != BoxDisplay.InlineBlock)
+                for (int c = _dom.FirstChild(node); c >= 0 && !mixed; c = _dom.NextSibling(c)) CollectMode(c);
+        }
 
         void AppendInline(int node)
         {
@@ -473,25 +580,62 @@ internal sealed partial class LayoutTree
                 Measure(node, width, height);
                 builder.AddPlaceholder(new PlaceholderStyle(b.Local.Width, b.Local.Height));
                 objects.Add(node);
+                afterSpace = false;
                 offset++;
                 return;
             }
+            b.Local = default;
+            int range = ranges.Count;
+            ranges.Add(default);
             if (tag is "#text" or "br")
             {
                 string value = tag == "br" ? "\u2028" : _dom.TextContent(node);
                 if (value.Length != 0)
                 {
-                    if (owners.Count != 0) breaks.Add(offset);
-                    labels.Add(owners.Count);
-                    owners.Add(node);
-                    builder.PushStyle(Font(b.Style));
-                    builder.AddText(value);
-                    builder.Pop();
-                    offset += value.Length;
+                    if (!content) content = !OnlyCollapsible(value, b.Style.WhiteSpace);
+                    bool push = !SameFont(root, b.Style);
+                    if (push) builder.PushStyle(Font(b.Style));
+                    if (mixed) AddMixedText(builder, value, b.Style.WhiteSpace, ref afterSpace);
+                    else builder.AddText(value);
+                    if (push) builder.Pop();
+                    offset = builder.Length;
+                    if (start < offset)
+                    {
+                        if (owners.Count != 0) breaks.Add(start);
+                        labels.Add(owners.Count);
+                        owners.Add(node);
+                    }
                 }
             }
             else for (int c = _dom.FirstChild(node); c >= 0; c = _dom.NextSibling(c)) AppendInline(c);
-            ranges.Add((node, start, offset));
+            ranges[range] = (node, start, offset);
+        }
+    }
+
+    private static void AddMixedText(ParagraphBuilder builder, string value, WhiteSpace mode, ref bool afterSpace)
+    {
+        if (mode is WhiteSpace.Pre or WhiteSpace.PreWrap or WhiteSpace.BreakSpaces || value == "\u2028")
+        {
+            builder.AddText(value);
+            afterSpace = value[^1] is '\n' or '\r' or '\u2028';
+            return;
+        }
+        ReadOnlySpan<char> text = value;
+        while (!text.IsEmpty)
+        {
+            int end = text.IndexOfAny(" \t\r\n\f");
+            if (end < 0) end = text.Length;
+            if (end != 0)
+            {
+                builder.AddText(text[..end]);
+                afterSpace = false;
+                text = text[end..];
+                if (text.IsEmpty) break;
+            }
+            if (mode == WhiteSpace.PreLine && text[0] is '\n' or '\r') builder.AddText("\n");
+            else if (!afterSpace) builder.AddText(" ");
+            afterSpace = true;
+            text = text[1..];
         }
     }
 }

@@ -12,6 +12,14 @@ internal sealed partial class LayoutTree
     private float _paintedBottom;
     private int CanvasBackground => _html >= 0 && !_boxes[_html].Style.Background.IsTransparent ? _html : _body;
 
+    private bool FixedVisible(int id)
+    {
+        if (!_dom.Connected(id) || !_boxes[id].Measured) return false;
+        for (int i = id; i > 0; i = _dom.Parent(i))
+            if (_boxes[i].Style.Display == BoxDisplay.None) return false;
+        return true;
+    }
+
     internal Rect Geometry(int id)
     {
         Ensure(true);
@@ -26,7 +34,7 @@ internal sealed partial class LayoutTree
         {
             ref var box = ref _boxes[id];
             result = result.Offset(box.Style.TranslateX, box.Style.TranslateY);
-            if (box.Style.Fixed) return result;
+            if (box.Style.Fixed) return FixedVisible(id) ? result : default;
             if (id == 0) return result.Offset(0, -ScrollY);
             id = box.Owner;
             ref var parent = ref _boxes[id];
@@ -42,7 +50,7 @@ internal sealed partial class LayoutTree
         int top = -1;
         foreach (int fixedId in _fixed)
         {
-            if (!_dom.Connected(fixedId)) continue;
+            if (!FixedVisible(fixedId)) continue;
             int hit = HitBox(fixedId, point);
             if (hit >= 0) top = hit;
         }
@@ -101,7 +109,7 @@ internal sealed partial class LayoutTree
             _paintedBottom = float.NegativeInfinity;
             PaintBox(dc, 0, 0, -ScrollY, clip);
             foreach (int id in _fixed)
-                if (_dom.Connected(id) && _boxes[id].Measured) PaintBox(dc, id, 0, 0, clip);
+                if (FixedVisible(id)) PaintBox(dc, id, 0, 0, clip);
             Flush(dc);
         }
         finally { dc.Restore(); }
@@ -133,7 +141,7 @@ internal sealed partial class LayoutTree
         ref var b = ref _boxes[id];
         ref readonly var style = ref b.Style;
         if (!_backdrop.IsOpaque || rect.Y < _paintedBottom || !style.Background.IsOpaque || style.Clip ||
-            id == CanvasBackground || style.Fixed || b.Inline || rect.IsEmpty) return false;
+            id == CanvasBackground || style.Fixed || b.Inline || style.Decoration != 0 || rect.IsEmpty) return false;
         int leaf = _dom.FirstChild(id);
         if (leaf < 0 || _dom.NextSibling(leaf) >= 0 || _dom.Tag(leaf) != "#text" ||
             b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { } paragraph ||
@@ -167,6 +175,7 @@ internal sealed partial class LayoutTree
             _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);
             Fill(dc, rect, s.Background);
         }
+        if (s.Marker != MarkerType.None && _dom.Tag(id) == "li") PaintMarker(dc, id, rect, s);
         if (s.Clip)
         {
             Flush(dc);
@@ -183,7 +192,7 @@ internal sealed partial class LayoutTree
             {
                 var row = flow.Rows[slot];
                 _visited++;
-                if (row.Inline is { } paragraph) PaintInline(dc, paragraph, x, top, clip);
+                if (row.Inline is { } paragraph) PaintInline(dc, paragraph, s, x, top, clip);
                 else PaintBox(dc, row.Node, x, top, clip);
                 top += row.Height;
             }
@@ -200,7 +209,7 @@ internal sealed partial class LayoutTree
         if (layer) { Flush(dc); dc.PopLayer(); }
     }
 
-    private void PaintInline(DrawingContext dc, Paragraph paragraph, float x, float y, Rect clip)
+    private void PaintInline(DrawingContext dc, Paragraph paragraph, in BoxStyle root, float x, float y, Rect clip)
     {
         var ids = paragraph.TextIds;
         if (ids.Length > 0)
@@ -208,20 +217,56 @@ internal sealed partial class LayoutTree
             // Fonts can overhang their line box. Conservatively disable backdrop folding below this run.
             _paintedBottom = float.PositiveInfinity;
             var origin = new Point(x, y);
-            for (int i = 0; i < ids.Length; i++)
+            var decorations = root.Decoration;
+            foreach (ref readonly var part in paragraph.Fragments.AsSpan())
             {
-                int node = ids[i];
-                int parent = _dom.Parent(node);
-                if (parent != _boxes[node].Owner && parent >= 0)
-                    Fill(dc, _boxes[node].Local.Offset(x, y), _boxes[parent].Style.Background);
+                ref readonly var span = ref _boxes[part.Node].Style;
+                Fill(dc, part.Bounds.Offset(x, y), span.Background);
+                decorations |= span.Decoration;
             }
+            if ((decorations & (TextDecorationLine.Underline | TextDecorationLine.Overline)) != 0)
+                Decorate(dc, paragraph, root, x, y, TextDecorationLine.Underline | TextDecorationLine.Overline);
             Flush(dc);
-            if (ids.Length == 1)
-                paragraph.Layout.Paint(dc, origin, new Paint(_boxes[ids[0]].Style.Foreground));
+            var ink = _boxes[ids[0]].Style.Foreground;
+            int same = 1;
+            while (same < ids.Length && _boxes[ids[same]].Style.Foreground == ink) same++;
+            if (same == ids.Length)
+                paragraph.Layout.Paint(dc, origin, new Paint(ink));
             else
                 for (int i = 0; i < ids.Length; i++)
                     paragraph.Layout.Paint(dc, origin, paragraph.Breaks, paragraph.Labels, i, new Paint(_boxes[ids[i]].Style.Foreground));
+            if ((decorations & TextDecorationLine.LineThrough) != 0)
+                Decorate(dc, paragraph, root, x, y, TextDecorationLine.LineThrough);
         }
         foreach (int obj in paragraph.Objects) PaintBox(dc, obj, x, y, clip);
+    }
+
+    // Paint the decorating element's fragments, not the leaf's union bounds. The line therefore
+    // keeps its own currentColor across nested spans and survives text-decoration:none on a child.
+    private void Decorate(DrawingContext dc, Paragraph paragraph, in BoxStyle root, float x, float y, TextDecorationLine phase)
+    {
+        if ((root.Decoration & phase) != 0)
+            for (int i = 0; i < paragraph.Layout.LineCount; i++)
+            {
+                var line = paragraph.Layout.GetLine(i);
+                Draw(root, line.Left, line.Width, line.Baseline);
+            }
+        foreach (ref readonly var part in paragraph.Fragments.AsSpan())
+        {
+            ref readonly var span = ref _boxes[part.Node].Style;
+            if ((span.Decoration & phase) != 0) Draw(span, part.Bounds.X, part.Bounds.Width, part.Baseline);
+        }
+
+        void Draw(in BoxStyle style, float left, float width, float baseline)
+        {
+            float size = style.FontSize, thickness = Math.Max(1, size / 16);
+            var lines = style.Decoration & phase;
+            if ((lines & TextDecorationLine.Underline) != 0)
+                Fill(dc, new Rect(left + x, y + baseline + size * .1f, width, thickness), style.Foreground);
+            if ((lines & TextDecorationLine.Overline) != 0)
+                Fill(dc, new Rect(left + x, y + baseline - size * .8f, width, thickness), style.Foreground);
+            if ((lines & TextDecorationLine.LineThrough) != 0)
+                Fill(dc, new Rect(left + x, y + baseline - size * .3f, width, thickness), style.Foreground);
+        }
     }
 }

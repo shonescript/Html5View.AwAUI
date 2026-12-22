@@ -21,13 +21,27 @@ internal sealed partial class DomTree
         internal int PreviousId = -1, NextId = -1;
         internal long AppendOrder;
         internal int Depth;
-        internal bool Connected;
+        internal bool Connected, Exposed, PendingResource;
     }
 
     private readonly List<Node[]> _pages = [];
     private readonly Dictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _ids = new(StringComparer.Ordinal);
     private long _order;
+    // Only parents with a materialized live collection need a version. Descendant
+    // edits must not invalidate a list of otherwise unchanged direct children.
+    private Dictionary<int, long>? _childVersions;
+    internal double ChildVersion(int parent)
+    {
+        _childVersions ??= [];
+        if (!_childVersions.TryGetValue(parent, out long version)) _childVersions.Add(parent, version = _order);
+        return version;
+    }
+
+    private void ChangedList(int parent)
+    {
+        if (_childVersions?.ContainsKey(parent) == true) _childVersions[parent] = _order;
+    }
     private int _nameChars, _valueChars, _attributeCount;
 
     private DomTree()
@@ -112,7 +126,7 @@ internal sealed partial class DomTree
 
     internal void SetAttribute(int id, string name, string? value)
     {
-        if (!Exists(id) || id == 0 || At(id).Text != null) throw new ArgumentException("Expected an element.", nameof(id));
+        if (!IsElement(id)) throw new ArgumentException("Expected an element.", nameof(id));
         ArgumentException.ThrowIfNullOrEmpty(name);
         ref var node = ref At(id);
         var attributes = node.Attributes ?? [];
@@ -124,7 +138,10 @@ internal sealed partial class DomTree
         {
             // Writing either canvas dimension resets its bitmap, even without a size change.
             if (!adding && node.Tag == "canvas" && attributes[index].Name is "width" or "height")
+            {
+                if (!node.Connected) node.PendingResource = true;
                 Changed?.Invoke(id, DomChange.Attribute, attributes[index].Name);
+            }
             return;
         }
         if (adding && (attributes.Length >= MaxAttributesPerElement || _attributeCount >= MaxAttributes))
@@ -133,7 +150,7 @@ internal sealed partial class DomTree
         ReserveValues((value?.Length ?? 0) - (previous?.Length ?? 0));
         if (value is null)
         {
-            attributes[index] = attributes[^1];
+            Array.Copy(attributes, index + 1, attributes, index, attributes.Length - index - 1);
             Array.Resize(ref attributes, attributes.Length - 1);
             _attributeCount--;
         }
@@ -147,6 +164,8 @@ internal sealed partial class DomTree
             attributes[index] = new Attr(name, value);
         }
         node.Attributes = attributes.Length == 0 ? null : attributes;
+        if (!node.Connected && (node.Tag == "img" && name == "src" || node.Tag == "canvas" && name is "width" or "height"))
+            node.PendingResource = true;
         if (name == "id" && node.Connected)
         {
             Unindex(id, previous);
@@ -215,7 +234,7 @@ internal sealed partial class DomTree
         if (token.IsEmpty) return -1;
         for (int i = FirstChild(0); i >= 0; i = NextWithin(0, i))
         {
-            if (At(i).Text != null) continue;
+            if (!IsElement(i)) continue;
             if (!byClass)
             {
                 if (token.Equals(At(i).Tag, StringComparison.OrdinalIgnoreCase)) return i;
@@ -246,9 +265,10 @@ internal sealed partial class DomTree
         if (At(id).Text is { } text) return text;
         int first = At(id).First;
         if (first < 0) return string.Empty;
-        if (first == At(id).Last && At(first).Text is { } single) return single;
+        if (first == At(id).Last && Tag(first) == "#text") return At(first).Text!;
         var builder = new StringBuilder();
-        for (int i = first; i >= 0; i = NextWithin(id, i)) builder.Append(At(i).Text);
+        for (int i = first; i >= 0; i = NextWithin(id, i))
+            if (Tag(i) == "#text") builder.Append(At(i).Text);
         return builder.ToString();
     }
 
@@ -266,7 +286,7 @@ internal sealed partial class DomTree
             return;
         }
         if (node.First < 0 && text.Length == 0) return;
-        if (text.Length > 0 && node.First >= 0 && node.First == node.Last && At(node.First).Text != null)
+        if (text.Length > 0 && node.First >= 0 && node.First == node.Last && Tag(node.First) == "#text" && !At(node.First).Exposed)
         {
             SetText(node.First, text);
             return;
@@ -285,8 +305,16 @@ internal sealed partial class DomTree
 
     internal void Append(int parent, int child)
     {
-        if (!Exists(parent) || At(parent).Text != null || !Exists(child) || child == 0)
+        if (!Exists(parent) || At(parent).Text != null || Tag(parent) == "#doctype" || !Exists(child) || child == 0)
             throw new ArgumentException("Invalid parent or child.");
+        if (Tag(child) == "#document-fragment")
+        {
+            Transfer(parent, child, replace: false);
+            return;
+        }
+        if (Tag(child) == "#doctype" && parent != 0)
+            throw new InvalidOperationException("Invalid document type placement.");
+        if (_templates != null) CheckAncestry(parent, child);
         if (At(parent).Last == child) return;
         int old = At(child).Parent;
         int delta = At(parent).Depth + 1 - At(child).Depth;
@@ -302,6 +330,7 @@ internal sealed partial class DomTree
         Attached?.Invoke(child);
         if (old >= 0 && old != parent) Changed?.Invoke(old, DomChange.Children, null);
         Changed?.Invoke(parent, DomChange.Children, null);
+        FlushResources();
     }
 
     internal void Remove(int child)
@@ -315,6 +344,7 @@ internal sealed partial class DomTree
     private void Move(int child, int parent)
     {
         ref var node = ref At(child);
+        int previousParent = node.Parent;
         if (node.Parent >= 0)
         {
             if (node.Previous < 0) At(node.Parent).First = node.Next;
@@ -333,6 +363,9 @@ internal sealed partial class DomTree
             target.Last = child;
             node.AppendOrder = ++_order;
         }
+        else _order++;
+        if (previousParent >= 0 && previousParent != parent) ChangedList(previousParent);
+        if (parent >= 0) ChangedList(parent);
         bool connected = Connected(parent);
         int delta = (parent < 0 ? 0 : At(parent).Depth + 1) - node.Depth;
         if (StyleSheetsChanged != null && (node.Connected || connected))
@@ -347,6 +380,7 @@ internal sealed partial class DomTree
             current.Depth += delta;
             if (current.Connected == connected) continue;
             current.Connected = connected;
+            if (connected && current.PendingResource) QueueResource(i);
             if (current.Attributes == null) continue;
             if (connected) Index(i, Attribute(i, "id"));
             else Unindex(i, Attribute(i, "id"));

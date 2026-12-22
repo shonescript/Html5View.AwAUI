@@ -1,0 +1,171 @@
+namespace Shone.Html5;
+
+internal sealed partial class PageScript
+{
+    // HTML-namespace wrapper types and IDL reflection only. The DOM holds the attribute values;
+    // this layer does not implement URL resolution, navigation or element-specific default actions.
+    private const string SemanticBindings = """
+          class HTMLElement extends Element {
+            constructor() { super(); throw new TypeError('Illegal constructor'); }
+          }
+          // Some interfaces contribute identity without new members in this slice (e.g. span,
+          // headings, and quote elements). URL-valued members such as quote.cite are deferred.
+          class HTMLHtmlElement extends HTMLElement {}
+          class HTMLHeadElement extends HTMLElement {}
+          class HTMLBodyElement extends HTMLElement {}
+          class HTMLDivElement extends HTMLElement {}
+          class HTMLSpanElement extends HTMLElement {}
+          class HTMLParagraphElement extends HTMLElement {}
+          class HTMLHeadingElement extends HTMLElement {}
+          class HTMLBRElement extends HTMLElement {}
+          class HTMLHRElement extends HTMLElement {}
+          class HTMLPreElement extends HTMLElement {}
+          class HTMLUListElement extends HTMLElement {}
+          class HTMLDListElement extends HTMLElement {}
+          class HTMLOListElement extends HTMLElement {}
+          class HTMLLIElement extends HTMLElement {}
+          class HTMLTimeElement extends HTMLElement {}
+          class HTMLDataElement extends HTMLElement {}
+          class HTMLQuoteElement extends HTMLElement {}
+          class HTMLModElement extends HTMLElement {}
+          class HTMLDetailsElement extends HTMLElement {}
+          class HTMLAnchorElement extends HTMLElement {}
+          class HTMLImageElement extends HTMLElement {}
+          class HTMLMetaElement extends HTMLElement {}
+          class HTMLStyleElement extends HTMLElement {}
+
+          const semanticTypes = Object.assign(Object.create(null), {
+            html: HTMLHtmlElement, head: HTMLHeadElement, body: HTMLBodyElement,
+            div: HTMLDivElement, span: HTMLSpanElement, p: HTMLParagraphElement,
+            h1: HTMLHeadingElement, h2: HTMLHeadingElement, h3: HTMLHeadingElement,
+            h4: HTMLHeadingElement, h5: HTMLHeadingElement, h6: HTMLHeadingElement,
+            br: HTMLBRElement, hr: HTMLHRElement, pre: HTMLPreElement,
+            ul: HTMLUListElement, dl: HTMLDListElement, ol: HTMLOListElement, li: HTMLLIElement,
+            time: HTMLTimeElement, data: HTMLDataElement, q: HTMLQuoteElement, blockquote: HTMLQuoteElement,
+            ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement,
+            a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement
+          });
+          function elementPrototype(tag) {
+            // Other bootstrap classes may still be in their TDZ when this function is declared.
+            if (tag === 'canvas') return HTMLCanvasElement.prototype;
+            if (tag === 'template') return HTMLTemplateElement.prototype;
+            if (tag === 'svg') return Element.prototype;
+            const type = semanticTypes[tag];
+            return type ? type.prototype : HTMLElement.prototype;
+          }
+
+          function semanticReceiver(value, type) {
+            const id = idOf(value), tag = host.tag(id);
+            // Check the underlying node type, not its script-mutable prototype chain.
+            if (type === HTMLElement ? tag[0] === '#' || tag === 'svg' : elementPrototype(tag) !== type.prototype)
+              throw new TypeError('Illegal invocation');
+            return id;
+          }
+          function semanticString(value) { return `${value}`; }
+          function semanticProperty(type, prop, read, write) {
+            Object.defineProperty(type.prototype, prop, {
+              enumerable: true, configurable: true,
+              get() { return read(semanticReceiver(this, type)); },
+              set(value) { write(semanticReceiver(this, type), value); }
+            });
+          }
+          function semanticStringAttribute(type, prop, attr = prop) {
+            semanticProperty(type, prop, id => host.attr(id, attr) ?? '',
+              (id, value) => host.setAttr(id, attr, semanticString(value)));
+          }
+          function semanticBooleanAttribute(type, attr) {
+            semanticProperty(type, attr, id => host.attr(id, attr) !== null,
+              (id, value) => host.setAttr(id, attr, value ? '' : null));
+          }
+          function semanticKeywordAttribute(type, prop, attr, keywords, fallback) {
+            semanticProperty(type, prop, id => {
+              const keyword = host.attr(id, attr)?.toLowerCase();
+              return keywords.includes(keyword) ? keyword : fallback;
+            }, (id, value) => host.setAttr(id, attr, semanticString(value)));
+          }
+          function semanticReadLong(value, fallback) {
+            if (value === null) return fallback;
+            // HTML's integer parser permits leading ASCII whitespace, a sign, and trailing junk.
+            let i = 0, c;
+            for (; i < value.length; i++) {
+              c = value.charCodeAt(i);
+              if (c !== 32 && c !== 9 && c !== 10 && c !== 12 && c !== 13) break;
+            }
+            const negative = value[i] === '-';
+            if (negative || value[i] === '+') i++;
+            const first = i, limit = negative ? 2147483648 : 2147483647;
+            let result = 0;
+            for (; i < value.length; i++) {
+              c = value.charCodeAt(i) - 48;
+              if (c < 0 || c > 9) break;
+              result = 10 * result + c;
+              if (result > limit) return fallback;
+            }
+            return i === first ? fallback : negative && result !== 0 ? -result : result;
+          }
+          function semanticLongAttribute(type, attr, fallback) {
+            semanticProperty(type, attr, id => semanticReadLong(host.attr(id, attr), fallback),
+              (id, value) => host.setAttr(id, attr, String(value | 0)));
+          }
+
+          semanticStringAttribute(HTMLElement, 'title');
+          semanticStringAttribute(HTMLElement, 'lang');
+          semanticKeywordAttribute(HTMLElement, 'dir', 'dir', ['ltr', 'rtl', 'auto'], '');
+          semanticProperty(HTMLElement, 'hidden', id => {
+            const value = host.attr(id, 'hidden');
+            return value === null ? false : value.toLowerCase() === 'until-found' ? 'until-found' : true;
+          }, (id, value) => {
+            const v = typeof value === 'boolean' || typeof value === 'number' ? value : semanticString(value);
+            host.setAttr(id, 'hidden', v === 'until-found' ? v : v === false || v === '' || v === 0 || v !== v ? null : '');
+          });
+          semanticProperty(HTMLElement, 'translate', id => {
+            // Translation mode inherits through parent elements; no wrapper creation is needed.
+            for (let i = id; i > 0 && host.tag(i)[0] !== '#'; i = host.parent(i)) {
+              const value = host.attr(i, 'translate')?.toLowerCase();
+              if (value === 'no') return false;
+              if (value === '' || value === 'yes') return true;
+            }
+            return true;
+          }, (id, value) => host.setAttr(id, 'translate', value ? 'yes' : 'no'));
+
+          semanticBooleanAttribute(HTMLOListElement, 'reversed');
+          semanticLongAttribute(HTMLOListElement, 'start', 1);
+          semanticStringAttribute(HTMLOListElement, 'type');
+          semanticLongAttribute(HTMLLIElement, 'value', 0);
+          semanticStringAttribute(HTMLTimeElement, 'dateTime', 'datetime');
+          semanticStringAttribute(HTMLModElement, 'dateTime', 'datetime');
+          semanticStringAttribute(HTMLDataElement, 'value');
+          semanticBooleanAttribute(HTMLDetailsElement, 'open');
+          semanticStringAttribute(HTMLDetailsElement, 'name');
+
+          const referrerPolicies = ['no-referrer', 'no-referrer-when-downgrade', 'same-origin',
+            'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
+          for (const prop of ['target', 'download', 'rel', 'hreflang', 'type']) semanticStringAttribute(HTMLAnchorElement, prop);
+          semanticKeywordAttribute(HTMLAnchorElement, 'referrerPolicy', 'referrerpolicy', referrerPolicies, '');
+          semanticProperty(HTMLAnchorElement, 'text', id => host.text(id),
+            (id, value) => host.setText(id, semanticString(value)));
+
+          // Fetch/decoding hints reflect metadata only. They do not grant resource permissions.
+          for (const prop of ['alt', 'srcset', 'sizes']) semanticStringAttribute(HTMLImageElement, prop);
+          semanticKeywordAttribute(HTMLImageElement, 'referrerPolicy', 'referrerpolicy', referrerPolicies, '');
+          semanticKeywordAttribute(HTMLImageElement, 'decoding', 'decoding', ['sync', 'async', 'auto'], 'auto');
+          semanticKeywordAttribute(HTMLImageElement, 'loading', 'loading', ['lazy', 'eager'], 'eager');
+          semanticKeywordAttribute(HTMLImageElement, 'fetchPriority', 'fetchpriority', ['high', 'low', 'auto'], 'auto');
+          semanticProperty(HTMLImageElement, 'crossOrigin', id => {
+            const value = host.attr(id, 'crossorigin');
+            return value === null ? null : value.toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';
+          }, (id, value) => host.setAttr(id, 'crossorigin', value == null ? null : semanticString(value)));
+
+          for (const prop of ['name', 'content', 'media']) semanticStringAttribute(HTMLMetaElement, prop);
+          semanticStringAttribute(HTMLMetaElement, 'httpEquiv', 'http-equiv');
+          semanticStringAttribute(HTMLStyleElement, 'media');
+
+          for (const type of [HTMLElement, HTMLHtmlElement, HTMLHeadElement, HTMLBodyElement, HTMLDivElement,
+            HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement, HTMLBRElement, HTMLHRElement,
+            HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
+            HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement,
+            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement]) {
+            Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
+          }
+        """;
+}

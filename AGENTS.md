@@ -1,6 +1,6 @@
 # Shone.Html5View 项目规则
 
-适用范围：本独立仓库。2026-12-22 项目负责人批准 `docs/Html5View开发方案.md` v0.3，**G1 已验收通过，项目负责人明确授权实施 G2：动态架构与 GPU 批绘验证**。G3 及以后尚未获批；按 §7、§8 验证，未达标停扩面。不得自行批准阶段、依赖范围、性能门槛、安全模式或架构主路径变更；先修订方案、获得明确批准。
+适用范围：本独立仓库。2026-12-22 项目负责人批准 `docs/Html5View开发方案.md` v0.3，**G1、G2 已验收通过，项目负责人明确授权实施 G3：首个可用版本**。G4 及以后尚未获批；按 §7、§8 验证，未达标停扩面。不得自行批准阶段、依赖范围、性能门槛、安全模式或架构主路径变更；先修订方案、获得明确批准。
 
 ## 边界
 
@@ -21,11 +21,16 @@ Canvas2D 来源：`D:\AwAUI` 提交 `b1b76f4f038c5f11fefbbfb2c3bd939cbf821c68`�
 
 - 运行 `Verify-G2.cmd`：先跑 G1，再依次启动 BCL 无头检查、原生 D3D11 窗口及独立 WebView2 探针。以 `tests/Shared/G2Fixture.cs` 生成同一份 HTML 和脚本；校验输入摘要、DPR、关键像素、帧号、几何、点击及文本结果。`artifacts/g2-*/` 中保留 `checks.log`、`native.jsonl`、`webview.jsonl` 和指向 G1 GPU 明细的 `g1.log`。
 - 单项诊断：`dotnet run -c Release --project tests/Shone.Html5.Checks -- --g2`，两个 Probe 也支持 `--g2`；已有报告可用 `dotnet run -c Release --project tests/Shone.Html5.Checks -- --compare-g2 <目录>` 重验。示例默认加载内置可信 HTML；`--g1` 仍可运行原校准页。`tests/G2Click.json` 供 AwAUI CLI 在自建的 `--allow-input` 调试会话内回放。
-- 页面只在所属线程修改；`Html` 和 `HtmlDocument.Parse` 不授予执行权，仅 `ParseTrusted` 运行明确受信的内联脚本。外部传入的文档由调用方在卸载后释放，单文档单视口。严禁把页面测量、AwAUI 帧回调、截图时刻替代方案 §7.2 的真实屏显采样。G2 未放行前不实施 G3。
+- 页面只在所属线程修改；`Html` 和 `HtmlDocument.Parse` 不授予执行权，仅 `ParseTrusted` 运行明确受信的内联脚本。外部传入的文档由调用方在卸载后释放，单文档单视口。严禁把页面测量、AwAUI 帧回调、截图时刻替代方案 §7.2 的真实屏显采样。G2 已获负责人验收，未实测的性能项仍须补测。
+
+## G3 文档与语义切片验证入口
+
+- `Verify-G3.cmd` 在本机 Windows 运行 G1/G2 回归，再对同一份 `tests/Shared/G3Fixture.cs` 运行无头 Jaunt 与独立 WebView2；同时输出纯解析微基准。见 `artifacts/g3-*/` 的 `g2.log`、`checks.log`、`webview.log` 和 `parse.log`。单项分别用检查器或 WebViewProbe 的 `--g3`，解析诊断用检查器的 `--bench-parse`。
+- NativeAOT 冒烟在隔离副本发布 `tests/Shone.Html5.Checks -c Release -r win-x64 -p:PublishAot=true`，运行产物的 `--g2` 和 `--g3`，不把 RID 专用诊断还原写回仓库锁文件。本脚本是首批正确性预检，不代表 G3 发布验收或屏显性能达标。
 
 ## 不得突破的实现约束
 
 - Jaunt.X 从建项起必需，单一动态路径，不设静态版开关、通用脚本抽象或第二套 DOM。不逐节点建控件或预建 JS 包装；不得每帧重解析、全量重排、上传整页位图、写响应式组件状态驱动高频刷新、空闲轮询或阻塞 UI 等待 I/O。
 - GPU 绘制保持原有顺序，兼容图元合批，利用本地定制 Canvas2D 和 AwAUI.Graphics；禁止全局按纹理/颜色排序、以录制指令数冒充实际 GPU draws、以软件整页上传冒充 GPU 加速。不得牺牲内容、事件或同步几何正确性换性能。
-- 默认不授权外部内容、脚本、文件与网络；可信进程内不是沙箱。G1/G2 只运行自制受控基准；外部内容不得隐式执行脚本。约束资源、队列、任务、缓存，异步结果验证代次，卸载释放。保持裁剪/AOT 兼容，不用反射探测或运行时发码。
+- 默认不授权外部内容、脚本、文件与网络；可信进程内不是沙箱。阶段探针只运行自制受控基准；外部内容不得隐式执行脚本。约束资源、队列、任务、缓存，异步结果验证代次，卸载释放。保持裁剪/AOT 兼容，不用反射探测或运行时发码。
 - 每项行为有正反和动态测试。提交热点改动需报告影响范围、分配、尾延迟、断批原因、实际 draws、像素差分及同条件 WebView 呈现证据。无实测写未验证；构建成功、rAF 或离屏帧数不是屏幕性能。G1 只建立测量能力，按 §7–8 验证，未达标不得扩面。

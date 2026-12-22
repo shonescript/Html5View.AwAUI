@@ -1,0 +1,114 @@
+using Jaunt;
+
+namespace Shone.Html5;
+
+internal sealed partial class CssCascade
+{
+    // Reuse CSS parsing and right-to-left matching, not the stylesheet's matched nodes.
+    internal sealed class Selector
+    {
+        private readonly List<Part[]> _groups = [];
+        internal readonly string? Id;
+
+        internal Selector(string selector)
+        {
+            var rest = selector.AsSpan();
+            Require(rest.Length <= 4096);
+            while (true)
+            {
+                int boundary = Boundary(rest, ",");
+                ulong rank = 0;
+                var parts = ParseSelector(rest[..boundary].Trim(), ref rank, out var id, out _, out _)
+                    ?? throw new ArgumentException("Invalid or unsupported selector.");
+                Require(_groups.Count < 64);
+                _groups.Add(parts);
+                if (boundary == rest.Length)
+                {
+                    if (_groups.Count == 1 && parts.Length == 1 && parts[0] is { Tag: null, Tests.Length: 1 }) Id = id;
+                    break;
+                }
+                rest = rest[(boundary + 1)..];
+            }
+        }
+
+        internal bool Test(DomTree tree, int id, ref int budget)
+        {
+            foreach (var parts in _groups)
+                if (Matches(tree, parts, id, ref budget)) return true;
+            return false;
+        }
+    }
+}
+
+internal sealed partial class DomTree
+{
+    private readonly Dictionary<string, CssCascade.Selector> _selectors = new(StringComparer.Ordinal);
+
+    private CssCascade.Selector Compile(string selector)
+    {
+        if (_selectors.TryGetValue(selector, out var result)) return result;
+        result = new(selector);
+        if (_selectors.Count == 64) _selectors.Clear();
+        return _selectors[selector] = result;
+    }
+
+    internal bool Matches(int id, string selector)
+    {
+        int budget = 131_072;
+        return Compile(selector).Test(this, id, ref budget);
+    }
+
+    internal int ScopedId(int root, string key)
+    {
+        if (key.Length == 0) return -1;
+        for (int i = FirstChild(root); i >= 0; i = NextWithin(root, i))
+            if (Attribute(i, "id") == key) return i;
+        return -1;
+    }
+
+    internal int QueryWithin(int root, string selector) => Select(root, selector, null);
+
+    internal int Select(int root, string selector, List<JsValue>? matches)
+    {
+        var compiled = Compile(selector);
+        if (matches == null && compiled.Id is { } key) return root == 0 ? ById(key) : ScopedId(root, key);
+        int budget = 4_000_000;
+        for (int i = FirstChild(root); i >= 0; i = NextWithin(root, i))
+        {
+            if (!IsElement(i) || !compiled.Test(this, i, ref budget)) continue;
+            if (matches == null) return i;
+            matches.Add(i);
+        }
+        return -1;
+    }
+
+    internal int Clone(int source, bool deep) => CopyNode(source, deep, 0);
+
+    private int CopyNode(int source, bool deep, int depth)
+    {
+        if (source == 0 || depth > MaxDepth) throw new InvalidOperationException("Unsupported document or clone depth.");
+        ref var original = ref At(source);
+        int copy = Add(original.Tag, original.Text);
+        if (original.Attributes is { } attrs)
+        {
+            if (attrs.Length > MaxAttributes - _attributeCount) throw new InvalidOperationException("DOM attribute budget exceeded.");
+            foreach (var attr in attrs) ReserveValues(attr.Value.Length);
+            _attributeCount += attrs.Length;
+            At(copy).Attributes = (Attr[])attrs.Clone();
+            At(copy).PendingResource = original.Tag is "img" or "canvas";
+        }
+        if (!deep) return copy;
+        CopyChildren(source, copy, depth);
+        if (original.Tag == "template") CopyChildren(TemplateContent(source), TemplateContent(copy), depth);
+        return copy;
+    }
+
+    private void CopyChildren(int source, int copy, int depth)
+    {
+        for (int i = FirstChild(source); i >= 0; i = NextSibling(i))
+        {
+            int child = CopyNode(i, true, depth + 1);
+            Move(child, copy);
+        }
+    }
+}

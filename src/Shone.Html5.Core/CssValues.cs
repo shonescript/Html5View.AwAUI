@@ -1,5 +1,7 @@
 using System.Globalization;
 using AwAUI;
+using AwAUI.Graphics.Text;
+using AwAUI.Text;
 
 namespace Shone.Html5;
 
@@ -9,15 +11,15 @@ internal sealed partial class CssCascade
     {
         Display, Width, Height, PaddingTop, PaddingRight, PaddingBottom, PaddingLeft,
         MarginTop, MarginRight, MarginBottom, MarginLeft, FontSize, LineHeight, Bold,
-        Foreground, Background, Opacity, Transform, Clip, Fixed, Left, Top, BorderBox, Count
+        FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, Fixed, Left, Top, BorderBox, Count
     }
 
-    private enum Unit : byte { Px, Fraction, Em, Auto, Initial, Inherit, CurrentColor }
+    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor }
 
     private struct Declaration
     {
-        internal Property Key;
         internal ulong Rank;
+        internal Property Key;
         internal Unit Unit;
         internal float Number, Y;
         internal Color Color;
@@ -38,7 +40,8 @@ internal sealed partial class CssCascade
         {
             "initial" => Unit.Initial,
             "inherit" => Unit.Inherit,
-            "unset" => name is "font" or "font-size" or "line-height" or "font-weight" or "color" ? Unit.Inherit : Unit.Initial,
+            "unset" => name is "font" or "font-size" or "line-height" or "font-weight" or "font-style" or "font-family" or
+                "white-space" or "color" or "list-style-type" or "list-style" ? Unit.Inherit : Unit.Initial,
             _ => Unit.Px
         };
         if (name is "padding" or "margin")
@@ -64,11 +67,13 @@ internal sealed partial class CssCascade
         }
         if (name is "font")
         {
-            Declaration size = new() { Unit = wide }, height = size, weight = size;
-            if (wide == Unit.Px && !Font(s, out size, out height, out weight)) return;
+            Declaration size = new() { Unit = wide }, height = size, weight = size, style = size, family = size;
+            if (wide == Unit.Px && !Font(s, out size, out height, out weight, out style, out family)) return;
             Put(block, Property.FontSize, rank, size);
             Put(block, Property.LineHeight, rank, height);
             Put(block, Property.Bold, rank, weight);
+            Put(block, Property.FontStyle, rank, style);
+            Put(block, Property.Family, rank, family);
             return;
         }
         Property key = name switch
@@ -87,6 +92,11 @@ internal sealed partial class CssCascade
             "font-size" => Property.FontSize,
             "line-height" => Property.LineHeight,
             "font-weight" => Property.Bold,
+            "font-style" => Property.FontStyle,
+            "font-family" => Property.Family,
+            "white-space" => Property.WhiteSpace,
+            "text-decoration" or "text-decoration-line" => Property.Decoration,
+            "list-style-type" or "list-style" => Property.Marker,
             "color" => Property.Foreground,
             "background" or "background-color" => Property.Background,
             "opacity" => Property.Opacity,
@@ -117,9 +127,33 @@ internal sealed partial class CssCascade
                 case Property.Bold:
                     if (!Weight(s, out value.Number)) return;
                     break;
-                case Property.Display or Property.Clip or Property.Fixed or Property.BorderBox:
+                case Property.Marker:
+                    MarkerType? marker = s switch
+                    {
+                        "none" => MarkerType.None, "decimal" => MarkerType.Decimal, "disc" => MarkerType.Disc,
+                        "circle" => MarkerType.Circle, "square" => MarkerType.Square,
+                        "lower-alpha" or "lower-latin" => MarkerType.LowerAlpha,
+                        "upper-alpha" or "upper-latin" => MarkerType.UpperAlpha,
+                        "lower-roman" => MarkerType.LowerRoman, "upper-roman" => MarkerType.UpperRoman,
+                        _ => null
+                    };
+                    if (marker == null) return;
+                    value.Number = (int)marker.Value;
+                    break;
+                case Property.Decoration:
+                    if (!Decoration(s, out value.Number)) return;
+                    break;
+                case Property.Family:
+                    value.Number = (int)Family(s);
+                    break;
+                case Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Clip or Property.Fixed or Property.BorderBox:
                     int code = key switch
                     {
+                        Property.FontStyle => s switch { "normal" => (int)FontStyle.Normal, "italic" => (int)FontStyle.Italic,
+                            "oblique" => (int)FontStyle.Oblique, _ => -1 },
+                        Property.WhiteSpace => s switch { "normal" => (int)WhiteSpace.Normal, "nowrap" => (int)WhiteSpace.NoWrap,
+                            "pre" => (int)WhiteSpace.Pre, "pre-wrap" => (int)WhiteSpace.PreWrap, "pre-line" => (int)WhiteSpace.PreLine,
+                            "break-spaces" => (int)WhiteSpace.BreakSpaces, _ => -1 },
                         Property.Display => s switch { "none" => (int)BoxDisplay.None, "inline" => (int)BoxDisplay.Inline,
                             "block" => (int)BoxDisplay.Block, "inline-block" => (int)BoxDisplay.InlineBlock, _ => -1 },
                         Property.Clip => s switch { "hidden" or "clip" or "scroll" or "auto" => 1, "visible" => 0, _ => -1 },
@@ -165,7 +199,7 @@ internal sealed partial class CssCascade
             result.Unit = Unit.Fraction;
             s = s[..^1];
         }
-        else if (key == Property.LineHeight) result.Unit = Unit.Em;
+        else if (key == Property.LineHeight) result.Unit = Unit.Multiple;
         else unitless = true;
         if (!Number(s, out float raw) || (unitless && raw != 0)) return false;
         if (raw < 0 && key is not (>= Property.MarginTop and <= Property.MarginLeft or Property.Left or Property.Top)) return false;
@@ -183,9 +217,48 @@ internal sealed partial class CssCascade
         return true;
     }
 
-    private static bool Font(ReadOnlySpan<char> s, out Declaration size, out Declaration height, out Declaration weight)
+    private static bool Decoration(ReadOnlySpan<char> s, out float value)
     {
-        size = weight = default;
+        value = 0;
+        if (s is "none") return true;
+        TextDecorationLine lines = default;
+        foreach (var range in s.SplitAny(Whitespace))
+        {
+            if (s[range].IsEmpty) continue;
+            var line = s[range] switch
+            {
+                "underline" => TextDecorationLine.Underline,
+                "line-through" => TextDecorationLine.LineThrough,
+                "overline" => TextDecorationLine.Overline,
+                _ => TextDecorationLine.None
+            };
+            if (line == 0 || (lines & line) != 0) return false;
+            lines |= line;
+        }
+        value = (int)lines;
+        return lines != 0;
+    }
+
+    // Resolve only generic families; leave named font lookup to the host default.
+    private static GenericFamily Family(ReadOnlySpan<char> s)
+    {
+        foreach (var range in s.Split(','))
+        {
+            switch (s[range].Trim())
+            {
+                case "monospace" or "ui-monospace": return GenericFamily.Monospace;
+                case "serif": return GenericFamily.Serif;
+                case "sans-serif": return GenericFamily.SansSerif;
+                case "system-ui": return GenericFamily.System;
+            }
+        }
+        return GenericFamily.Default;
+    }
+
+    private static bool Font(ReadOnlySpan<char> s, out Declaration size, out Declaration height, out Declaration weight,
+        out Declaration style, out Declaration family)
+    {
+        size = weight = style = family = default;
         height = new() { Unit = Unit.Initial };
         while (!s.IsEmpty)
         {
@@ -193,7 +266,12 @@ internal sealed partial class CssCascade
             if (end < 0) return false;
             var token = s[..end];
             s = s[end..].TrimStart();
-            if (token is "italic" or "normal" or "oblique") continue;
+            if (token is "normal") continue;
+            if (token is "italic" or "oblique")
+            {
+                style.Number = token is "italic" ? (int)FontStyle.Italic : (int)FontStyle.Oblique;
+                continue;
+            }
             if (Weight(token, out float bold)) { weight.Number = bold; continue; }
             if (!Length(token, Property.FontSize, out size)) return false;
             if (Take(ref s, '/'))
@@ -203,6 +281,7 @@ internal sealed partial class CssCascade
                 if (end < 0 || !Length(s[..end], Property.LineHeight, out height)) return false;
                 s = s[end..].TrimStart();
             }
+            family.Number = (int)Family(s);
             return !s.IsEmpty;
         }
         return false;

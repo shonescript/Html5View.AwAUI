@@ -84,11 +84,28 @@ internal sealed class FlowIndex
     }
 }
 
-internal sealed class Paragraph(TextLayout layout, int[] textIds, int[] breaks, int[] labels, int[] objects)
+// Preserve per-line fragments in DOM order. A union rect is suitable for getBoundingClientRect,
+// but a multi-line highlight must not fill the unused ends of the first and last lines.
+internal readonly record struct InlineFragment(int Node, Rect Bounds, float Baseline);
+
+internal sealed class Paragraph(TextLayout layout, int[] textIds, int[] breaks, int[] labels, int[] objects, InlineFragment[] fragments)
 {
     internal readonly TextLayout Layout = layout;
     internal readonly int[] TextIds = textIds;
     internal readonly int[] Breaks = breaks;
     internal readonly int[] Labels = labels;
     internal readonly int[] Objects = objects;
+    internal readonly InlineFragment[] Fragments = fragments;
+
+    internal float Height
+    {
+        get
+        {
+            // The text engine supplies a final empty caret line after a hard break.
+            // CSS does not create a line box for this empty tail.
+            if (Layout.LineCount < 2) return Layout.Height;
+            var last = Layout.GetLine(Layout.LineCount - 1);
+            return last.StartOffset == last.EndOffset ? last.Top : Layout.Height;
+        }
+    }
 }

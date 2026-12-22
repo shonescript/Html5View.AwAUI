@@ -17,7 +17,7 @@ public sealed class HtmlDocument : IDisposable
     private readonly Dictionary<int, long> _requests = [];
     private static long s_request;
     private long _pixels, _frames;
-    private bool _disposed, _pending = true, _updating;
+    private bool _disposed, _pending = true, _updating, _refreshSheets;
     private LayoutTree? _layout;
     private RetainedCanvas? _canvas;
     private PageScript? _script;
@@ -25,7 +25,7 @@ public sealed class HtmlDocument : IDisposable
 
     private HtmlDocument(string html, bool trusted)
     {
-        _dom = DomTree.Parse(html, pauseForScripts: trusted);
+        _dom = DomTree.Parse(html, pauseForScripts: trusted, document: true);
         _trusted = trusted;
     }
 
@@ -80,13 +80,12 @@ public sealed class HtmlDocument : IDisposable
         try
         {
             _canvas = new RetainedCanvas(text, id => { Tree.ChangedPixels(id); Request(); });
+            if (_refreshSheets) _dom.CollectStyleSheets();
             _layout = new LayoutTree(_dom, text, _canvas, viewport);
             _dom.Changed += OnChange;
+            _dom.ResourceConnected += InitializeResource;
             for (int i = 1; i < _dom.Count; i++)
-            {
-                if (_dom.Tag(i) == "canvas") ResizeCanvas(i);
-                else if (_dom.Tag(i) == "img") UpdateSource(i);
-            }
+                if (_dom.Connected(i) && _dom.Tag(i) is "canvas" or "img") InitializeResource(i);
             if (_trusted)
             {
                 _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, ScrollTo, () => ScrollY);
@@ -102,8 +101,19 @@ public sealed class HtmlDocument : IDisposable
         catch { Dispose(); throw; }
     }
 
+    private void InitializeResource(int id)
+    {
+        if (_dom.Tag(id) == "canvas") ResizeCanvas(id);
+        else UpdateSource(id);
+    }
+
     private void OnChange(int id, DomChange change, string? name)
     {
+        if (!_dom.Connected(id))
+        {
+            if (change == DomChange.Attribute && _dom.Tag(id) == "canvas" && name is "width" or "height") _dom.PrepareCanvas(id);
+            return;
+        }
         if (change == DomChange.Attribute)
         {
             if (_dom.Tag(id) == "canvas" && name is "width" or "height") ResizeCanvas(id);
@@ -179,7 +189,20 @@ public sealed class HtmlDocument : IDisposable
     }
 
     public string GetText(string elementId) { Check(); return _dom.TextContent(Find(elementId)); }
-    public void SetText(string elementId, string text) { Check(); _dom.SetText(Find(elementId), text); }
+    public string GetInnerHtml(string elementId) { Check(); return _dom.InnerHtml(Find(elementId)); }
+    /// <summary>Parses in the target element's context. Fragment scripts never execute.</summary>
+    public void SetInnerHtml(string elementId, string html)
+    {
+        Check();
+        _dom.SetInnerHtml(Find(elementId), html);
+        _refreshSheets = !Initialized;
+    }
+    public void SetText(string elementId, string text)
+    {
+        Check();
+        _dom.SetText(Find(elementId), text);
+        _refreshSheets = !Initialized;
+    }
     public void SetAttribute(string elementId, string name, string? value) { Check(); _dom.SetAttribute(Find(elementId), name, value); }
     public Rect GetBoundingClientRect(string elementId) { Check(); return Tree.Geometry(Find(elementId)); }
     public void ScrollTo(float y)
@@ -193,9 +216,11 @@ public sealed class HtmlDocument : IDisposable
     public void Click(Point local)
     {
         Check();
-        if (_script == null) return;
+        if (!Initialized) return;
         int hit = Tree.HitTest(local);
-        if (hit > 0) _script.DispatchClick(hit);
+        if (hit <= 0) return;
+        if (_script == null) _dom.ActivateSummary(hit);
+        else _script.DispatchClick(hit);
     }
 
     internal void Evaluate(string source)

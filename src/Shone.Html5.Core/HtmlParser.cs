@@ -7,65 +7,137 @@ internal sealed partial class DomTree
 {
     private HtmlParser? _parser;
 
-    internal static DomTree Parse(string html, bool pauseForScripts = false)
+    internal static DomTree Parse(string html, bool pauseForScripts = false, bool document = false)
     {
-        ArgumentNullException.ThrowIfNull(html);
-        if (html.Length > 16 << 20) throw new InvalidOperationException("HTML input budget exceeded.");
         var tree = new DomTree();
-        var parser = new HtmlParser(tree, html);
+        var parser = new HtmlParser(tree, NormalizeInput(html), document);
         if (parser.Read(pauseForScripts)) tree._parser = parser;
         return tree;
     }
 
-    // Stop after the closing tag of each parser-blocking script. Keep only one cursor,
-    // not a second parsed tree. The next read resumes against the script-mutated DOM.
+    private static string NormalizeInput(string input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.Length > 16 << 20) throw new InvalidOperationException("HTML input budget exceeded.");
+        if (input.Contains('\r')) input = input.Replace("\r\n", "\n").Replace('\r', '\n');
+        return input.Contains('\0') ? input.Replace('\0', '\ufffd') : input;
+    }
+
     internal void ContinueAfterScript()
     {
         if (_parser != null && !_parser.Read(true)) _parser = null;
     }
 
     internal void AbandonParser() => _parser = null;
-    private sealed class HtmlParser(DomTree tree, string html)
+
+    private static bool IsVoid(string tag) => tag is "area" or "base" or "br" or "col" or "embed" or "hr" or "img" or
+        "input" or "link" or "meta" or "param" or "source" or "track" or "wbr";
+    private static bool IsRaw(string tag) => tag is "script" or "style" or "noscript" or "iframe" or "noembed" or
+        "noframes" or "xmp" or "plaintext";
+
+    private sealed class HtmlParser(DomTree tree, string html, bool document = false, int root = 0, string context = "")
     {
-        private int _parent, _pos;
+        // The parser's open-element stack is not the live DOM parent chain. A blocking
+        // script can move/remove an open element before its closing token arrives.
+        private readonly int _root = root;
+        private int _parent = root, _pos, _depth;
+        private int[] _ancestors = [];
+        private int _html = -1, _head = -1, _body = -1;
+        private bool _headClosed;
+        private Stack<int>? _templates;
         private List<string>? _scripts;
         private StringBuilder? _styles;
+        private Attr[] _attrs = [];
+        private (int Start, int Length)[] _rawValues = [];
         private ReadOnlySpan<char> Remaining => html.AsSpan(_pos);
+        private bool InTemplate => _templates is { Count: > 0 };
+        private bool InDocument => document && !InTemplate;
+        private string Current => _parent == _root ? context : tree.Tag(_parent);
+
+        private void Push(int id)
+        {
+            if (_depth == MaxDepth) throw new InvalidOperationException("HTML nesting limit exceeded.");
+            if (_depth == _ancestors.Length) Array.Resize(ref _ancestors, Math.Max(8, _depth * 2));
+            _ancestors[_depth++] = _parent;
+            _parent = id;
+        }
+
+        private void PopTo(int depth) => _parent = _ancestors[_depth = depth];
 
         internal bool Read(bool pause)
         {
+            if (_root != 0 && (IsRaw(context) || context is "textarea" or "title"))
+            {
+                AddText(IsRaw(context) ? html : Decode(0, html.Length));
+                return false;
+            }
             int prior = _scripts?.Count ?? 0;
+            bool paused = false;
             while (_pos < html.Length)
             {
-                if (html[_pos] != '<' || _pos + 1 == html.Length || !IsMarkup(html[_pos + 1]))
-                {
-                    int start = _pos++;
-                    while (_pos < html.Length && !(html[_pos] == '<' && _pos + 1 < html.Length && IsMarkup(html[_pos + 1]))) _pos++;
-                    tree.Append(_parent, tree.CreateText(Decode(start, _pos)));
-                }
+                if (html[_pos] != '<' || _pos + 1 == html.Length || !IsMarkup(html[_pos + 1])) ReadText();
                 else if (Remaining.StartsWith("<!--"))
                 {
-                    int end = html.IndexOf("-->", _pos + 4, StringComparison.Ordinal);
+                    int start = _pos + 4;
+                    int end = html.IndexOf("-->", start, StringComparison.Ordinal);
+                    if (document || _root != 0) tree.AppendParsed(_parent, tree.CreateComment(html[start..(end < 0 ? html.Length : end)]));
                     _pos = end < 0 ? html.Length : end + 3;
                 }
-                else if (html[_pos + 1] is '!' or '?') SkipToEnd();
+                else if (html[_pos + 1] is '!' or '?')
+                {
+                    if (document && _html < 0 && tree.Doctype < 0 && Remaining.StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var declaration = Remaining[9..].TrimStart(" \t\n\r\f");
+                        if (declaration.Length > 4 && declaration[..4].Equals("html", StringComparison.OrdinalIgnoreCase) &&
+                            (declaration[4] == '>' || IsSpace(declaration[4])))
+                            tree.AppendParsed(0, tree.Add("#doctype", null));
+                    }
+                    SkipToEnd();
+                }
                 else if (html[_pos + 1] == '/')
                 {
                     _pos += 2;
                     var tag = ReadTag();
                     SkipToEnd();
-                    Close(tag);
+                    EndTag(tag);
                 }
                 else ReadElement();
-                if (pause && _scripts != null && _scripts.Count > prior) break;
+                if (pause && _scripts != null && _scripts.Count > prior) { paused = true; break; }
             }
-            if (prior == 0)
+            if (!paused && document && _body < 0) EnsureBody();
+            if (prior == 0 && _root == 0)
             {
                 tree.StyleText = _styles?.ToString() ?? string.Empty;
                 if (_scripts != null) tree.Scripts = _scripts.AsReadOnly();
             }
-            // Subsequent styles are tracked by the live layout tree's DOM notifications.
-            return _pos < html.Length;
+            return paused;
+        }
+
+        private void AddText(string text)
+        {
+            if (text.Length != 0) tree.AppendParsed(_parent, tree.CreateText(text));
+        }
+
+        private void ReadText()
+        {
+            int start = _pos++;
+            while (true)
+            {
+                int next = html.IndexOf('<', _pos);
+                if (next < 0) { _pos = html.Length; break; }
+                if (next + 1 < html.Length && IsMarkup(html[next + 1])) { _pos = next; break; }
+                _pos = next + 1;
+            }
+            if (InDocument && _body < 0)
+            {
+                int bodyStart = start;
+                while (bodyStart < _pos && IsSpace(html[bodyStart])) bodyStart++;
+                if (_head >= 0 && bodyStart > start) AddText(html[start..bodyStart]);
+                if (bodyStart == _pos) return;
+                EnsureBody();
+                start = bodyStart;
+            }
+            AddText(Decode(start, _pos));
         }
 
         private static bool IsMarkup(char c) => char.IsAsciiLetter(c) || c is '!' or '?' or '/';
@@ -88,17 +160,143 @@ internal sealed partial class DomTree
             return html.AsSpan(start, _pos - start);
         }
 
-        private void Close(ReadOnlySpan<char> tag, bool implied = false)
+        private int Insert(int parent, string tag, int count = 0)
         {
-            for (int i = _parent; i > 0; i = tree.Parent(i))
+            int id = tree.Add(tag, null);
+            ref var node = ref tree.At(id);
+            if (count != 0)
+            {
+                if (count > MaxAttributes - tree._attributeCount) throw new InvalidOperationException("DOM attribute budget exceeded.");
+                int chars = 0;
+                for (int i = 0; i < count; i++) chars += _attrs[i].Value.Length;
+                tree.ReserveValues(chars);
+                tree._attributeCount += count;
+                node.Attributes = _attrs[..count];
+                node.PendingResource = tag is "img" or "canvas";
+            }
+            tree.AppendParsed(parent, id);
+            return id;
+        }
+
+        private void EnsureHead()
+        {
+            if (_html < 0) _html = Insert(0, "html");
+            if (_head < 0) _parent = _head = Insert(_html, "head");
+        }
+
+        private void EnsureBody(int count = 0)
+        {
+            EnsureHead();
+            if (_body < 0) _parent = _body = Insert(_html, "body", count);
+        }
+
+        private void Merge(int id, int count)
+        {
+            for (int i = 0; i < count; i++)
+                if (tree.Attribute(id, _attrs[i].Name) == null) tree.SetAttribute(id, _attrs[i].Name, _attrs[i].Value);
+        }
+
+        private bool DocumentTag(string tag, int count)
+        {
+            if (tag == "html")
+            {
+                if (_html < 0) _parent = _html = Insert(0, tag, count);
+                else Merge(_html, count);
+                return true;
+            }
+            if (tag == "head")
+            {
+                if (_html < 0) _html = Insert(0, "html");
+                if (_head < 0) _parent = _head = Insert(_html, tag, count);
+                return true;
+            }
+            if (tag == "body")
+            {
+                if (_body < 0) EnsureBody(count);
+                else Merge(_body, count);
+                return true;
+            }
+            if (_body < 0)
+            {
+                if (tag is "base" or "link" or "meta" or "script" or "style" or "template" or "noframes" ||
+                    !_headClosed && tag is "title" or "noscript")
+                {
+                    EnsureHead();
+                    _parent = _head;
+                }
+                else EnsureBody();
+            }
+            return false;
+        }
+
+        private static bool Heading(ReadOnlySpan<char> tag) => tag.Length == 2 && tag[0] is 'h' or 'H' && tag[1] is >= '1' and <= '6';
+
+        private void EndTag(ReadOnlySpan<char> tag)
+        {
+            if (tag.Equals("template", StringComparison.OrdinalIgnoreCase))
+            {
+                if (InTemplate) PopTo(_templates!.Pop());
+                return;
+            }
+            if (tag.Equals("html", StringComparison.OrdinalIgnoreCase) || tag.Equals("body", StringComparison.OrdinalIgnoreCase)) return;
+            if (tag.Equals("head", StringComparison.OrdinalIgnoreCase))
+            {
+                if (InDocument && _body < 0) { EnsureHead(); _parent = _html; _headClosed = true; }
+                return;
+            }
+            if (tag.Equals("br", StringComparison.OrdinalIgnoreCase))
+            {
+                if (InDocument && _body < 0) EnsureBody();
+                Insert(_parent, "br");
+                return;
+            }
+            if (!Close(tag) && tag.Equals("p", StringComparison.OrdinalIgnoreCase))
+            {
+                if (InDocument && _body < 0) EnsureBody();
+                Insert(_parent, "p");
+            }
+        }
+
+        private bool Close(ReadOnlySpan<char> tag, bool implied = false)
+        {
+            int i = _parent;
+            for (int level = _depth - 1; level >= 0; i = _ancestors[level--])
             {
                 string open = tree.Tag(i);
-                if (tag.Equals(open, StringComparison.OrdinalIgnoreCase))
+                if (open[0] == '#') break;
+                if (tag.Equals(open, StringComparison.OrdinalIgnoreCase) || (Heading(tag) && Heading(open)) ||
+                    implied && (tag is "dt" or "dd" && open is "dt" or "dd" || tag is "td" or "th" && open is "td" or "th"))
                 {
-                    _parent = tree.Parent(i);
-                    return;
+                    PopTo(level);
+                    return true;
                 }
-                if (open == "template" || (implied && open is "ul" or "ol" or "table" or "button")) return;
+                if (open is "html" or "body" or "head" || (open == "table" && tag is not "table") ||
+                    (open is "ol" or "ul" or "menu" && tag is "li") || (open == "dl" && tag is "dt" or "dd") ||
+                    (implied && open is "button" or "td" or "th" && tag is not "tr")) break;
+            }
+            return false;
+        }
+
+        private void Prepare(string tag)
+        {
+            if (tag is "p" or "address" or "article" or "aside" or "blockquote" or "div" or "footer" or "header" or
+                "hr" or "main" or "nav" or "ol" or "ul" or "li" or "pre" or "section" or "table" or "form" or "details" or
+                "summary" or "figure" or "figcaption" or "dl" or "dt" or "dd" or "menu" or "fieldset" or "hgroup" or "search" || Heading(tag))
+                Close("p", implied: true);
+            if (_depth > 0 && Heading(tag) && Heading(Current)) PopTo(_depth - 1);
+            switch (tag)
+            {
+                case "li" or "dt" or "dd" or "button" or "a": Close(tag, implied: true); break;
+                case "option" or "optgroup":
+                    if (Current == "option" && _depth > 0) PopTo(_depth - 1);
+                    if (tag == "optgroup" && Current == tag && _depth > 0) PopTo(_depth - 1);
+                    break;
+                case "tr" or "td" or "th":
+                    if (tag == "tr") Close("tr", implied: true);
+                    else Close(tag, implied: true);
+                    if (Current == "table") Push(Insert(_parent, "tbody"));
+                    if (tag != "tr" && Current is "tbody" or "thead" or "tfoot") Push(Insert(_parent, "tr"));
+                    break;
             }
         }
 
@@ -106,41 +304,44 @@ internal sealed partial class DomTree
         {
             _pos++;
             string tag = tree.Name(ReadTag());
-            if (tag is "p" or "address" or "article" or "aside" or "blockquote" or "div" or "footer" or "header" or
-                "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "hr" or "main" or "nav" or "ol" or "ul" or "li" or
-                "pre" or "section" or "table" or "form") Close("p", implied: true);
-            if (tag == "li") Close("li", implied: true);
-
-            int id = tree.Add(tag, null);
-            ReadAttributes(id);
-            tree.Append(_parent, id);
-            switch (tag)
+            int count = ReadAttributes();
+            if (count < 0) return;
+            if (InDocument)
             {
-                case "area" or "base" or "br" or "col" or "embed" or "hr" or "img" or "input" or "link" or
-                     "meta" or "param" or "source" or "track" or "wbr":
-                    break;
-                case "script" or "style" or "textarea" or "title" or "noscript" or "iframe" or "noembed" or "noframes" or "xmp" or "plaintext":
-                    ReadRaw(id, tag);
-                    break;
-                default:
-                    _parent = id;
-                    break;
+                if (DocumentTag(tag, count)) return;
             }
+            else if ((_root != 0 || InTemplate) && tag is "html" or "head" or "body") return;
+            Prepare(tag);
+            int id = Insert(_parent, tag, count);
+            if (IsVoid(tag)) return;
+            if (tag == "template")
+            {
+                _templates ??= new();
+                if (_templates.Count >= MaxDepth) throw new InvalidOperationException("Template depth exceeded.");
+                _templates.Push(_depth);
+                Push(tree.TemplateContent(id));
+                return;
+            }
+            if (tag is "pre" or "listing" or "textarea" && _pos < html.Length && html[_pos] == '\n') ++_pos;
+            if (IsRaw(tag) || tag is "title" or "textarea") ReadRaw(id, tag);
+            else Push(id);
         }
 
-        private void ReadAttributes(int id)
+        // Reuse scratch storage. A parsed element owns exactly one right-sized attribute array.
+        private int ReadAttributes()
         {
+            int count = 0;
             while (_pos < html.Length)
             {
                 SkipSpace();
                 if (_pos == html.Length) break;
-                if (html[_pos] == '>') { _pos++; break; }
+                if (html[_pos] == '>') { _pos++; return count; }
                 if (html[_pos] == '/') { _pos++; continue; }
                 int start = _pos++;
                 while (_pos < html.Length && !IsSpace(html[_pos]) && html[_pos] is not ('=' or '/' or '>')) _pos++;
                 string name = tree.Name(html.AsSpan(start, _pos - start));
                 SkipSpace();
-                string value = string.Empty;
+                int valueStart = _pos, length = 0;
                 if (_pos < html.Length && html[_pos] == '=')
                 {
                     _pos++;
@@ -150,25 +351,45 @@ internal sealed partial class DomTree
                         char quote = html[_pos++];
                         start = _pos;
                         int end = html.IndexOf(quote, start);
-                        _pos = end < 0 ? html.Length : end + 1;
-                        value = Decode(start, end < 0 ? html.Length : end);
+                        if (end < 0) { _pos = html.Length; return -1; }
+                        _pos = end + 1;
+                        valueStart = start;
+                        length = end - start;
                     }
                     else
                     {
                         start = _pos;
                         while (_pos < html.Length && !IsSpace(html[_pos]) && html[_pos] != '>') _pos++;
-                        value = Decode(start, _pos);
+                        valueStart = start;
+                        length = _pos - start;
                     }
                 }
-                // The first occurrence wins, including boolean attributes.
-                if (tree.Attribute(id, name) == null) tree.SetAttribute(id, name, value);
+                int index = 0;
+                while (index < count && !ReferenceEquals(_attrs[index].Name, name)) index++;
+                if (index < count) continue;
+                if (count == MaxAttributesPerElement) throw new InvalidOperationException("DOM attribute budget exceeded.");
+                if (count == _attrs.Length)
+                {
+                    Array.Resize(ref _attrs, Math.Max(4, count * 2));
+                    Array.Resize(ref _rawValues, _attrs.Length);
+                }
+                // Repeated cards often share class/style/metadata verbatim. Compare the
+                // source, not a decoded string (e.g. '&amp;amp;' and '&amp;' differ).
+                var prior = _rawValues[count];
+                bool reuse = name != "id" && length is > 0 and <= 1024 && prior.Length == length &&
+                    html.AsSpan(prior.Start, length).SequenceEqual(html.AsSpan(valueStart, length));
+                string value = reuse ? _attrs[count].Value : Decode(valueStart, valueStart + length);
+                _rawValues[count] = (valueStart, length);
+                _attrs[count++] = new(name, value);
             }
+            return -1;
         }
 
         private string Decode(int start, int end)
         {
-            string text = html[start..end];
-            return text.Contains('&') ? WebUtility.HtmlDecode(text) : text;
+            var text = html.AsSpan(start, end - start);
+            if (!text.Contains('&')) return text.ToString();
+            return WebUtility.HtmlDecode(text.ToString());
         }
 
         private void ReadRaw(int id, string tag)
@@ -192,17 +413,15 @@ internal sealed partial class DomTree
             if (!closed) _pos = html.Length;
             if (end == start) return;
             string text = tag is "title" or "textarea" ? Decode(start, end) : html[start..end];
-            tree.Append(id, tree.CreateText(text));
-            if (tag is not ("style" or "script")) return;
-            for (int i = _parent; i > 0; i = tree.Parent(i))
-                if (tree.Tag(i) == "template") return;
-            if (tag == "style")
+            tree.AppendParsed(id, tree.CreateText(text));
+            if (_root != 0 || InTemplate || !tree.Connected(id)) return;
+            if (tag == "style" && tree.StyleSheetsChanged == null)
             {
                 _styles ??= new StringBuilder();
                 if (_styles.Length != 0) _styles.Append('\n');
                 _styles.Append(text);
             }
-            else if (closed && IsInlineClassic(id))
+            else if (tag == "script" && closed && IsInlineClassic(id))
             {
                 if (_scripts?.Count >= 1024) throw new InvalidOperationException("Inline script count exceeded.");
                 (_scripts ??= []).Add(text);

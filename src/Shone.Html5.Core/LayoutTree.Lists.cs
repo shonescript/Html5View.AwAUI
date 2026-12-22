@@ -1,0 +1,99 @@
+using System.Globalization;
+using AwAUI;
+using AwAUI.Graphics;
+using AwAUI.Graphics.Text;
+using AwAUI.Text;
+
+namespace Shone.Html5;
+
+internal enum MarkerType : byte { None, Disc, Circle, Square, Decimal, LowerAlpha, UpperAlpha, LowerRoman, UpperRoman }
+
+internal sealed partial class LayoutTree
+{
+    // Compute ordinals while building the block index, but shape markers only when
+    // their rows are exposed. Color is deliberately not part of the shaping key.
+    private readonly record struct MarkerKey(MarkerType Type, int Value, float Size, float Height, bool Bold, FontStyle Style, GenericFamily Family);
+    private readonly Dictionary<MarkerKey, TextLayout> _markerCache = [];
+    private readonly Dictionary<int, TextLayout> _visibleMarkers = [];
+
+    private int FirstOrdinal(int list, bool reversed)
+    {
+        if (Integer(_dom.Attribute(list, "start")) is int start) return start;
+        if (!reversed) return 1;
+        int count = 0;
+        for (int i = _dom.FirstChild(list); i >= 0; i = _dom.NextSibling(i))
+            if (_dom.Tag(i) == "li") count++;
+        return count;
+    }
+
+    private static int? Integer(string? input)
+    {
+        var s = input.AsSpan().TrimStart(" \t\n\r\f");
+        int count = !s.IsEmpty && s[0] is '+' or '-' ? 1 : 0;
+        while (count < s.Length && char.IsAsciiDigit(s[count])) count++;
+        return int.TryParse(s[..count], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int number) ? number : null;
+    }
+
+    internal static string MarkerLabel(MarkerType type, int number)
+    {
+        if (type == MarkerType.Disc) return "•";
+        if (type == MarkerType.Circle) return "◦";
+        if (type == MarkerType.Square) return "▪";
+        if (type == MarkerType.None) return "";
+        Span<char> buffer = stackalloc char[20];
+        if (type is MarkerType.LowerAlpha or MarkerType.UpperAlpha && number > 0)
+        {
+            int pos = buffer.Length;
+            buffer[--pos] = '.';
+            while (number > 0)
+            {
+                --number;
+                buffer[--pos] = (char)((type == MarkerType.UpperAlpha ? 'A' : 'a') + number % 26);
+                number /= 26;
+            }
+            return new string(buffer[pos..]);
+        }
+        if (type is MarkerType.LowerRoman or MarkerType.UpperRoman && number is > 0 and <= 3999)
+        {
+            ReadOnlySpan<int> units = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+            const string glyphs = "M CM D CD C XC L XL X IX V IV I";
+            int pos = 0, index = 0;
+            foreach (var range in glyphs.AsSpan().Split(' '))
+            {
+                int unit = units[index++];
+                while (number >= unit)
+                {
+                    foreach (char c in glyphs.AsSpan(range)) buffer[pos++] = type == MarkerType.UpperRoman ? c : char.ToLowerInvariant(c);
+                    number -= unit;
+                }
+            }
+            buffer[pos++] = '.';
+            return new string(buffer[..pos]);
+        }
+        return string.Create(CultureInfo.InvariantCulture, $"{number}.");
+    }
+
+    private void PrepareMarker(int id, in Box box)
+    {
+        ref readonly var style = ref box.Style;
+        int number = style.Marker <= MarkerType.Square ? 0 : box.Ordinal;
+        var key = new MarkerKey(style.Marker, number, style.FontSize, style.LineHeight, style.Bold, style.FontStyle, style.Family);
+        if (!_markerCache.TryGetValue(key, out var layout))
+        {
+            if (_markerCache.Count >= 512) _markerCache.Clear();
+            var format = Formatting(style with { WhiteSpace = WhiteSpace.NoWrap });
+            layout = _text.CreateLayout(MarkerLabel(style.Marker, number), format, 1_000_000);
+            _paragraphs++;
+            _markerCache.Add(key, layout);
+        }
+        _visibleMarkers[id] = layout;
+    }
+
+    private void PaintMarker(DrawingContext dc, int id, Rect rect, in BoxStyle style)
+    {
+        if (!_visibleMarkers.TryGetValue(id, out var layout)) return;
+        Flush(dc);
+        _paintedBottom = float.PositiveInfinity;
+        layout.Paint(dc, new Point(rect.Left - layout.Width - style.FontSize * .4f, rect.Top + style.PaddingTop), new Paint(style.Foreground));
+    }
+}

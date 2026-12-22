@@ -60,10 +60,12 @@ internal sealed partial class CssCascade
     {
         if (id == 0) return new() { Display = BoxDisplay.Block };
         string tag = _dom.Tag(id);
+        if (tag is "#comment" or "#doctype") return new() { Display = BoxDisplay.None };
         if (tag == "#text") return new()
         {
             Display = BoxDisplay.Inline, Foreground = inherited.Foreground,
-            FontSize = inherited.FontSize, LineHeight = inherited.LineHeight, Bold = inherited.Bold
+            FontSize = inherited.FontSize, LineHeight = inherited.LineHeight, LineScale = inherited.LineScale,
+            Bold = inherited.Bold, FontStyle = inherited.FontStyle, Family = inherited.Family, WhiteSpace = inherited.WhiteSpace
         };
         Span<Declaration> winners = stackalloc Declaration[(int)Property.Count];
         winners.Clear();
@@ -91,7 +93,8 @@ internal sealed partial class CssCascade
             }
             Apply(_inlineBuffer.AsSpan(0, _inlineCount), Inline, winners);
         }
-        return Resolve(tag, _dom.Attribute(id, "hidden") != null, inherited, winners);
+        return Resolve(tag, _dom.Attribute(id, "hidden") != null, inherited, winners,
+            tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null);
     }
 
     // One reusable buffer handles both runs of identical inline styles and constantly
@@ -104,7 +107,7 @@ internal sealed partial class CssCascade
     {
         foreach (var rule in rules)
         {
-            if (!Matches(rule.Parts, id, ref budget)) continue;
+            if (!Matches(_dom, rule.Parts, id, ref budget)) continue;
             Apply(rule.Values, rule.Rank, winners);
         }
     }
@@ -125,10 +128,10 @@ internal sealed partial class CssCascade
 
     // One bit per pending compound, rightmost first. Keep descendant alternatives
     // alive when a nearer ancestor matches but its own parent later fails a '>' test.
-    private bool Matches(Part[] parts, int id, ref int budget)
+    private static bool Matches(DomTree dom, Part[] parts, int id, ref int budget)
     {
         uint active = 1;
-        while (active != 0 && id > 0)
+        while (active != 0 && dom.IsElement(id))
         {
             uint next = 0;
             for (; active != 0; active &= active - 1)
@@ -137,22 +140,22 @@ internal sealed partial class CssCascade
                 int index = BitOperations.TrailingZeroCount(active);
                 var part = parts[index];
                 if (!part.Direct) next |= 1u << index;
-                if (part.Tag != null && _dom.Tag(id) != part.Tag) continue;
-                if (!TestAttributes(part.Tests, id)) continue;
+                if (part.Tag != null && dom.Tag(id) != part.Tag) continue;
+                if (!TestAttributes(dom, part.Tests, id)) continue;
                 if (index + 1 == parts.Length) return true;
                 next |= 1u << (index + 1);
             }
             active = next;
-            if (active != 0) id = _dom.Parent(id);
+            if (active != 0) id = dom.Parent(id);
         }
         return false;
     }
 
-    private bool TestAttributes(Test[] tests, int id)
+    private static bool TestAttributes(DomTree dom, Test[] tests, int id)
     {
         foreach (var test in tests)
         {
-            if (_dom.Attribute(id, test.Name) is not { } actual) return false;
+            if (dom.Attribute(id, test.Name) is not { } actual) return false;
             bool ok = test.Op switch
             {
                 '?' => true,
@@ -178,9 +181,28 @@ internal sealed partial class CssCascade
 
     private void Index(ReadOnlySpan<char> selector, ulong rank, Declaration[] values)
     {
-        if (selector.IsEmpty) return;
+        var parts = ParseSelector(selector, ref rank, out string? id, out string? cls, out string? attribute);
+        if (parts == null) return;
+        for (int i = 1; i < parts.Length; i++)
+            foreach (var test in parts[i].Tests) _ancestorAttributes.Add(test.Name);
+        var rule = new Rule(parts, rank, values);
+        if (id != null) Add(_ids, id, rule);
+        else if (cls != null) Add(_classes, cls, rule);
+        else if (parts[0].Tag is { } tagKey) Add(_tags, tagKey, rule);
+        else if (attribute != null)
+        {
+            Add(_attributes, attribute, rule);
+            Require(_attributes.Count <= 256);
+        }
+        else _universal.Add(rule);
+    }
+
+    private static Part[]? ParseSelector(ReadOnlySpan<char> selector, ref ulong rank,
+        out string? id, out string? cls, out string? attribute)
+    {
+        id = cls = attribute = null;
+        if (selector.IsEmpty) return null;
         var parts = new List<Part>();
-        string? id = null, cls = null, attribute = null;
         while (!selector.IsEmpty)
         {
             Require(parts.Count < 32);
@@ -200,42 +222,31 @@ internal sealed partial class CssCascade
                 selector = selector[1..];
                 rank += kind == '#' ? 1UL << 48 : 1UL << 32;
                 if (kind == '[') selector = selector.TrimStart();
-                if (Identifier(ref selector) is not { } name) return;
+                if (Identifier(ref selector) is not { } name) return null;
                 if (kind == '#') tests.Add(new("id", '=', id = name));
                 else if (kind == '.') tests.Add(new("class", '~', cls = name));
                 else
                 {
                     attribute = name.ToLowerInvariant();
-                    if (!ReadAttribute(ref selector, attribute, out var test)) return;
+                    if (!ReadAttribute(ref selector, attribute, out var test)) return null;
                     tests.Add(test);
                 }
             }
-            if (selector.Length == start) return;
+            if (selector.Length == start) return null;
             bool space = !selector.IsEmpty && char.IsWhiteSpace(selector[0]);
             selector = selector.TrimStart();
             bool direct = selector.IsEmpty;
             if (!direct && Take(ref selector, '>'))
             {
                 selector = selector.TrimStart();
-                if (selector.IsEmpty) return;
+                if (selector.IsEmpty) return null;
                 direct = true;
             }
-            if (!direct && !space) return;
+            if (!direct && !space) return null;
             parts.Add(new(tag, tests.ToArray(), direct));
         }
         parts.Reverse();
-        for (int i = 1; i < parts.Count; i++)
-            foreach (var test in parts[i].Tests) _ancestorAttributes.Add(test.Name);
-        var rule = new Rule(parts.ToArray(), rank, values);
-        if (id != null) Add(_ids, id, rule);
-        else if (cls != null) Add(_classes, cls, rule);
-        else if (parts[0].Tag is { } tagKey) Add(_tags, tagKey, rule);
-        else if (attribute != null)
-        {
-            Add(_attributes, attribute, rule);
-            Require(_attributes.Count <= 256);
-        }
-        else _universal.Add(rule);
+        return parts.ToArray();
     }
 
     private static void Add(Dictionary<string, List<Rule>> index, string key, Rule rule)

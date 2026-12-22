@@ -1,32 +1,67 @@
 using AwAUI;
+using AwAUI.Graphics.Text;
+using AwAUI.Text;
 
 namespace Shone.Html5;
 
+internal enum GenericFamily : byte { Default, Monospace, Serif, SansSerif, System }
+
 internal sealed partial class CssCascade
 {
-    private static BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, ReadOnlySpan<Declaration> values)
+    private static BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, ReadOnlySpan<Declaration> values, string? listType)
     {
         bool special = tag is "head" or "style" or "script" or "title" or "meta" or "link" or "base" or "template" or "noscript";
         BoxDisplay display = tag switch
         {
             "html" or "body" or "div" or "section" or "article" or "aside" or "header" or "footer" or "nav" or "main" or
             "p" or "ul" or "ol" or "li" or "dl" or "dt" or "dd" or "blockquote" or "pre" or "form" or "hr" or "address" or
-            "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
+            "menu" or "summary" or "details" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
             "canvas" or "img" or "input" or "button" => BoxDisplay.InlineBlock,
             _ => BoxDisplay.Inline
         };
         if (hidden) display = BoxDisplay.None;
         display = (BoxDisplay)Scalar(values, Property.Display, (int)display, (int)parent.Display, (int)BoxDisplay.Inline);
         float margin = tag == "body" ? 8 : 0;
-        float font = Scalar(values, Property.FontSize, parent.FontSize, parent.FontSize, 16, parent.FontSize);
-        float line = Scalar(values, Property.LineHeight, font == parent.FontSize ? parent.LineHeight : font * 1.25f,
-            parent.LineHeight, font * 1.25f, font);
+        // HTML Living Standard § Rendering: these are UA defaults, never added to the author cascade.
+        var (scale, spacing) = tag switch
+        {
+            "h1" => (2f, .67f), "h2" => (1.5f, .83f), "h3" => (1.17f, 1f),
+            "h4" => (1f, 1.33f), "h5" => (.83f, 1.67f), "h6" => (.67f, 2.33f),
+            "small" => (1f / 1.2f, 0f),
+            "pre" or "p" or "blockquote" or "ol" or "ul" or "menu" or "dl" or "figure" => (1f, 1f),
+            _ => (1f, 0f)
+        };
+        float font = Scalar(values, Property.FontSize, Math.Min(16_777_216, parent.FontSize * scale), parent.FontSize, 16, parent.FontSize);
+        float vertical = spacing != 0 ? font * spacing : margin;
+        float horizontal = tag is "blockquote" or "figure" ? 40 : margin;
+        MarkerType marker = listType switch
+        {
+            "a" => MarkerType.LowerAlpha, "A" => MarkerType.UpperAlpha,
+            "i" => MarkerType.LowerRoman, "I" => MarkerType.UpperRoman, "1" => MarkerType.Decimal,
+            "circle" => MarkerType.Circle, "square" => MarkerType.Square, "disc" => MarkerType.Disc,
+            _ => tag == "ol" ? MarkerType.Decimal : tag is "ul" or "menu" ? MarkerType.Disc : parent.Marker
+        };
+        ref readonly var lh = ref values[(int)Property.LineHeight];
+        float lineScale = lh.Rank == 0 || lh.Unit == Unit.Inherit ? parent.LineScale :
+            lh.Unit == Unit.Initial ? 1.25f : lh.Unit == Unit.Multiple ? lh.Number : -1;
+        float line = lineScale >= 0 ? Math.Min(16_777_216, lineScale * font) :
+            Scalar(values, Property.LineHeight, parent.LineHeight, parent.LineHeight, em: font);
         bool bold = Flag(values, Property.Bold, parent.Bold, parent.Bold || tag is "strong" or "b" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6");
+        var style = tag is "em" or "i" or "cite" or "var" or "dfn" or "address" ? FontStyle.Italic : parent.FontStyle;
+        var family = tag is "code" or "pre" or "kbd" or "samp" ? GenericFamily.Monospace : parent.Family;
+        var space = tag == "pre" ? WhiteSpace.Pre : parent.WhiteSpace;
+        var decoration = tag switch
+        {
+            "u" or "ins" => TextDecorationLine.Underline,
+            "del" or "s" => TextDecorationLine.LineThrough,
+            _ => TextDecorationLine.None
+        };
         var fg = values[(int)Property.Foreground];
-        Color foreground = fg.Rank == 0 || fg.Unit is Unit.CurrentColor or Unit.Inherit ? parent.Foreground :
+        Color foreground = fg.Rank == 0 && tag == "mark" ? Color.Black :
+            fg.Rank == 0 || fg.Unit is Unit.CurrentColor or Unit.Inherit ? parent.Foreground :
             fg.Unit == Unit.Initial ? Color.Black : fg.Color;
         var bg = values[(int)Property.Background];
-        Color background = bg.Unit switch
+        Color background = bg.Rank == 0 && tag == "mark" ? Color.FromRgb(255, 255, 0) : bg.Unit switch
         {
             Unit.CurrentColor => foreground,
             Unit.Inherit => parent.Background,
@@ -39,15 +74,20 @@ internal sealed partial class CssCascade
         {
             Display = special ? BoxDisplay.None : display,
             Width = width, WidthFraction = widthFraction, Height = height, HeightFraction = heightFraction,
-            MarginTop = Scalar(values, Property.MarginTop, margin, parent.MarginTop, em: font),
-            MarginRight = Scalar(values, Property.MarginRight, margin, parent.MarginRight, em: font),
-            MarginBottom = Scalar(values, Property.MarginBottom, margin, parent.MarginBottom, em: font),
-            MarginLeft = Scalar(values, Property.MarginLeft, margin, parent.MarginLeft, em: font),
+            MarginTop = Scalar(values, Property.MarginTop, vertical, parent.MarginTop, em: font),
+            MarginRight = Scalar(values, Property.MarginRight, horizontal, parent.MarginRight, em: font),
+            MarginBottom = Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),
+            MarginLeft = Scalar(values, Property.MarginLeft, tag == "dd" ? 40 : horizontal, parent.MarginLeft, em: font),
             PaddingTop = Scalar(values, Property.PaddingTop, 0, parent.PaddingTop, em: font),
             PaddingRight = Scalar(values, Property.PaddingRight, 0, parent.PaddingRight, em: font),
             PaddingBottom = Scalar(values, Property.PaddingBottom, 0, parent.PaddingBottom, em: font),
-            PaddingLeft = Scalar(values, Property.PaddingLeft, 0, parent.PaddingLeft, em: font),
-            FontSize = font, LineHeight = line, Bold = bold, Foreground = foreground, Background = background,
+            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : 0, parent.PaddingLeft, em: font),
+            Marker = (MarkerType)Scalar(values, Property.Marker, (int)marker, (int)parent.Marker, (int)MarkerType.Disc),
+            FontSize = font, LineHeight = line, LineScale = lineScale, Bold = bold, Foreground = foreground, Background = background,
+            FontStyle = (FontStyle)Scalar(values, Property.FontStyle, (int)style, (int)parent.FontStyle),
+            Family = (GenericFamily)Scalar(values, Property.Family, (int)family, (int)parent.Family),
+            WhiteSpace = (WhiteSpace)Scalar(values, Property.WhiteSpace, (int)space, (int)parent.WhiteSpace),
+            Decoration = (TextDecorationLine)Scalar(values, Property.Decoration, (int)decoration, (int)parent.Decoration),
             Opacity = Scalar(values, Property.Opacity, 1, parent.Opacity, 1),
             TranslateX = transform.Unit == Unit.Inherit ? parent.TranslateX : transform.Number,
             TranslateY = transform.Unit == Unit.Inherit ? parent.TranslateY : transform.Y,

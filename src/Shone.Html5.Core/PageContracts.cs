@@ -1,14 +1,23 @@
 using AwAUI;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Text;
+using AwAUI.Text;
 
 namespace Shone.Html5;
 
 internal enum DomChange { Attribute, Text, Children }
 internal enum BoxDisplay : byte { None, Block, Inline, InlineBlock }
 
-// G2 CSS subset. Dimensions are CSS pixels; null means auto, percentages are fractions.
+// Dimensions are CSS pixels; null means auto, percentages are fractions.
 internal readonly record struct BoxStyle
 {
+    // A unitless line-height inherits as a factor, a length (including em and %) as pixels.
+    internal float LineScale { get; init; } = 1.25f; // -1 for absolute lengths
+    internal FontStyle FontStyle { get; init; }
+    internal GenericFamily Family { get; init; }
+    internal MarkerType Marker { get; init; }
+    internal WhiteSpace WhiteSpace { get; init; }
+    internal TextDecorationLine Decoration { get; init; }
     internal BoxDisplay Display { get; init; }
     internal float? Width { get; init; }
     internal float? Height { get; init; }

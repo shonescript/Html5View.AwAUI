@@ -5,7 +5,7 @@ using Jaunt;
 namespace Shone.Html5;
 
 // One owner, one trusted page, one realm. No source discovery, loader or asynchronous host operations.
-internal sealed class PageScript : IDisposable
+internal sealed partial class PageScript : IDisposable
 {
     private const int MaxFrames = 4096;
     private const long WorkLimit = 2_000_000;
@@ -47,7 +47,7 @@ internal sealed class PageScript : IDisposable
         try
         {
             engine.SetFunction<string, int>("__page_byId", dom.ById);
-            engine.SetFunction<string, int>("__page_query", dom.Query);
+            BindTree(engine, dom);
             engine.SetFunction<string, int>("__page_element", dom.CreateElement);
             engine.SetFunction<string, int>("__page_textNode", dom.CreateText);
             engine.SetFunction<int, int>("__page_parent", dom.Parent);
@@ -304,9 +304,9 @@ internal sealed class PageScript : IDisposable
             if (id < 0) return null;
             let result = nodes.get(id);
             if (!result) {
-              const tag = host.tag(id);
-              result = Object.create(tag === '#text' ? Node.prototype :
-                tag === 'canvas' ? HTMLCanvasElement.prototype : Element.prototype);
+              const tag = host.expose(id);
+              result = Object.create(tag === '#text' ? Text.prototype : tag === '#comment' ? Comment.prototype :
+                tag === '#doctype' ? DocumentType.prototype : tag === '#document-fragment' ? DocumentFragment.prototype : elementPrototype(tag));
               if (tag === 'img') host.source(result, id);
               ids.set(result, id);
               nodes.set(id, result);
@@ -357,7 +357,7 @@ internal sealed class PageScript : IDisposable
           // A host click unwinds to Jaunt after each listener. Element.click() consumes the same
           // iterator synchronously while the outer script still occupies the JS stack.
           function* dispatch(id) {
-            if (!count) return;
+            if (!count) { host.activate(id); return; }
             const path = [];
             for (let i = id; i >= 0; i = host.parent(i)) path.push(i);
             if (path[path.length - 1] === 0) path.push(-1);
@@ -391,9 +391,36 @@ internal sealed class PageScript : IDisposable
             }
             event.currentTarget = null;
             event.eventPhase = 0;
+            if (!event.defaultPrevented) host.activate(id);
           }
           class Node extends EventTarget {
             get parentNode() { return node(host.parent(idOf(this))); }
+            get parentElement() { const p = this.parentNode; return p instanceof Element ? p : null; }
+            get ownerDocument() { return idOf(this) === 0 ? null : doc; }
+            get nodeType() {
+              switch (host.tag(idOf(this))) {
+                case '#document': return 9; case '#document-fragment': return 11; case '#doctype': return 10;
+                case '#text': return 3; case '#comment': return 8; default: return 1;
+              }
+            }
+            get nodeName() { const name = host.tag(idOf(this)); return name === '#doctype' ? 'html' : name[0] === '#' ? name : name.toUpperCase(); }
+            get nodeValue() { return this.nodeType === 3 || this.nodeType === 8 ? this.textContent : null; }
+            set nodeValue(value) { if (this.nodeType === 3 || this.nodeType === 8) this.textContent = value; }
+            get lastChild() { return node(host.last(idOf(this))); }
+            get childNodes() { return childrenOf(this, false); }
+            hasChildNodes() { return host.first(idOf(this)) >= 0; }
+            contains(value) {
+              if (value == null) return false;
+              const self = idOf(this);
+              for (let i = idOf(value); i >= 0; i = host.parent(i)) if (i === self) return true;
+              return false;
+            }
+            getRootNode() {
+              let i = idOf(this), p;
+              while ((p = host.parent(i)) >= 0) i = p;
+              return node(i);
+            }
+            cloneNode(deep = false) { return node(host.clone(idOf(this), !!deep)); }
             get firstChild() { return node(host.first(idOf(this))); }
             get nextSibling() { return node(host.next(idOf(this))); }
             get previousSibling() { return node(host.previous(idOf(this))); }
@@ -410,6 +437,22 @@ internal sealed class PageScript : IDisposable
             remove() { host.remove(idOf(this)); }
           }
           class Element extends Node {
+            get localName() { return host.tag(idOf(this)); }
+            get innerHTML() { return host.html(idOf(this)); }
+            set innerHTML(value) { host.setHtml(idOf(this), value === null ? '' : String(value)); }
+            hasAttribute(name) { return this.getAttribute(name) !== null; }
+            toggleAttribute(name, force) {
+              name = String(name);
+              const present = this.hasAttribute(name), wanted = force === undefined ? !present : !!force;
+              if (present !== wanted) setAttr(this, name.toLowerCase(), wanted ? '' : null);
+              return wanted;
+            }
+            matches(selector) { return host.matches(idOf(this), String(selector)); }
+            closest(selector) {
+              selector = String(selector);
+              for (let n = this; n; n = n.parentElement) if (n.matches(selector)) return n;
+              return null;
+            }
             get id() { return this.getAttribute('id') ?? ''; }
             set id(value) { this.setAttribute('id', value); }
             get className() { return this.getAttribute('class') ?? ''; }
@@ -433,14 +476,7 @@ internal sealed class PageScript : IDisposable
               finally { clicking.delete(this); }
             }
           }
-          class Document extends Node {
-            getElementById(id) { return node(host.byId(String(id))); }
-            querySelector(selector) { return node(host.query(String(selector))); }
-            createElement(tag) { return node(host.element(String(tag).toLowerCase())); }
-            createTextNode(text) { return node(host.textNode(String(text))); }
-            get body() { return this.querySelector('body'); }
-            get documentElement() { return this.querySelector('html'); }
-          }
+        """ + SemanticBindings + TreeBindings + """
           class CSSStyleDeclaration {
             #id;
             constructor(element) { this.#id = idOf(element); }
@@ -455,7 +491,8 @@ internal sealed class PageScript : IDisposable
             }
           }
           for (const name of ['width','height','color','backgroundColor','background','opacity','transform',
-            'display','fontSize','fontWeight','lineHeight','overflow','position','top','left','boxSizing',
+            'display','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
+            'textDecorationLine','listStyleType','overflow','position','top','left','boxSizing',
             'padding','paddingTop','paddingRight','paddingBottom','paddingLeft',
             'margin','marginTop','marginRight','marginBottom','marginLeft']) {
             const css = name.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
@@ -470,7 +507,7 @@ internal sealed class PageScript : IDisposable
             host.setAttr(idOf(target), name, value);
             if (name === 'width' || name === 'height') fills.delete(contexts.get(target));
           }
-          class HTMLCanvasElement extends Element {
+          class HTMLCanvasElement extends HTMLElement {
             get width() { return Number(this.getAttribute('width') ?? 300); }
             set width(value) { this.setAttribute('width', value >>> 0); }
             get height() { return Number(this.getAttribute('height') ?? 150); }
@@ -479,6 +516,7 @@ internal sealed class PageScript : IDisposable
               if (type !== '2d') return null;
               let context = contexts.get(this);
               if (!context) {
+                host.prepareCanvas(idOf(this));
                 context = new CanvasRenderingContext2D(this);
                 host.context(context, idOf(this));
                 contexts.set(this, context);
@@ -498,6 +536,9 @@ internal sealed class PageScript : IDisposable
           Object.assign(CanvasRenderingContext2D.prototype, {
             fillRect: host.fillRect, clearRect: host.clearRect, drawImage: host.image
           });
+          for (const type of [Node, Element, Document, DocumentType, DocumentFragment, Text, Comment, HTMLTemplateElement,
+            HTMLCanvasElement, HTMLTitleElement, EventTarget, CSSStyleDeclaration, CanvasRenderingContext2D])
+            Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           const doc = new Document();
           nodes.set(0, doc);
           ids.set(doc, 0);
