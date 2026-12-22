@@ -1,0 +1,3 @@
+[submodule "external/Jaunt.X"]
+	path = external/Jaunt.X
+	url = https://github.com/shonescript/Jaunt.X
