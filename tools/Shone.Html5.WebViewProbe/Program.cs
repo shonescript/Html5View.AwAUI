@@ -15,33 +15,41 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--g2"]) ProbeApplication.G2 = new G2Probe();
         try
         {
             if (args is ["--self-test"]) return FrameCheck.SelfTest();
-            if (args is not ([] or ["--inject-faults"]))
+            if (args is not ([] or ["--inject-faults"] or ["--g2"]))
             {
-                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults]");
+                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2]");
                 return 2;
             }
 
-            Console.WriteLine("G1: WebView2 CapturePreview pixels only. External presentation, display repeats, FPS, latency and GPU draws: UNVERIFIED.");
+            if (ProbeApplication.G2 is null)
+                Console.WriteLine("G1: WebView2 CapturePreview pixels only. External presentation, display repeats, FPS, latency and GPU draws: UNVERIFIED.");
             if (!OperatingSystem.IsWindows() || !WebView2RuntimeLocator.TryLocate(out string dll, out _))
                 throw new PlatformNotSupportedException("Windows with an installed WebView2 runtime is required.");
-            ProbeApplication.InjectFaults = args.Length != 0;
-            Console.WriteLine($"OS={Environment.OSVersion} WebView2={FileVersionInfo.GetVersionInfo(dll).FileVersion} inject={ProbeApplication.InjectFaults}");
+            ProbeApplication.InjectFaults = args is ["--inject-faults"];
+            var version = FileVersionInfo.GetVersionInfo(dll).FileVersion;
+            if (ProbeApplication.G2 is not null) G2Probe.WriteHeader(version);
+            else Console.WriteLine($"OS={Environment.OSVersion} WebView2={version} inject={ProbeApplication.InjectFaults}");
 
             // Independent hard stop if native initialization or shutdown stalls the UI dispatcher.
             using var watchdog = new Timer(_ =>
             {
-                Console.Error.WriteLine("FAIL: 25s process deadline; incomplete samples.");
+                ProbeApplication.ReportError("25s process deadline; incomplete samples.");
+                ProbeApplication.G2?.Finish(2);
                 Environment.Exit(2);
             }, null, TimeSpan.FromSeconds(25), Timeout.InfiniteTimeSpan);
             int exit = AwAppBuilder.Create().Run<ProbeApplication>([]);
-            return exit != 0 ? exit : ProbeApplication.Result;
+            int result = exit != 0 ? exit : ProbeApplication.Result;
+            ProbeApplication.G2?.Finish(result);
+            return result;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"FAIL: {ex.Message}");
+            ProbeApplication.ReportError(ex.Message);
+            ProbeApplication.G2?.Finish(2);
             return 2;
         }
     }
@@ -49,7 +57,15 @@ internal static class Program
 
 internal sealed class ProbeApplication : Application
 {
+    internal static G2Probe? G2 { get; set; }
     internal static bool InjectFaults { get; set; }
+
+    internal static void ReportError(string message)
+    {
+        if (G2 is not null) G2.ReportError(message);
+        else Console.Error.WriteLine($"FAIL: {message}");
+    }
+
     internal static int Result { get; private set; } = 2;
     private readonly Channel<string> _messages = Channel.CreateBounded<string>(4);
 
@@ -58,7 +74,7 @@ internal sealed class ProbeApplication : Application
         if (Lifetime is not DesktopApplicationLifetime desktop)
             throw new PlatformNotSupportedException("Desktop host unavailable.");
 
-        string html = ProbePage.Create(InjectFaults);
+        string html = G2 is null ? ProbePage.Create(InjectFaults) : G2Fixture.Html;
         // WebView2 represents NavigateToString as a data URL during NavigationStarting.
         string localUri = "data:text/html;charset=utf-8;base64," + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(html));
         var view = new WebView
@@ -70,7 +86,7 @@ internal sealed class ProbeApplication : Application
                 ProfileDirectory = Path.Combine(AppContext.BaseDirectory, "Probe.WebView2"),
                 IsIncognito = true,
                 EnableDevTools = false,
-                MaxWebMessageBytes = 128
+                MaxWebMessageBytes = G2 is null ? 128 : 512
             },
             Html = html,
             OnNavigationStarting = e => e.Cancel = e.Uri.OriginalString != localUri && e.Uri.AbsoluteUri != "about:blank",
@@ -88,9 +104,14 @@ internal sealed class ProbeApplication : Application
                 if (!_messages.Writer.TryWrite(e.Message)) Fail("Unexpected message overflow.");
             }
         };
+        if (G2 is not null)
+            view.OnNavigationCompleted += e =>
+            {
+                if (e.IsSuccess) _ = G2Probe.InstallBridgeAsync(view.EffectiveController, Fail);
+            };
         var window = new Window(new WindowOptions
         {
-            Title = "G1 · WebView2 pixel probe", Size = new Size(1280, 900),
+            Title = G2 is null ? "G1 · WebView2 pixel probe" : "G2 · WebView2 preflight", Size = new Size(1280, 900),
             Resizable = false, ShowActivated = false
         }) { Content = view };
         window.Opened += opened => _ = RunAsync(opened, view);
@@ -106,7 +127,7 @@ internal sealed class ProbeApplication : Application
         var ct = deadline.Token;
         if (window.Host?.Dispatcher is not { } dispatcher)
         {
-            Console.Error.WriteLine("FAIL: desktop dispatcher unavailable.");
+            ReportError("desktop dispatcher unavailable.");
             window.Close();
             return;
         }
@@ -114,6 +135,12 @@ internal sealed class ProbeApplication : Application
         try
         {
             var controller = view.EffectiveController;
+            if (G2 is not null)
+            {
+                await G2.RunAsync(controller, _messages.Reader, next => dispatcher.Post(() => controller.PostWebMessage(next)), ct).ConfigureAwait(false);
+                Result = 0;
+                return;
+            }
             var viewport = await _messages.Reader.ReadAsync(ct).ConfigureAwait(false);
             if (!viewport.StartsWith("viewport:", StringComparison.Ordinal))
                 throw new InvalidDataException("Missing viewport handshake.");
@@ -147,8 +174,8 @@ internal sealed class ProbeApplication : Application
             Result = 0;
             Console.WriteLine($"PASS: {ProbePage.Count} WebView2 pixel checks; inject={InjectFaults}.");
         }
-        catch (OperationCanceledException) { Console.Error.WriteLine($"FAIL: 18s deadline at step {step}."); }
-        catch (Exception ex) { Console.Error.WriteLine($"FAIL: step {step}: {ex.GetBaseException().Message}"); }
+        catch (OperationCanceledException) { ReportError($"18s deadline at step {G2?.Step ?? step}."); }
+        catch (Exception ex) { ReportError($"step {G2?.Step ?? step}: {ex.GetBaseException().Message}"); }
         finally { dispatcher.Post(window.Close); }
     }
 }

@@ -5,6 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(JauntProject)" />
+    <PackageReference Include="AwAUI.Text" Version="$(AwAUIVersion)" />
+    <InternalsVisibleTo Include="Shone.Html5View" />
     <InternalsVisibleTo Include="Shone.Html5.Checks" />
     <InternalsVisibleTo Include="Shone.Html5View.Demo" />
   </ItemGroup>

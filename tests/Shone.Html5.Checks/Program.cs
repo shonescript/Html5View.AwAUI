@@ -22,7 +22,20 @@ internal static class Program
                 BuildAudit.Run(output);
                 return 0;
             }
-            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--audit report-directory]");
+            if (args is ["--compare-g2", var directory])
+            {
+                G2Compare.Run(directory);
+                return 0;
+            }
+            if (args is ["--g2"])
+            {
+                DomChecks.Run();
+                CssChecks.Run();
+                RetainedCanvasChecks.Run();
+                G2Checks.Run();
+                return 0;
+            }
+            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --compare-g2 directory | --audit report-directory]");
             JauntChecks.Run();
             CheckCanvas();
             CheckViewport();

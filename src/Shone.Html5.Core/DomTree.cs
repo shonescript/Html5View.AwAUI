@@ -1,0 +1,355 @@
+using System.Text;
+
+namespace Shone.Html5;
+
+internal sealed partial class DomTree
+{
+    private const int PageBits = 9, PageSize = 1 << PageBits;
+    private const int MaxNodes = 1_000_000, MaxDepth = 256;
+    private const int MaxAttributes = 1_000_000, MaxAttributesPerElement = 128;
+    private const int MaxNameChars = 1 << 20, MaxValueChars = 32 << 20;
+
+    private readonly record struct Attr(string Name, string Value);
+
+    // Pages never move or recycle slots: detached handles still identify the same node.
+    private struct Node(string tag, string? text)
+    {
+        internal readonly string Tag = tag;
+        internal string? Text = text;
+        internal Attr[]? Attributes;
+        internal int Parent = -1, First = -1, Last = -1, Previous = -1, Next = -1;
+        internal int PreviousId = -1, NextId = -1;
+        internal long AppendOrder;
+        internal int Depth;
+        internal bool Connected;
+    }
+
+    private readonly List<Node[]> _pages = [];
+    private readonly Dictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _ids = new(StringComparer.Ordinal);
+    private long _order;
+    private int _nameChars, _valueChars, _attributeCount;
+
+    private DomTree()
+    {
+        Add("#document", null);
+        At(0).Connected = true;
+    }
+
+    internal event Action<int, DomChange, string?>? Changed;
+    internal event Action<int>? Attached;
+    internal event Action? StyleSheetsChanged;
+
+    internal void CollectStyleSheets()
+    {
+        var result = new StringBuilder();
+        for (int id = FirstChild(0); id >= 0; id = NextWithin(0, id))
+        {
+            if (Tag(id) != "style") continue;
+            int p = Parent(id);
+            while (p > 0 && Tag(p) != "template") p = Parent(p);
+            if (p > 0) continue;
+            if (result.Length > 0) result.Append('\n');
+            result.Append(TextContent(id));
+            if (result.Length > 2_097_152) throw new InvalidOperationException("Stylesheet budget exceeded.");
+        }
+        StyleText = result.ToString();
+    }
+    internal int Count { get; private set; }
+    internal IReadOnlyList<string> Scripts { get; private set; } = [];
+    internal string StyleText { get; private set; } = string.Empty;
+
+    private ref Node At(int id) => ref _pages[id >> PageBits][id & (PageSize - 1)];
+    private bool Exists(int id) => (uint)id < (uint)Count;
+    internal int Parent(int id) => Exists(id) ? At(id).Parent : -1;
+    internal int FirstChild(int id) => Exists(id) ? At(id).First : -1;
+    internal int NextSibling(int id) => Exists(id) ? At(id).Next : -1;
+    internal int PreviousSibling(int id) => Exists(id) ? At(id).Previous : -1;
+    internal string Tag(int id) => Exists(id) ? At(id).Tag : string.Empty;
+    internal bool Connected(int id) => Exists(id) && At(id).Connected;
+
+    private int Add(string tag, string? text)
+    {
+        if (Count >= MaxNodes) throw new InvalidOperationException("DOM node budget exceeded.");
+        ReserveValues(text?.Length ?? 0);
+        if ((Count & (PageSize - 1)) == 0) _pages.Add(new Node[PageSize]);
+        At(Count) = new Node(tag, text);
+        return Count++;
+    }
+
+    private void ReserveValues(int delta)
+    {
+        if (delta > MaxValueChars - _valueChars) throw new InvalidOperationException("DOM value budget exceeded.");
+        _valueChars += delta;
+    }
+
+    private string Name(ReadOnlySpan<char> name)
+    {
+        if (_names.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out var known)) return known;
+        if (name.Length > MaxNameChars - _nameChars) throw new InvalidOperationException("DOM name budget exceeded.");
+        var lower = name.ToString().ToLowerInvariant();
+        _names.Add(lower, lower);
+        _nameChars += lower.Length;
+        return lower;
+    }
+
+    internal int CreateElement(string tag)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tag);
+        if (tag[0] == '#' || tag.AsSpan().ContainsAny(" \t\n\r\f<>/")) throw new ArgumentException("Invalid tag.", nameof(tag));
+        return Add(Name(tag), null);
+    }
+
+    internal int CreateText(string text) => Add("#text", text ?? throw new ArgumentNullException(nameof(text)));
+
+    internal string? Attribute(int id, string name)
+    {
+        if (!Exists(id) || At(id).Attributes is not { } attributes) return null;
+        foreach (var attr in attributes)
+            if (string.Equals(attr.Name, name, StringComparison.OrdinalIgnoreCase)) return attr.Value;
+        return null;
+    }
+
+    internal void SetAttribute(int id, string name, string? value)
+    {
+        if (!Exists(id) || id == 0 || At(id).Text != null) throw new ArgumentException("Expected an element.", nameof(id));
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ref var node = ref At(id);
+        var attributes = node.Attributes ?? [];
+        int index = 0;
+        while (index < attributes.Length && !string.Equals(attributes[index].Name, name, StringComparison.OrdinalIgnoreCase)) index++;
+        bool adding = index == attributes.Length;
+        string? previous = adding ? null : attributes[index].Value;
+        if (value == previous)
+        {
+            // Writing either canvas dimension resets its bitmap, even without a size change.
+            if (!adding && node.Tag == "canvas" && attributes[index].Name is "width" or "height")
+                Changed?.Invoke(id, DomChange.Attribute, attributes[index].Name);
+            return;
+        }
+        if (adding && (attributes.Length >= MaxAttributesPerElement || _attributeCount >= MaxAttributes))
+            throw new InvalidOperationException("DOM attribute budget exceeded.");
+        name = adding ? Name(name) : attributes[index].Name;
+        ReserveValues((value?.Length ?? 0) - (previous?.Length ?? 0));
+        if (value is null)
+        {
+            attributes[index] = attributes[^1];
+            Array.Resize(ref attributes, attributes.Length - 1);
+            _attributeCount--;
+        }
+        else
+        {
+            if (adding)
+            {
+                Array.Resize(ref attributes, attributes.Length + 1);
+                _attributeCount++;
+            }
+            attributes[index] = new Attr(name, value);
+        }
+        node.Attributes = attributes.Length == 0 ? null : attributes;
+        if (name == "id" && node.Connected)
+        {
+            Unindex(id, previous);
+            Index(id, value);
+        }
+        Changed?.Invoke(id, DomChange.Attribute, name);
+    }
+
+    // Only connected elements participate. Duplicate IDs form an intrusive list;
+    // their tree order is decided on lookup, not by touching unrelated siblings.
+    private void Index(int id, string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        if (_ids.TryGetValue(key, out int head))
+        {
+            At(head).PreviousId = id;
+            At(id).NextId = head;
+        }
+        _ids[key] = id;
+    }
+
+    private void Unindex(int id, string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        ref var node = ref At(id);
+        if (node.NextId >= 0) At(node.NextId).PreviousId = node.PreviousId;
+        if (node.PreviousId >= 0) At(node.PreviousId).NextId = node.NextId;
+        else if (node.NextId >= 0) _ids[key] = node.NextId;
+        else _ids.Remove(key);
+        node.PreviousId = node.NextId = -1;
+    }
+
+    internal int ById(string id) => FindId(id);
+
+    private int FindId(ReadOnlySpan<char> id)
+    {
+        if (!_ids.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(id, out int first)) return -1;
+        for (int other = At(first).NextId; other >= 0; other = At(other).NextId)
+            if (Precedes(other, first)) first = other;
+        return first;
+    }
+
+    private bool Precedes(int a, int b)
+    {
+        int original = a;
+        while (At(a).Depth > At(b).Depth) a = At(a).Parent;
+        while (At(b).Depth > At(a).Depth) b = At(b).Parent;
+        if (a == b) return original == a;
+        while (At(a).Parent != At(b).Parent)
+        {
+            a = At(a).Parent;
+            b = At(b).Parent;
+        }
+        return At(a).AppendOrder < At(b).AppendOrder;
+    }
+
+    private const string Space = " \t\n\r\f";
+
+    internal int Query(string selector)
+    {
+        var token = selector.AsSpan().Trim(Space);
+        if (token.IsEmpty || token.ContainsAny(Space)) return -1;
+        if (token[0] == '#') return FindId(token[1..]);
+        bool byClass = token[0] == '.';
+        if (byClass) token = token[1..];
+        if (token.IsEmpty) return -1;
+        for (int i = FirstChild(0); i >= 0; i = NextWithin(0, i))
+        {
+            if (At(i).Text != null) continue;
+            if (!byClass)
+            {
+                if (token.Equals(At(i).Tag, StringComparison.OrdinalIgnoreCase)) return i;
+            }
+            else if (Attribute(i, "class") is { } classes)
+            {
+                foreach (var range in classes.AsSpan().SplitAny(Space))
+                    if (token.SequenceEqual(classes.AsSpan(range))) return i;
+            }
+        }
+        return -1;
+    }
+
+    private int NextWithin(int root, int id)
+    {
+        if (At(id).First >= 0) return At(id).First;
+        while (id != root)
+        {
+            if (At(id).Next >= 0) return At(id).Next;
+            id = At(id).Parent;
+        }
+        return -1;
+    }
+
+    internal string TextContent(int id)
+    {
+        if (!Exists(id)) return string.Empty;
+        if (At(id).Text is { } text) return text;
+        int first = At(id).First;
+        if (first < 0) return string.Empty;
+        if (first == At(id).Last && At(first).Text is { } single) return single;
+        var builder = new StringBuilder();
+        for (int i = first; i >= 0; i = NextWithin(id, i)) builder.Append(At(i).Text);
+        return builder.ToString();
+    }
+
+    internal void SetText(int id, string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (!Exists(id) || id == 0) throw new ArgumentOutOfRangeException(nameof(id));
+        ref var node = ref At(id);
+        if (node.Text is { } previous)
+        {
+            if (previous == text) return;
+            ReserveValues(text.Length - previous.Length);
+            node.Text = text;
+            Changed?.Invoke(id, DomChange.Text, null);
+            return;
+        }
+        if (node.First < 0 && text.Length == 0) return;
+        if (text.Length > 0 && node.First >= 0 && node.First == node.Last && At(node.First).Text != null)
+        {
+            SetText(node.First, text);
+            return;
+        }
+        // Check the replacement before detaching any existing children.
+        if (text.Length > 0 && node.Depth >= MaxDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
+        int replacement = text.Length == 0 ? -1 : CreateText(text);
+        while (node.First >= 0) Move(node.First, -1);
+        if (replacement >= 0)
+        {
+            Move(replacement, id);
+            Attached?.Invoke(replacement);
+        }
+        Changed?.Invoke(id, DomChange.Children, null);
+    }
+
+    internal void Append(int parent, int child)
+    {
+        if (!Exists(parent) || At(parent).Text != null || !Exists(child) || child == 0)
+            throw new ArgumentException("Invalid parent or child.");
+        if (At(parent).Last == child) return;
+        int old = At(child).Parent;
+        int delta = At(parent).Depth + 1 - At(child).Depth;
+        if (delta > 0)
+        {
+            for (int i = child; i >= 0; i = NextWithin(child, i))
+            {
+                if (i == parent) throw new InvalidOperationException("DOM cycle.");
+                if (At(i).Depth + delta > MaxDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
+            }
+        }
+        Move(child, parent);
+        Attached?.Invoke(child);
+        if (old >= 0 && old != parent) Changed?.Invoke(old, DomChange.Children, null);
+        Changed?.Invoke(parent, DomChange.Children, null);
+    }
+
+    internal void Remove(int child)
+    {
+        int parent = Parent(child);
+        if (parent < 0) return;
+        Move(child, -1);
+        Changed?.Invoke(parent, DomChange.Children, null);
+    }
+
+    private void Move(int child, int parent)
+    {
+        ref var node = ref At(child);
+        if (node.Parent >= 0)
+        {
+            if (node.Previous < 0) At(node.Parent).First = node.Next;
+            else At(node.Previous).Next = node.Next;
+            if (node.Next < 0) At(node.Parent).Last = node.Previous;
+            else At(node.Next).Previous = node.Previous;
+        }
+        node.Parent = parent;
+        node.Previous = node.Next = -1;
+        if (parent >= 0)
+        {
+            ref var target = ref At(parent);
+            node.Previous = target.Last;
+            if (target.Last < 0) target.First = child;
+            else At(target.Last).Next = child;
+            target.Last = child;
+            node.AppendOrder = ++_order;
+        }
+        bool connected = Connected(parent);
+        int delta = (parent < 0 ? 0 : At(parent).Depth + 1) - node.Depth;
+        if (StyleSheetsChanged != null && (node.Connected || connected))
+        {
+            for (int i = child; i >= 0; i = NextWithin(child, i))
+                if (At(i).Tag == "style") { StyleSheetsChanged(); break; }
+        }
+        if (delta == 0 && node.Connected == connected) return;
+        for (int i = child; i >= 0; i = NextWithin(child, i))
+        {
+            ref var current = ref At(i);
+            current.Depth += delta;
+            if (current.Connected == connected) continue;
+            current.Connected = connected;
+            if (current.Attributes == null) continue;
+            if (connected) Index(i, Attribute(i, "id"));
+            else Unindex(i, Attribute(i, "id"));
+        }
+    }
+}

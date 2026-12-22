@@ -8,19 +8,38 @@ namespace Shone.Html5;
 internal static class Program
 {
     [STAThread]
-    private static int Main(string[] args) => AwAppBuilder.Create()
-        .UsePlatformDetect()
-        .UseGpuRenderer(!args.Contains("--software"))
-        .UseDefaultTextEngine()
-        .Run<DemoApplication>(args);
+    private static int Main(string[] args)
+    {
+        DemoApplication.Calibration = args.Contains("--g1");
+        return AwAppBuilder.Create()
+            .UsePlatformDetect()
+            .UseGpuRenderer(!args.Contains("--software"))
+            .UseDefaultTextEngine()
+            .Run<DemoApplication>(args);
+    }
 }
 
 internal sealed class DemoApplication : Application
 {
+    internal static bool Calibration { get; set; }
+
     public override void OnFrameworkInitializationCompleted()
     {
         if (Lifetime is not DesktopApplicationLifetime desktop)
-            throw new PlatformNotSupportedException("G1 demo requires the desktop host.");
+            throw new PlatformNotSupportedException("The demo requires a desktop host.");
+
+        if (!Calibration)
+        {
+            var page = HtmlDocument.ParseTrusted(DemoPage.Content);
+            var main = new Window(new WindowOptions
+            {
+                Title = "Shone.Html5View  /  G2 动态文档",
+                Size = new Size(940, 640)
+            }) { Content = new Html5View { Document = page } };
+            main.Closed += _ => page.Dispose();
+            desktop.MainWindow = main;
+            return;
+        }
 
         int sequence = 0;
         var turn = TrustedJauntSession.CompileTrusted("Promise.resolve().then(() => writeProbe(readProbe() + 1))");

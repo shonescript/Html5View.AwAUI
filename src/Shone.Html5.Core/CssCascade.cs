@@ -1,0 +1,298 @@
+using System.Numerics;
+
+namespace Shone.Html5;
+
+// A stylesheet snapshot. Only selectors and declarations are cached, never DOM matches:
+// a class mutation or reparent is immediately visible on the next Compute for that node.
+internal sealed partial class CssCascade
+{
+    private readonly DomTree _dom;
+    private readonly Dictionary<string, List<Rule>> _ids = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<Rule>> _classes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<Rule>> _tags = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<Rule>> _attributes = new(StringComparer.Ordinal);
+    private readonly List<Rule> _universal = [];
+    private readonly HashSet<string> _ancestorAttributes = new(StringComparer.OrdinalIgnoreCase);
+    private const string Whitespace = " \t\r\n\f";
+    private const int MaxInlineLength = 65_536;
+    private const ulong Important = 1UL << 63, Inline = 1UL << 62;
+
+    private sealed record Rule(Part[] Parts, ulong Rank, Declaration[] Values);
+    private sealed record Part(string? Tag, Test[] Tests, bool Direct);
+    private readonly record struct Test(string Name, char Op, string Value);
+
+    internal CssCascade(DomTree dom)
+    {
+        _dom = dom;
+        string sheet = dom.StyleText;
+        Require(sheet.Length <= 2_097_152);
+        ReadOnlySpan<char> css = WithoutComments(sheet);
+        int order = 0;
+        Span<Declaration> block = stackalloc Declaration[(int)Property.Count];
+        while (!css.IsEmpty)
+        {
+            int open = Boundary(css, "{;}", ruleBoundary: true);
+            if (open == css.Length) break;
+            var selectors = css[..open].Trim();
+            bool rule = css[open] == '{';
+            css = css[(open + 1)..];
+            if (!rule) continue;
+            int end = Boundary(css, "}", ruleBoundary: true);
+            var body = css[..end];
+            css = end == css.Length ? default : css[(end + 1)..];
+            if (selectors.IsEmpty || selectors[0] == '@') continue;
+            int count = Compile(body, block);
+            if (count == 0) continue;
+            var values = block[..count].ToArray();
+            while (!selectors.IsEmpty)
+            {
+                int comma = Boundary(selectors, ",");
+                Require(++order <= 32_768);
+                Index(selectors[..comma].Trim(), (ulong)order, values);
+                selectors = comma == selectors.Length ? default : selectors[(comma + 1)..];
+            }
+        }
+    }
+
+    internal bool AffectsDescendants(string attributeName) => _ancestorAttributes.Contains(attributeName);
+
+    internal BoxStyle Compute(int id, BoxStyle inherited)
+    {
+        if (id == 0) return new() { Display = BoxDisplay.Block };
+        string tag = _dom.Tag(id);
+        if (tag == "#text") return new()
+        {
+            Display = BoxDisplay.Inline, Foreground = inherited.Foreground,
+            FontSize = inherited.FontSize, LineHeight = inherited.LineHeight, Bold = inherited.Bold
+        };
+        Span<Declaration> winners = stackalloc Declaration[(int)Property.Count];
+        winners.Clear();
+        int budget = 131_072;
+        Match(_universal, id, winners, ref budget);
+        if (_tags.TryGetValue(tag, out var rules)) Match(rules, id, winners, ref budget);
+        if (_ids.Count != 0 && _dom.Attribute(id, "id") is { } key && _ids.TryGetValue(key, out rules))
+            Match(rules, id, winners, ref budget);
+        if (_classes.Count != 0 && _dom.Attribute(id, "class") is { } names)
+        {
+            var lookup = _classes.GetAlternateLookup<ReadOnlySpan<char>>();
+            var classes = names.AsSpan();
+            foreach (var range in classes.SplitAny(Whitespace))
+                if (lookup.TryGetValue(classes[range], out rules)) Match(rules, id, winners, ref budget);
+        }
+        foreach (var (name, bucket) in _attributes)
+            if (_dom.Attribute(id, name) != null) Match(bucket, id, winners, ref budget);
+        if (_dom.Attribute(id, "style") is { Length: > 0 } inline)
+        {
+            Require(inline.Length <= MaxInlineLength);
+            if (inline != _lastInline)
+            {
+                _inlineCount = Compile(WithoutComments(inline), _inlineBuffer);
+                _lastInline = inline;
+            }
+            Apply(_inlineBuffer.AsSpan(0, _inlineCount), Inline, winners);
+        }
+        return Resolve(tag, _dom.Attribute(id, "hidden") != null, inherited, winners);
+    }
+
+    // One reusable buffer handles both runs of identical inline styles and constantly
+    // changing transforms, without retaining animation history or allocating per update.
+    private readonly Declaration[] _inlineBuffer = new Declaration[(int)Property.Count];
+    private int _inlineCount;
+    private string? _lastInline;
+
+    private void Match(List<Rule> rules, int id, Span<Declaration> winners, ref int budget)
+    {
+        foreach (var rule in rules)
+        {
+            if (!Matches(rule.Parts, id, ref budget)) continue;
+            Apply(rule.Values, rule.Rank, winners);
+        }
+    }
+
+    private static void Apply(ReadOnlySpan<Declaration> values, ulong rank, Span<Declaration> winners)
+    {
+        foreach (ref readonly var value in values)
+        {
+            ref var winner = ref winners[(int)value.Key];
+            ulong priority = (value.Rank & Important) | rank;
+            if (priority >= winner.Rank)
+            {
+                winner = value;
+                winner.Rank = priority;
+            }
+        }
+    }
+
+    // One bit per pending compound, rightmost first. Keep descendant alternatives
+    // alive when a nearer ancestor matches but its own parent later fails a '>' test.
+    private bool Matches(Part[] parts, int id, ref int budget)
+    {
+        uint active = 1;
+        while (active != 0 && id > 0)
+        {
+            uint next = 0;
+            for (; active != 0; active &= active - 1)
+            {
+                Require(--budget >= 0);
+                int index = BitOperations.TrailingZeroCount(active);
+                var part = parts[index];
+                if (!part.Direct) next |= 1u << index;
+                if (part.Tag != null && _dom.Tag(id) != part.Tag) continue;
+                if (!TestAttributes(part.Tests, id)) continue;
+                if (index + 1 == parts.Length) return true;
+                next |= 1u << (index + 1);
+            }
+            active = next;
+            if (active != 0) id = _dom.Parent(id);
+        }
+        return false;
+    }
+
+    private bool TestAttributes(Test[] tests, int id)
+    {
+        foreach (var test in tests)
+        {
+            if (_dom.Attribute(id, test.Name) is not { } actual) return false;
+            bool ok = test.Op switch
+            {
+                '?' => true,
+                '=' => actual == test.Value,
+                '~' => HasWord(actual, test.Value),
+                '^' => actual.StartsWith(test.Value, StringComparison.Ordinal),
+                '$' => actual.EndsWith(test.Value, StringComparison.Ordinal),
+                '*' => actual.Contains(test.Value, StringComparison.Ordinal),
+                '|' => actual == test.Value || (actual.StartsWith(test.Value, StringComparison.Ordinal) && actual[test.Value.Length] == '-'),
+                _ => false
+            };
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static bool HasWord(ReadOnlySpan<char> words, string word)
+    {
+        foreach (var range in words.SplitAny(Whitespace))
+            if (words[range].SequenceEqual(word)) return true;
+        return false;
+    }
+
+    private void Index(ReadOnlySpan<char> selector, ulong rank, Declaration[] values)
+    {
+        if (selector.IsEmpty) return;
+        var parts = new List<Part>();
+        string? id = null, cls = null, attribute = null;
+        while (!selector.IsEmpty)
+        {
+            Require(parts.Count < 32);
+            id = cls = attribute = null;
+            int start = selector.Length;
+            string? tag = null;
+            if (!Take(ref selector, '*') && Identifier(ref selector) is { } type)
+            {
+                tag = type.ToLowerInvariant();
+                rank += 1UL << 16;
+            }
+            var tests = new List<Test>();
+            while (!selector.IsEmpty && selector[0] is '#' or '.' or '[')
+            {
+                Require(tests.Count < 32);
+                char kind = selector[0];
+                selector = selector[1..];
+                rank += kind == '#' ? 1UL << 48 : 1UL << 32;
+                if (kind == '[') selector = selector.TrimStart();
+                if (Identifier(ref selector) is not { } name) return;
+                if (kind == '#') tests.Add(new("id", '=', id = name));
+                else if (kind == '.') tests.Add(new("class", '~', cls = name));
+                else
+                {
+                    attribute = name.ToLowerInvariant();
+                    if (!ReadAttribute(ref selector, attribute, out var test)) return;
+                    tests.Add(test);
+                }
+            }
+            if (selector.Length == start) return;
+            bool space = !selector.IsEmpty && char.IsWhiteSpace(selector[0]);
+            selector = selector.TrimStart();
+            bool direct = selector.IsEmpty;
+            if (!direct && Take(ref selector, '>'))
+            {
+                selector = selector.TrimStart();
+                if (selector.IsEmpty) return;
+                direct = true;
+            }
+            if (!direct && !space) return;
+            parts.Add(new(tag, tests.ToArray(), direct));
+        }
+        parts.Reverse();
+        for (int i = 1; i < parts.Count; i++)
+            foreach (var test in parts[i].Tests) _ancestorAttributes.Add(test.Name);
+        var rule = new Rule(parts.ToArray(), rank, values);
+        if (id != null) Add(_ids, id, rule);
+        else if (cls != null) Add(_classes, cls, rule);
+        else if (parts[0].Tag is { } tagKey) Add(_tags, tagKey, rule);
+        else if (attribute != null)
+        {
+            Add(_attributes, attribute, rule);
+            Require(_attributes.Count <= 256);
+        }
+        else _universal.Add(rule);
+    }
+
+    private static void Add(Dictionary<string, List<Rule>> index, string key, Rule rule)
+    {
+        if (!index.TryGetValue(key, out var rules)) index.Add(key, rules = []);
+        rules.Add(rule);
+    }
+
+    private static bool ReadAttribute(ref ReadOnlySpan<char> s, string name, out Test test)
+    {
+        test = new(name, '?', "");
+        s = s.TrimStart();
+        if (Take(ref s, ']')) return true;
+        char op = '=';
+        if (!s.IsEmpty && s[0] is '~' or '^' or '$' or '*' or '|')
+        {
+            op = s[0];
+            s = s[1..];
+        }
+        if (!Take(ref s, '=')) return false;
+        s = s.TrimStart();
+        if (s.IsEmpty) return false;
+        string value;
+        if (s[0] is '\'' or '"')
+        {
+            int count = s[1..].IndexOf(s[0]);
+            if (count < 0) return false;
+            value = s.Slice(1, count).ToString();
+            s = s[(count + 2)..];
+        }
+        else if (Identifier(ref s) is { } token) value = token;
+        else return false;
+        if (value.Length == 0 && op is not ('=' or '|')) return false;
+        test = new(name, op, value);
+        s = s.TrimStart();
+        return Take(ref s, ']');
+    }
+
+    private static string? Identifier(ref ReadOnlySpan<char> s)
+    {
+        int i = 0;
+        while (i < s.Length && (char.IsAsciiLetterOrDigit(s[i]) || s[i] is '-' or '_' or >= '\u0080')) i++;
+        if (i == 0) return null;
+        var result = s[..i].ToString();
+        s = s[i..];
+        return result;
+    }
+
+    private static bool Take(ref ReadOnlySpan<char> s, char c)
+    {
+        if (s.IsEmpty || s[0] != c) return false;
+        s = s[1..];
+        return true;
+    }
+
+    private static void Require(bool withinLimit)
+    {
+        if (!withinLimit) throw new InvalidOperationException("CSS complexity limit exceeded.");
+    }
+}

@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {"op":"click", "target":"#html5-viewport"},
+    {"op":"pause", "ms":1000}
+  ],
+  "budget": {"minFrames":16}
+}

@@ -71,7 +71,7 @@ internal static class BuildAudit
             if (type.IsNested || name.StartsWith('<')) continue;
             string ns = metadata.GetString(type.Namespace);
             // AwAUI.Desktop.Windows 0.2.25 injects this exact class through buildTransitive.
-            if (id is "Shone.Html5View.Demo" or "Shone.Html5.WebViewProbe" &&
+            if (id is "Shone.Html5View.Demo" or "Shone.Html5.WebViewProbe" or "Shone.Html5.GpuProbe" &&
                 ns == "AwAUI.Desktop.Windows" && name == "WindowsDesktopBootstrap") continue;
             if (id == "Shone.Html5View" && ns == "Shone" && name == "Html5View") foundView = true;
             else if (ns != "Shone.Html5") throw new InvalidDataException($"Unexpected type in {id}: {ns}.{name}");

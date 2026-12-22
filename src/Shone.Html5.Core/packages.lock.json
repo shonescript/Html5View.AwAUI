@@ -2,6 +2,16 @@
   "version": 1,
   "dependencies": {
     "net11.0": {
+      "AwAUI.Text": {
+        "type": "Direct",
+        "requested": "[0.2.25, )",
+        "resolved": "0.2.25",
+        "contentHash": "Uh2FWFAPVV/fRb74J8Fi7Q6NEEPBi43DOmV5Salb5vpDxssIOXsvrD4D/2V3EgacCgkeHpv7oV5aJcvaxnMTYw==",
+        "dependencies": {
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Unicode": "0.2.25"
+        }
+      },
       "Microsoft.NET.ILLink.Tasks": {
         "type": "Direct",
         "requested": "[11.0.0, )",
@@ -12,6 +22,24 @@
         "type": "Transitive",
         "resolved": "1.9.1",
         "contentHash": "8dzVWz1AMyCaHq1DRU+qjNGd6jZyc4BgUBhl0qqdG0y+C02f2JASQaobF+O6A9vrW2QZL5Kx2q6V/KP3Q2LU+A=="
+      },
+      "AwAUI.Foundation": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "mCfHFeFfUO+qlUffAb1zRUtiEhmGJwXA2+qYsZr2ccgg2LGk8QRjk3hhLgglfa2IDyqoqGBUMxa7d64cg82tEQ=="
+      },
+      "AwAUI.Graphics": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "zGs6lm/z+T82UaP8JKo1keh/p99vCl1CiNS3Jmx3z9khdmrRmyw7WO+rptil38SWOH3ahtgcWN2Fy+5UZ9YkjQ==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25"
+        }
+      },
+      "AwAUI.Unicode": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "HHtuDym17niDjqhfKxFNz3hqsflUub/FLBoe3csTkXDStxWM4KT8fEiglPyITSgh7nedJW8iRegL3zdoaunVQA=="
       },
       "jaunt": {
         "type": "Project",

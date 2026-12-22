@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Shared/FrameCheck.cs" Link="FrameCheck.cs" />
+    <Compile Include="../Shared/G2Fixture.cs" Link="G2Fixture.cs" />
     <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
     <PackageReference Include="AwAUI.Headless" Version="$(AwAUIVersion)" />
     <PackageReference Include="AwAUI.Render" Version="$(AwAUIVersion)" />

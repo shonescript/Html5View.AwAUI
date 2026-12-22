@@ -14,12 +14,14 @@ internal static class Program
     private const int Width = 1280, Height = 900, Warmup = 5, Samples = 30;
     private static readonly RenderOptions Options = new(Color.Transparent);
 
+    [STAThread]
     private static int Main(string[] args)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (args is ["--g2"]) return G2Window.Run();
         if (args.Any(arg => arg is not ("--software" or "--raw")))
         {
-            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw]");
+            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2");
             return 1;
         }
 
@@ -50,6 +52,10 @@ internal static class Program
 
             foreach (int count in new[] { 100, 1_000, 10_000 })
                 Probe(single, batch, count, raw);
+            ProbeMixed(batch);
+            ReportResources("mixed", d3d?.Gpu);
+            ProbeSprites(batch, raw);
+            ReportResources("sprites", d3d?.Gpu);
             if (d3d?.IsSoftwareFallback == true)
                 throw new InvalidOperationException(d3d.FallbackReason);
             Console.WriteLine($"pixels=verified hardwareBaseline={(driver == "hardware" ? "observed" : "unverified")} screen=unverified");
@@ -57,13 +63,13 @@ internal static class Program
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine($"G1 probe failed: {error}");
+            Console.Error.WriteLine($"Canvas GPU probe failed: {error}");
             return 1;
         }
     }
 
     // D3D11 can select WARP. A D3D11 context alone is not evidence of a hardware adapter.
-    private static string ClassifyAdapter(string name)
+    internal static string ClassifyAdapter(string name)
     {
         string id = name.ToUpperInvariant();
         if (id.Contains("WARP") || id.Contains("BASIC RENDER") || id.Contains("SOFTWARE")) return "software";
@@ -193,6 +199,180 @@ internal static class Program
             target.ReadPixels(new PixelRect(0, 0, Width, Height), MemoryMarshal.AsBytes(pixels.AsSpan()), PixelFormat.Rgba8888);
             return pixels;
         }
+    }
+
+    private static void ProbeMixed(RenderTarget target)
+    {
+        Console.WriteLine("G2 B8 mixed: 4 fills, 2 ordered FillRects runs + 1 clear; stateBreak=paint,clip,Clear blend,segment; backendBreak=unknown");
+        using var canvas = new RetainedCanvas(new TestTextEngine(), _ => { });
+        using var dc = new DrawingContext();
+        long startBytes = GC.GetAllocatedBytesForCurrentThread();
+        long start = Stopwatch.GetTimestamp();
+        canvas.Resize(1, 128, 80);
+        canvas.SetFill(1, "rgba(255,0,0,0.5)");
+        canvas.FillRect(1, -20, -20, 104, 120);
+        canvas.FillRect(1, 44, 0, 104, 80);
+        canvas.SetFill(1, "blue");
+        canvas.FillRect(1, 16, 10, 16, 60);
+        canvas.FillRect(1, 32, 10, 16, 60);
+        canvas.Commit();
+        canvas.ClearRect(1, 24, 20, 16, 40);
+        canvas.Commit();
+        dc.FillRect(new Rect(0, 0, Width, Height), Color.White);
+        canvas.Paint(1, dc, new Rect(40, 20, 128, 80));
+        var list = dc.Finish();
+        double recordingUs = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+        target.Render(list, Options);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - startBytes;
+        var stats = CheckStats(target);
+        var segments = list.Resources.OfType<DisplayList>().ToArray();
+        if (segments.Length != 2 || segments[0].CommandCount != 2 || segments[1].CommandCount != 1)
+            throw new InvalidOperationException("Unexpected retained segment boundaries.");
+        var runs = segments[0].GetReader();
+        while (runs.MoveNext())
+            if (runs.Op != DrawOp.FillRects || runs.GetRects().Length != 2)
+                throw new InvalidOperationException("Mixed state barrier lost.");
+        byte[] batchedPixels = CheckFrame(target, "mixed", (x, y) =>
+        {
+            x -= 40;
+            y -= 20;
+            if (x is < 0 or >= 128 || y is < 0 or >= 80 || (x is >= 24 and < 40 && y is >= 20 and < 60)) return (255, 255, 255);
+            if (x is >= 16 and < 48 && y is >= 10 and < 70) return (0, 0, 255);
+            int rest = x is >= 44 and < 84 ? 64 : 127;
+            return (255, rest, rest);
+        }, halfAlpha: true);
+        // The analytic 0.5-alpha result can quantize differently across renderers. Within
+        // this specific backend require exact equality to independent, unbatched draws.
+        using var direct = new DrawingContext();
+        var extent = new Rect(40, 20, 128, 80);
+        direct.FillRect(new Rect(0, 0, Width, Height), Color.White);
+        direct.Save();
+        direct.ClipRect(extent);
+        direct.PushLayer(new LayerOptions(1, bounds: extent));
+        direct.Translate(40, 20);
+        direct.FillRect(new Rect(-20, -20, 104, 120), new Color(1, 0, 0, .5f));
+        direct.FillRect(new Rect(44, 0, 104, 80), new Color(1, 0, 0, .5f));
+        direct.FillRect(new Rect(16, 10, 16, 60), new Color(0, 0, 1));
+        direct.FillRect(new Rect(32, 10, 16, 60), new Color(0, 0, 1));
+        direct.FillRect(new Rect(24, 20, 16, 40), new Paint(Color.Transparent, BlendMode.Clear, antiAlias: false));
+        direct.PopLayer();
+        direct.Restore();
+        target.Render(direct.Finish(), Options);
+        (target as GpuRenderTarget)?.WaitForGpu();
+        var scalar = new byte[batchedPixels.Length];
+        target.ReadPixels(new PixelRect(0, 0, Width, Height), scalar, PixelFormat.Rgba8888);
+        if (!scalar.AsSpan().SequenceEqual(batchedPixels)) throw new InvalidOperationException("Mixed batch differs from scalar replay.");
+        Console.WriteLine("G2 mixed exact batch vs scalar pixel diff=0");
+        Report("G2 mixed childCommands=3", new Sample(list.CommandCount + 3, recordingUs, allocated, stats));
+    }
+
+    private static void ReportResources(string name, GpuRenderBackend? gpu)
+    {
+        if (gpu is null) return;
+        var s = gpu.Statistics;
+        Console.WriteLine($"G2 {name} backend ImageTextures={s.ImageTextures} ImageTextureBytes={s.ImageTextureBytes} " +
+            $"ImageTexturesCreated={s.ImageTexturesCreated} RetainedLayerBytes={s.RetainedLayerBytes} PooledTextures={s.PooledTextures} totalVRAM=unknown");
+    }
+
+    private static void ProbeSprites(RenderTarget target, bool raw)
+    {
+        Console.WriteLine("G2 B9 retained image replay (no JS): 1000 sprites, 2 borrowed 8x8 RGBA images; stateBreak=imageVersion,segment; backendBreak=unknown");
+        using var blue = new Bitmap(new PixelSize(8, 8));
+        using var green = new Bitmap(new PixelSize(8, 8));
+        blue.Clear(Color.FromRgb(0, 0, 255));
+        green.Clear(Color.FromRgb(0, 255, 0));
+        using var canvas = new RetainedCanvas(new TestTextEngine(), _ => { });
+        using var dc = new DrawingContext();
+        var samples = new Sample[Samples];
+        var bounds = new Rect(0, 0, Width, Height);
+        canvas.Resize(1, Width, Height);
+        const int last = Warmup + 2 + Samples - 1;
+        for (int frame = 0; frame <= last; frame++)
+        {
+            long startBytes = GC.GetAllocatedBytesForCurrentThread();
+            long start = Stopwatch.GetTimestamp();
+            canvas.ClearRect(1, 0, 0, Width, Height);
+            canvas.SetImage(7, blue);
+            for (int i = 0; i < 1000; i++)
+            {
+                if (i == 500) canvas.SetImage(7, green);
+                canvas.DrawImage(1, 7, frame + i % 50 * 8, 20 + i / 50 * 8, 8, 8);
+            }
+            canvas.Commit();
+            dc.Reset();
+            dc.FillRect(bounds, Color.White);
+            canvas.Paint(1, dc, bounds);
+            var list = dc.Finish();
+            double recordingUs = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+            target.Render(list, Options);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - startBytes;
+            var stats = CheckStats(target);
+            var segment = list.Resources.OfType<DisplayList>().Single();
+            if (segment.CommandCount != 1000) throw new InvalidOperationException("Sprite count mismatch.");
+            var sample = new Sample(segment.CommandCount + list.CommandCount, recordingUs, allocated, stats);
+            int index = frame - Warmup - 2;
+            if (index is -2 or -1)
+            {
+                CheckFrame(target, "sprites", (x, y) => SpritePixel(x - frame, y));
+                Report($"checkpoint={frame} sprites", sample);
+            }
+            if (index >= 0) samples[index] = sample;
+        }
+        Summarize("sprites", samples);
+        if (raw)
+            for (int i = 0; i < samples.Length; i++) Report($"sample={i} sprites", samples[i]);
+        // Rebind the source and append a single overlapping tile without touching the old segment.
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        long timestamp = Stopwatch.GetTimestamp();
+        canvas.SetImage(7, blue);
+        canvas.DrawImage(1, 7, last, 100, 8, 8);
+        canvas.Commit();
+        dc.Reset();
+        dc.FillRect(bounds, Color.White);
+        canvas.Paint(1, dc, bounds);
+        var incremental = dc.Finish();
+        double elapsedUs = Stopwatch.GetElapsedTime(timestamp).TotalMicroseconds;
+        target.Render(incremental, Options);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        var retained = CheckStats(target);
+        CheckFrame(target, "incremental sprites", (x, y) =>
+            x >= last && x < last + 8 && y is >= 100 and < 108 ? (0, 0, 255) : SpritePixel(x - last, y));
+
+        int commands = incremental.CommandCount + incremental.Resources.OfType<DisplayList>().Sum(s => s.CommandCount);
+        Report("G2 incremental sprites", new Sample(commands, elapsedUs, bytes, retained));
+
+        static (int, int, int) SpritePixel(int x, int y) =>
+            x is < 0 or >= 400 || y is < 20 or >= 180 ? (255, 255, 255) : y < 100 ? (0, 0, 255) : (0, 255, 0);
+    }
+
+    private static GpuFrameStats? CheckStats(RenderTarget target)
+    {
+        if (target is not GpuRenderTarget gpu) return null;
+        var stats = gpu.LastFrameStats;
+        if (stats is not { DrawCalls: > 0, Instances: > 0, RenderPasses: > 0 })
+            throw new InvalidOperationException($"Missing G2 GPU statistics: {stats}");
+        return stats;
+    }
+
+    private static byte[] CheckFrame(RenderTarget target, string name, Func<int, int, (int, int, int)> expected, bool halfAlpha = false)
+    {
+        (target as GpuRenderTarget)?.WaitForGpu();
+        var pixels = new byte[Width * Height * 4];
+        target.ReadPixels(new PixelRect(0, 0, Width, Height), pixels, PixelFormat.Rgba8888);
+        int wrong = 0, maxError = 0;
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
+            {
+                int i = 4 * (y * Width + x);
+                var (r, g, b) = expected(x, y);
+                int error = Math.Max(Math.Abs(pixels[i] - r), Math.Max(Math.Abs(pixels[i + 1] - g), Math.Abs(pixels[i + 2] - b)));
+                maxError = Math.Max(maxError, Math.Max(error, 255 - pixels[i + 3]));
+                bool blended = halfAlpha && r == 255 && g == b && g is 64 or 127;
+                if (error > (blended ? 1 : 0) || pixels[i + 3] != 255) wrong++;
+            }
+        Console.WriteLine($"G2 {name} wrongVsExpected={wrong} maxChannelError={maxError} opaqueTolerance=0 halfAlpha={halfAlpha}");
+        if (wrong != 0) throw new InvalidOperationException($"{name} pixel verification failed.");
+        return pixels;
     }
 
     private readonly record struct Sample(int Commands, double ListUs, long Allocated, GpuFrameStats? Stats);
