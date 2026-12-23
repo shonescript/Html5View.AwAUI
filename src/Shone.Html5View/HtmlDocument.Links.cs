@@ -27,9 +27,7 @@ public sealed partial class HtmlDocument
         if (href.Length is 0 or > 8192 || href.Any(char.IsControl)) return;
         if (href[0] == '#')
         {
-            string fragment = Uri.UnescapeDataString(href[1..]);
-            if (fragment.Length == 0) ScrollTo(0);
-            else Tree.RevealElement(_dom.ById(fragment), true);
+            NavigateFragment(href);
             return;
         }
         // There is no base URL, filesystem resolver, or navigation permission.

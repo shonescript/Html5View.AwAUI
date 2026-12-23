@@ -60,9 +60,13 @@ internal sealed partial class RetainedCanvas
         }
     }
 
-    internal override PageGradient Gradient(int id, ReadOnlySpan<float> a) => a.Length == 4
-        ? Get(id).Context.CreateLinearGradient(a[0], a[1], a[2], a[3])
-        : Get(id).Context.CreateRadialGradient(a[0], a[1], a[2], a[3], a[4], a[5]);
+    internal override PageGradient Gradient(int id, ReadOnlySpan<float> a) => a.Length switch
+    {
+        3 => Get(id).Context.CreateConicGradient(a[0], a[1], a[2]),
+        4 => Get(id).Context.CreateLinearGradient(a[0], a[1], a[2], a[3]),
+        6 => Get(id).Context.CreateRadialGradient(a[0], a[1], a[2], a[3], a[4], a[5]),
+        _ => throw new ArgumentException("Invalid canvas gradient coordinates.", nameof(a))
+    };
 
     internal override Matrix3x2 Transform(int id) => Get(id).Context.GetTransform();
     internal override ReadOnlySpan<float> Dash(int id) => Get(id).Context.GetLineDash();

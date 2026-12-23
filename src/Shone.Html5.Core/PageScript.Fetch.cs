@@ -26,7 +26,7 @@ internal sealed partial class PageScript
         _fetches.Add(token.Request.Generation, state);
     }
 
-    private void DeliverFetchCompletions()
+    internal void DeliverFetchCompletions()
     {
         if (_fetchCompletions.Count == 0 || _engine == null) return;
         var batch = _fetchCompletions.ToArray();

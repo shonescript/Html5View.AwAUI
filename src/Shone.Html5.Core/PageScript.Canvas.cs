@@ -100,7 +100,7 @@ internal sealed partial class PageScript
         });
         engine.SetFunction("__page_gradient", (ref JsCallContext c) =>
         {
-            if (c.ArgumentCount is not (5 or 7)) throw c.TypeError("Invalid gradient arguments.");
+            if (c.ArgumentCount is not (4 or 5 or 7)) throw c.TypeError("Invalid gradient arguments.");
             if (gradients.Count >= 256) throw c.TypeError("Page gradient budget exceeded.");
             Span<float> args = stackalloc float[c.ArgumentCount - 1];
             for (int i = 0; i < args.Length; i++)
@@ -228,6 +228,7 @@ internal sealed partial class PageScript
             roundRect(x,y,w,h,r=0) { if (+r<0) throw new RangeError('Negative radius'); host.canvas_roundRect.call(this,x,y,w,h,+r); }
             createLinearGradient(x,y,x1,y1) { return host.gradient.call(this,new CanvasGradient(),+x,+y,+x1,+y1); }
             createRadialGradient(x,y,r,x1,y1,r1) { return host.gradient.call(this,new CanvasGradient(),+x,+y,radius(r),+x1,+y1,radius(r1)); }
+            createConicGradient(startAngle,x,y) { return host.gradient.call(this,new CanvasGradient(),+startAngle,+x,+y); }
             measureText(text) { return host.measure.call(this,String(text)); }
             fillText(text,x,y,w) {
               if(w===undefined) host.paintText.call(this,false,String(text),+x,+y);

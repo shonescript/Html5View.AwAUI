@@ -140,10 +140,14 @@ internal sealed partial class CssCascade
             "width" => Property.Width,
             "height" => Property.Height,
             "container-type" => Property.ContainerType,
-            "min-width" => Property.MinWidth, "min-height" => Property.MinHeight,
-            "max-width" => Property.MaxWidth, "max-height" => Property.MaxHeight,
-            "border-top-width" => Property.BorderTop, "border-right-width" => Property.BorderRight,
-            "border-bottom-width" => Property.BorderBottom, "border-left-width" => Property.BorderLeft,
+            "min-width" => Property.MinWidth,
+            "min-height" => Property.MinHeight,
+            "max-width" => Property.MaxWidth,
+            "max-height" => Property.MaxHeight,
+            "border-top-width" => Property.BorderTop,
+            "border-right-width" => Property.BorderRight,
+            "border-bottom-width" => Property.BorderBottom,
+            "border-left-width" => Property.BorderLeft,
             "padding-top" => Property.PaddingTop,
             "padding-right" => Property.PaddingRight,
             "padding-bottom" => Property.PaddingBottom,
@@ -221,11 +225,15 @@ internal sealed partial class CssCascade
                 case Property.Marker:
                     MarkerType? marker = s switch
                     {
-                        "none" => MarkerType.None, "decimal" => MarkerType.Decimal, "disc" => MarkerType.Disc,
-                        "circle" => MarkerType.Circle, "square" => MarkerType.Square,
+                        "none" => MarkerType.None,
+                        "decimal" => MarkerType.Decimal,
+                        "disc" => MarkerType.Disc,
+                        "circle" => MarkerType.Circle,
+                        "square" => MarkerType.Square,
                         "lower-alpha" or "lower-latin" => MarkerType.LowerAlpha,
                         "upper-alpha" or "upper-latin" => MarkerType.UpperAlpha,
-                        "lower-roman" => MarkerType.LowerRoman, "upper-roman" => MarkerType.UpperRoman,
+                        "lower-roman" => MarkerType.LowerRoman,
+                        "upper-roman" => MarkerType.UpperRoman,
                         _ => null
                     };
                     if (marker == null) return;
@@ -242,40 +250,98 @@ internal sealed partial class CssCascade
                 case Property.Float or Property.Clear or Property.ColumnFill or Property.ColumnSpan or Property.BreakBefore or Property.BreakAfter or Property.BreakInside:
                     int code = key switch
                     {
-                        Property.FontStyle => s switch { "normal" => (int)FontStyle.Normal, "italic" => (int)FontStyle.Italic,
-                            "oblique" => (int)FontStyle.Oblique, _ => -1 },
-                        Property.WhiteSpace => s switch { "normal" => (int)WhiteSpace.Normal, "nowrap" => (int)WhiteSpace.NoWrap,
-                            "pre" => (int)WhiteSpace.Pre, "pre-wrap" => (int)WhiteSpace.PreWrap, "pre-line" => (int)WhiteSpace.PreLine,
-                            "break-spaces" => (int)WhiteSpace.BreakSpaces, _ => -1 },
+                        Property.FontStyle => s switch
+                        {
+                            "normal" => (int)FontStyle.Normal,
+                            "italic" => (int)FontStyle.Italic,
+                            "oblique" => (int)FontStyle.Oblique,
+                            _ => -1
+                        },
+                        Property.WhiteSpace => s switch
+                        {
+                            "normal" => (int)WhiteSpace.Normal,
+                            "nowrap" => (int)WhiteSpace.NoWrap,
+                            "pre" => (int)WhiteSpace.Pre,
+                            "pre-wrap" => (int)WhiteSpace.PreWrap,
+                            "pre-line" => (int)WhiteSpace.PreLine,
+                            "break-spaces" => (int)WhiteSpace.BreakSpaces,
+                            _ => -1
+                        },
                         Property.Display => s switch
                         {
-                            "none" => (int)BoxDisplay.None, "inline" => (int)BoxDisplay.Inline,
-                            "block" => (int)BoxDisplay.Block, "inline-block" => (int)BoxDisplay.InlineBlock,
-                            "grid" => (int)BoxDisplay.Grid, "inline-grid" => (int)BoxDisplay.InlineGrid,
-                            "flex" => (int)BoxDisplay.Flex, "inline-flex" => (int)BoxDisplay.InlineFlex,
-                            "table" => (int)BoxDisplay.Table, "table-caption" => (int)BoxDisplay.Caption,
-                            "table-column-group" => (int)BoxDisplay.ColumnGroup, "table-column" => (int)BoxDisplay.Column,
-                            "table-header-group" => (int)BoxDisplay.HeaderGroup, "table-row-group" => (int)BoxDisplay.RowGroup,
-                            "table-footer-group" => (int)BoxDisplay.FooterGroup, "table-row" => (int)BoxDisplay.Row,
-                            "table-cell" => (int)BoxDisplay.Cell, "flow-root" => (int)BoxDisplay.FlowRoot, _ => -1
+                            "none" => (int)BoxDisplay.None,
+                            "inline" => (int)BoxDisplay.Inline,
+                            "block" => (int)BoxDisplay.Block,
+                            "inline-block" => (int)BoxDisplay.InlineBlock,
+                            "grid" => (int)BoxDisplay.Grid,
+                            "inline-grid" => (int)BoxDisplay.InlineGrid,
+                            "flex" => (int)BoxDisplay.Flex,
+                            "inline-flex" => (int)BoxDisplay.InlineFlex,
+                            "table" => (int)BoxDisplay.Table,
+                            "table-caption" => (int)BoxDisplay.Caption,
+                            "table-column-group" => (int)BoxDisplay.ColumnGroup,
+                            "table-column" => (int)BoxDisplay.Column,
+                            "table-header-group" => (int)BoxDisplay.HeaderGroup,
+                            "table-row-group" => (int)BoxDisplay.RowGroup,
+                            "table-footer-group" => (int)BoxDisplay.FooterGroup,
+                            "table-row" => (int)BoxDisplay.Row,
+                            "table-cell" => (int)BoxDisplay.Cell,
+                            "flow-root" => (int)BoxDisplay.FlowRoot,
+                            _ => -1
                         },
                         Property.FixedTable => s switch { "auto" => 0, "fixed" => 1, _ => -1 },
                         Property.Collapse => s switch { "separate" => 0, "collapse" => 1, _ => -1 },
                         Property.CaptionBelow => s switch { "top" => 0, "bottom" => 1, _ => -1 },
-                        Property.Vertical => s switch { "top" => (int)CellAlign.Top, "middle" => (int)CellAlign.Middle,
-                            "bottom" => (int)CellAlign.Bottom, "baseline" => (int)CellAlign.Baseline, _ => -1 },
-                        Property.Align => s switch { "start" => (int)TextAlign.Start, "end" => (int)TextAlign.End,
-                            "left" => (int)TextAlign.Left, "right" => (int)TextAlign.Right, "center" => (int)TextAlign.Center,
-                            "justify" => (int)TextAlign.Justify, _ => -1 },
-                        Property.Clip => s switch { "clip" => (int)OverflowMode.Clip, "hidden" => (int)OverflowMode.Hidden,
-                            "scroll" or "auto" => (int)OverflowMode.Scroll, "visible" => 0, _ => -1 },
-                        Property.Position => s switch { "static" => (int)BoxPosition.Static, "relative" => (int)BoxPosition.Relative,
-                            "absolute" => (int)BoxPosition.Absolute, "fixed" => (int)BoxPosition.Fixed,
-                            "sticky" => (int)BoxPosition.Sticky, _ => -1 },
-                        Property.Float => s switch { "none" => (int)FloatSide.None, "left" => (int)FloatSide.Left,
-                            "right" => (int)FloatSide.Right, _ => -1 },
-                        Property.Clear => s switch { "none" => (int)FloatSide.None, "left" => (int)FloatSide.Left,
-                            "right" => (int)FloatSide.Right, "both" => (int)FloatSide.Both, _ => -1 },
+                        Property.Vertical => s switch
+                        {
+                            "top" => (int)CellAlign.Top,
+                            "middle" => (int)CellAlign.Middle,
+                            "bottom" => (int)CellAlign.Bottom,
+                            "baseline" => (int)CellAlign.Baseline,
+                            _ => -1
+                        },
+                        Property.Align => s switch
+                        {
+                            "start" => (int)TextAlign.Start,
+                            "end" => (int)TextAlign.End,
+                            "left" => (int)TextAlign.Left,
+                            "right" => (int)TextAlign.Right,
+                            "center" => (int)TextAlign.Center,
+                            "justify" => (int)TextAlign.Justify,
+                            _ => -1
+                        },
+                        Property.Clip => s switch
+                        {
+                            "clip" => (int)OverflowMode.Clip,
+                            "hidden" => (int)OverflowMode.Hidden,
+                            "scroll" or "auto" => (int)OverflowMode.Scroll,
+                            "visible" => 0,
+                            _ => -1
+                        },
+                        Property.Position => s switch
+                        {
+                            "static" => (int)BoxPosition.Static,
+                            "relative" => (int)BoxPosition.Relative,
+                            "absolute" => (int)BoxPosition.Absolute,
+                            "fixed" => (int)BoxPosition.Fixed,
+                            "sticky" => (int)BoxPosition.Sticky,
+                            _ => -1
+                        },
+                        Property.Float => s switch
+                        {
+                            "none" => (int)FloatSide.None,
+                            "left" => (int)FloatSide.Left,
+                            "right" => (int)FloatSide.Right,
+                            _ => -1
+                        },
+                        Property.Clear => s switch
+                        {
+                            "none" => (int)FloatSide.None,
+                            "left" => (int)FloatSide.Left,
+                            "right" => (int)FloatSide.Right,
+                            "both" => (int)FloatSide.Both,
+                            _ => -1
+                        },
                         Property.ColumnFill => s switch { "auto" => 1, "balance" => 0, _ => -1 },
                         Property.ColumnSpan => s switch { "none" => 0, "all" => 1, _ => -1 },
                         Property.BreakBefore or Property.BreakAfter => s switch { "auto" => 0, "column" => 1, _ => -1 },
@@ -313,24 +379,44 @@ internal sealed partial class CssCascade
 
     private static GridKey GridProperty(ReadOnlySpan<char> name) => name switch
     {
-        "flex" => GridKey.Flex, "flex-flow" => GridKey.FlexFlow,
-        "flex-direction" => GridKey.FlexDirection, "flex-wrap" => GridKey.FlexWrap,
-        "flex-grow" => GridKey.FlexGrow, "flex-shrink" => GridKey.FlexShrink, "flex-basis" => GridKey.FlexBasis,
-        "grid" => GridKey.Grid, "grid-template" => GridKey.Template,
-        "grid-template-columns" => GridKey.Columns, "grid-template-rows" => GridKey.Rows,
-        "grid-template-areas" => GridKey.Areas, "grid-auto-columns" => GridKey.AutoColumns,
-        "grid-auto-rows" => GridKey.AutoRows, "grid-auto-flow" => GridKey.Flow,
-        "gap" or "grid-gap" => GridKey.Gap, "row-gap" or "grid-row-gap" => GridKey.RowGap,
+        "flex" => GridKey.Flex,
+        "flex-flow" => GridKey.FlexFlow,
+        "flex-direction" => GridKey.FlexDirection,
+        "flex-wrap" => GridKey.FlexWrap,
+        "flex-grow" => GridKey.FlexGrow,
+        "flex-shrink" => GridKey.FlexShrink,
+        "flex-basis" => GridKey.FlexBasis,
+        "grid" => GridKey.Grid,
+        "grid-template" => GridKey.Template,
+        "grid-template-columns" => GridKey.Columns,
+        "grid-template-rows" => GridKey.Rows,
+        "grid-template-areas" => GridKey.Areas,
+        "grid-auto-columns" => GridKey.AutoColumns,
+        "grid-auto-rows" => GridKey.AutoRows,
+        "grid-auto-flow" => GridKey.Flow,
+        "gap" or "grid-gap" => GridKey.Gap,
+        "row-gap" or "grid-row-gap" => GridKey.RowGap,
         "column-gap" or "grid-column-gap" => GridKey.ColumnGap,
-        "grid-row" => GridKey.Row, "grid-column" => GridKey.Column, "grid-area" => GridKey.Area,
-        "grid-row-start" => GridKey.RowStart, "grid-row-end" => GridKey.RowEnd,
-        "grid-column-start" => GridKey.ColumnStart, "grid-column-end" => GridKey.ColumnEnd,
-        "align-items" => GridKey.AlignItems, "justify-items" => GridKey.JustifyItems,
-        "align-self" => GridKey.AlignSelf, "justify-self" => GridKey.JustifySelf,
-        "align-content" => GridKey.AlignContent, "justify-content" => GridKey.JustifyContent,
-        "place-items" => GridKey.PlaceItems, "place-self" => GridKey.PlaceSelf, "place-content" => GridKey.PlaceContent,
-        "order" => GridKey.Order, "z-index" => GridKey.ZIndex,
-        "min-width" => GridKey.MinWidth, "min-height" => GridKey.MinHeight,
+        "grid-row" => GridKey.Row,
+        "grid-column" => GridKey.Column,
+        "grid-area" => GridKey.Area,
+        "grid-row-start" => GridKey.RowStart,
+        "grid-row-end" => GridKey.RowEnd,
+        "grid-column-start" => GridKey.ColumnStart,
+        "grid-column-end" => GridKey.ColumnEnd,
+        "align-items" => GridKey.AlignItems,
+        "justify-items" => GridKey.JustifyItems,
+        "align-self" => GridKey.AlignSelf,
+        "justify-self" => GridKey.JustifySelf,
+        "align-content" => GridKey.AlignContent,
+        "justify-content" => GridKey.JustifyContent,
+        "place-items" => GridKey.PlaceItems,
+        "place-self" => GridKey.PlaceSelf,
+        "place-content" => GridKey.PlaceContent,
+        "order" => GridKey.Order,
+        "z-index" => GridKey.ZIndex,
+        "min-width" => GridKey.MinWidth,
+        "min-height" => GridKey.MinHeight,
         _ => GridKey.None
     };
 
@@ -432,18 +518,29 @@ internal sealed partial class CssCascade
             return _lastResult = new()
             {
                 Flex = ResolveFlex(parent.Flex ?? FlexStyle.Default),
-                Columns = Template(GridKey.Columns, parent.Columns), Rows = Template(GridKey.Rows, parent.Rows),
-                Areas = Read(GridKey.Areas, parent.Areas), AutoColumns = AutoTracks(GridKey.AutoColumns, parent.AutoColumns),
-                AutoRows = AutoTracks(GridKey.AutoRows, parent.AutoRows), ColumnFlow = flow.Item1, Dense = flow.Item2,
-                RowGap = Read(GridKey.RowGap, parent.RowGap.Pixels(parentEm)), ColumnGap = Read(GridKey.ColumnGap, parent.ColumnGap.Pixels(parentEm)),
-                RowStart = Read(GridKey.RowStart, parent.RowStart), RowEnd = Read(GridKey.RowEnd, parent.RowEnd),
-                ColumnStart = Read(GridKey.ColumnStart, parent.ColumnStart), ColumnEnd = Read(GridKey.ColumnEnd, parent.ColumnEnd),
-                AlignItems = Read(GridKey.AlignItems, parent.AlignItems), JustifyItems = Read(GridKey.JustifyItems, parent.JustifyItems),
+                Columns = Template(GridKey.Columns, parent.Columns),
+                Rows = Template(GridKey.Rows, parent.Rows),
+                Areas = Read(GridKey.Areas, parent.Areas),
+                AutoColumns = AutoTracks(GridKey.AutoColumns, parent.AutoColumns),
+                AutoRows = AutoTracks(GridKey.AutoRows, parent.AutoRows),
+                ColumnFlow = flow.Item1,
+                Dense = flow.Item2,
+                RowGap = Read(GridKey.RowGap, parent.RowGap.Pixels(parentEm)),
+                ColumnGap = Read(GridKey.ColumnGap, parent.ColumnGap.Pixels(parentEm)),
+                RowStart = Read(GridKey.RowStart, parent.RowStart),
+                RowEnd = Read(GridKey.RowEnd, parent.RowEnd),
+                ColumnStart = Read(GridKey.ColumnStart, parent.ColumnStart),
+                ColumnEnd = Read(GridKey.ColumnEnd, parent.ColumnEnd),
+                AlignItems = Read(GridKey.AlignItems, parent.AlignItems),
+                JustifyItems = Read(GridKey.JustifyItems, parent.JustifyItems),
                 AlignSelf = Read(GridKey.AlignSelf, parent.AlignSelf, GridAlign.Auto),
                 JustifySelf = Read(GridKey.JustifySelf, parent.JustifySelf, GridAlign.Auto),
-                AlignContent = Read(GridKey.AlignContent, parent.AlignContent), JustifyContent = Read(GridKey.JustifyContent, parent.JustifyContent),
-                Order = Read(GridKey.Order, parent.Order), ZIndex = Read(GridKey.ZIndex, parent.ZIndex),
-                ZeroMinWidth = Read(GridKey.MinWidth, parent.ZeroMinWidth), ZeroMinHeight = Read(GridKey.MinHeight, parent.ZeroMinHeight)
+                AlignContent = Read(GridKey.AlignContent, parent.AlignContent),
+                JustifyContent = Read(GridKey.JustifyContent, parent.JustifyContent),
+                Order = Read(GridKey.Order, parent.Order),
+                ZIndex = Read(GridKey.ZIndex, parent.ZIndex),
+                ZeroMinWidth = Read(GridKey.MinWidth, parent.ZeroMinWidth),
+                ZeroMinHeight = Read(GridKey.MinHeight, parent.ZeroMinHeight)
             };
         }
 
@@ -700,10 +797,15 @@ internal sealed partial class CssCascade
                 bool content = key is GridKey.AlignContent or GridKey.JustifyContent;
                 GridAlign? align = text.ToLowerInvariant() switch
                 {
-                    "normal" => GridAlign.Normal, "stretch" => GridAlign.Stretch, "center" => GridAlign.Center,
-                    "start" => GridAlign.Start, "end" => GridAlign.End,
-                    "flex-start" => GridAlign.FlexStart, "flex-end" => GridAlign.FlexEnd,
-                    "self-start" when !content => GridAlign.Start, "self-end" when !content => GridAlign.End,
+                    "normal" => GridAlign.Normal,
+                    "stretch" => GridAlign.Stretch,
+                    "center" => GridAlign.Center,
+                    "start" => GridAlign.Start,
+                    "end" => GridAlign.End,
+                    "flex-start" => GridAlign.FlexStart,
+                    "flex-end" => GridAlign.FlexEnd,
+                    "self-start" when !content => GridAlign.Start,
+                    "self-end" when !content => GridAlign.End,
                     "auto" when key is GridKey.AlignSelf or GridKey.JustifySelf => GridAlign.Auto,
                     "baseline" when key != GridKey.JustifyContent => GridAlign.Baseline,
                     "space-between" when content => GridAlign.SpaceBetween,
@@ -934,8 +1036,8 @@ internal sealed partial class CssCascade
         foreach (var range in s.Split(','))
         {
             var token = s[range].Trim();
-            if (token is "opacity") mask |= 1;
-            else if (token is "transform") mask |= 2;
+            if (token is "opacity") mask = (int)mask | 1;
+            else if (token is "transform") mask = (int)mask | 2;
             else return false;
         }
         return mask != 0;
@@ -990,12 +1092,28 @@ internal sealed partial class CssCascade
         }
         int rgb = s switch
         {
-            "black" => 0, "white" => 0xffffff, "red" => 0xff0000, "green" => 0x008000, "blue" => 0x0000ff,
-            "yellow" => 0xffff00, "aqua" or "cyan" => 0x00ffff, "fuchsia" or "magenta" => 0xff00ff,
-            "silver" => 0xc0c0c0, "gray" or "grey" => 0x808080, "lime" => 0x00ff00, "olive" => 0x808000,
-            "purple" => 0x800080, "teal" => 0x008080, "maroon" => 0x800000, "navy" => 0x000080,
-            "orange" => 0xffa500, "pink" => 0xffc0cb, "gold" => 0xffd700, "rebeccapurple" => 0x663399,
-            "lightgray" or "lightgrey" => 0xd3d3d3, "darkgray" or "darkgrey" => 0xa9a9a9,
+            "black" => 0,
+            "white" => 0xffffff,
+            "red" => 0xff0000,
+            "green" => 0x008000,
+            "blue" => 0x0000ff,
+            "yellow" => 0xffff00,
+            "aqua" or "cyan" => 0x00ffff,
+            "fuchsia" or "magenta" => 0xff00ff,
+            "silver" => 0xc0c0c0,
+            "gray" or "grey" => 0x808080,
+            "lime" => 0x00ff00,
+            "olive" => 0x808000,
+            "purple" => 0x800080,
+            "teal" => 0x008080,
+            "maroon" => 0x800000,
+            "navy" => 0x000080,
+            "orange" => 0xffa500,
+            "pink" => 0xffc0cb,
+            "gold" => 0xffd700,
+            "rebeccapurple" => 0x663399,
+            "lightgray" or "lightgrey" => 0xd3d3d3,
+            "darkgray" or "darkgrey" => 0xa9a9a9,
             _ => -1
         };
         if (rgb < 0) return false;

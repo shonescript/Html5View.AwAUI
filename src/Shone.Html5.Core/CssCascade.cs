@@ -33,6 +33,8 @@ internal sealed partial class CssCascade
 
     private readonly Func<int, BoxStyle> _containerStyleAt;
 
+    internal CssCascade(DomTree dom) : this(dom, static _ => default) { }
+
     internal CssCascade(DomTree dom, Func<int, BoxStyle> containerStyleAt)
     {
         _dom = dom;
