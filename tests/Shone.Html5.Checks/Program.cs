@@ -32,6 +32,11 @@ internal static class Program
                 G4NestingChecks.Run();
                 return 0;
             }
+            if (args is ["--g4-pseudo"])
+            {
+                G4PseudoChecks.Run();
+                return 0;
+            }
             if (args is ["--bench-nesting"])
             {
                 G4NestingBench.Run();
@@ -192,7 +197,7 @@ internal static class Program
                 G2Checks.Run();
                 return 0;
             }
-            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g3-box | --g3-flex | --g3-interaction | --g3-images | --g3-observers | --g3-canvas | --g3-demo | --g3-lifetime | --g3-all | --phase1 | --g4 | --g4-grid | --g4-flow | --g4-nesting | --bench-grid | --bench-table | --bench-flow | --bench-g3 | --bench-responsive | --bench-nesting | --bench-parse | --compare-g2 directory | --audit report-directory]");
+            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g3-box | --g3-flex | --g3-interaction | --g3-images | --g3-observers | --g3-canvas | --g3-demo | --g3-lifetime | --g3-all | --phase1 | --g4 | --g4-grid | --g4-flow | --g4-nesting | --g4-pseudo | --bench-grid | --bench-table | --bench-flow | --bench-g3 | --bench-responsive | --bench-nesting | --bench-parse | --compare-g2 directory | --audit report-directory]");
             JauntChecks.Run();
             CheckCanvas();
             CheckViewport();

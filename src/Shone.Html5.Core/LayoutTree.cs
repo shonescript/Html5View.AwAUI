@@ -33,6 +33,8 @@ internal sealed partial class LayoutTree
     private bool _all = true, _newSheet, _hasDeferred, _refreshVisible;
     private int _body, _html;
     private Size _viewport;
+    private const int MaxPseudoTextPerLayout = 1_048_576;
+    private int _pseudoTextWork;
     private long _styles, _layouts, _paragraphs, _barriers, _paints, _visited, _batches;
     private Rect _damage;
     private bool _fullDamage = true;
@@ -113,6 +115,7 @@ internal sealed partial class LayoutTree
                 InvalidateFollowing(id);
             }
             if (name is "width" or "height" && _dom.Tag(id) is "canvas" or "img") Invalidate(id);
+            if (_css.HasPseudoRules) Invalidate(_dom.Parent(id));
         }
         else
         {
@@ -320,6 +323,7 @@ internal sealed partial class LayoutTree
     internal void Ensure(bool synchronous = false)
     {
         if (!_all && _style.Count == 0 && _layout.Count == 0) return;
+        _pseudoTextWork = 0;
         if (synchronous) _barriers++;
         _flowWork = 8_000_000;
         _columnHeightEdit = -1;
@@ -784,6 +788,12 @@ internal sealed partial class LayoutTree
                 mode ??= style.WhiteSpace;
                 mixed = mode != style.WhiteSpace;
             }
+            else if (style.Display < BoxDisplay.Block &&
+                (_css.PseudoContent(node, true) is { Length: > 0 } || _css.PseudoContent(node, false) is { Length: > 0 }))
+            {
+                mode ??= style.WhiteSpace;
+                mixed = mode != style.WhiteSpace;
+            }
             else if (style.Display is not (BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex))
                 for (int c = _dom.FirstChild(node); c >= 0 && !mixed; c = _dom.NextSibling(c)) CollectMode(c);
         }
@@ -809,6 +819,7 @@ internal sealed partial class LayoutTree
             b.Local = default;
             int range = ranges.Count;
             ranges.Add(default);
+            AppendGenerated(node, true);
             if (tag is "#text" or "br")
             {
                 string value = tag == "br" ? "\u2028" : _dom.TextContent(node);
@@ -832,7 +843,31 @@ internal sealed partial class LayoutTree
                 }
             }
             else for (int c = _dom.FirstChild(node); c >= 0; c = _dom.NextSibling(c)) AppendInline(c);
+            AppendGenerated(node, false);
             ranges[range] = (node, start, offset);
+        }
+
+        void AppendGenerated(int node, bool before)
+        {
+            if (_boxes[node].Style.Display >= BoxDisplay.Block) return;
+            string? value = _css.PseudoContent(node, before);
+            if (string.IsNullOrEmpty(value)) return;
+            if (value.Length > MaxPseudoTextPerLayout - _pseudoTextWork)
+                throw new InvalidOperationException("Generated pseudo-text layout budget exceeded.");
+            _pseudoTextWork += value.Length;
+            int start = offset;
+            bool push = !SameFont(root, _boxes[node].Style);
+            if (push) builder.PushStyle(Font(_boxes[node].Style));
+            if (mixed) AddMixedText(builder, value, _boxes[node].Style.WhiteSpace, ref afterSpace);
+            else builder.AddText(value);
+            if (push) builder.Pop();
+            offset = builder.Length;
+            if (start >= offset) return;
+            content |= !OnlyCollapsible(value, _boxes[node].Style.WhiteSpace);
+            if (owners.Count != 0) breaks.Add(start);
+            labels.Add(owners.Count);
+            owners.Add(node);
+            runs.Add(new(start, offset, null));
         }
     }
 

@@ -12,12 +12,20 @@ internal sealed partial class CssCascade
     private readonly Dictionary<string, List<Rule>> _tags = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Rule>> _attributes = new(StringComparer.Ordinal);
     private readonly List<Rule> _universal = [];
+    private readonly Dictionary<string, List<Rule>> _pseudoIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<Rule>> _pseudoClasses = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<Rule>> _pseudoTags = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<Rule>> _pseudoAttributes = new(StringComparer.Ordinal);
+    private readonly List<Rule> _pseudoUniversal = [];
+    internal bool HasPseudoRules { get; private set; }
     private readonly HashSet<string> _ancestorAttributes = new(StringComparer.OrdinalIgnoreCase);
     private const string Whitespace = " \t\r\n\f";
     private const int MaxInlineLength = 65_536;
     private const ulong Important = 1UL << 63, Inline = 1UL << 62;
 
-    private sealed record Rule(Part[] Parts, ulong Rank, Declaration[] Values, VariableBlock? Variables);
+    private enum PseudoTarget : byte { None, Before, After, Invalid }
+    private sealed record Rule(Part[] Parts, ulong Rank, Declaration[] Values, VariableBlock? Variables,
+        PseudoTarget Target, string? Content, bool HasContent, bool ContentImportant);
     private sealed record Part(string? Tag, Test[] Tests, bool Direct, bool Adjacent);
     internal bool Structural { get; private set; }
     internal int AdjacentDepth { get; private set; }
@@ -127,15 +135,35 @@ internal sealed partial class CssCascade
         Span<Declaration> buffer, ref int order)
     {
         int count = Prepare(declarations, buffer, out var variables);
-        if (count == 0 && variables == null) return;
+        ReadContent(declarations, out bool hasContent, out string? content, out bool contentImportant);
+        if (count == 0 && variables == null && !hasContent) return;
         var values = buffer[..count].ToArray();
         while (!selectors.IsEmpty)
         {
             int comma = FindTopLevel(selectors, ",");
-            Require(++order <= 32_768);
-            Index(selectors[..comma].Trim(), (ulong)order, values, variables);
+            var selector = selectors[..comma].Trim();
             selectors = comma == selectors.Length ? default : selectors[(comma + 1)..];
+            PseudoTarget target = StripPseudoTarget(ref selector);
+            if (target == PseudoTarget.Invalid || target == PseudoTarget.None && count == 0 && variables == null) continue;
+            Require(++order <= 32_768);
+            Index(selector, (ulong)order, values, variables, target,
+                target == PseudoTarget.None ? null : content, target != PseudoTarget.None && hasContent, contentImportant);
         }
+    }
+
+    private static PseudoTarget StripPseudoTarget(ref ReadOnlySpan<char> selector)
+    {
+        if (selector.EndsWith("::before", StringComparison.OrdinalIgnoreCase))
+        {
+            selector = selector[..^8].TrimEnd();
+            return selector.Contains("::", StringComparison.Ordinal) ? PseudoTarget.Invalid : PseudoTarget.Before;
+        }
+        if (selector.EndsWith("::after", StringComparison.OrdinalIgnoreCase))
+        {
+            selector = selector[..^7].TrimEnd();
+            return selector.Contains("::", StringComparison.Ordinal) ? PseudoTarget.Invalid : PseudoTarget.After;
+        }
+        return selector.Contains("::", StringComparison.Ordinal) ? PseudoTarget.Invalid : PseudoTarget.None;
     }
 
     private static bool HasTopLevelBrace(ReadOnlySpan<char> css) => FindTopLevel(css, "{") != css.Length;
@@ -296,7 +324,7 @@ internal sealed partial class CssCascade
     {
         foreach (var rule in rules)
         {
-            if (!MediaActive(rule.Rank)) continue;
+            if (rule.Target != PseudoTarget.None || !MediaActive(rule.Rank)) continue;
             if (!Matches(_dom, rule.Parts, id, ref budget)) continue;
             Apply(rule.Values, rule.Rank, winners);
             if (rule.Variables != null) work.Add(rule.Variables, rule.Rank);
@@ -387,10 +415,16 @@ internal sealed partial class CssCascade
         return false;
     }
 
-    private void Index(ReadOnlySpan<char> selector, ulong rank, Declaration[] values, VariableBlock? variables)
+    private void Index(ReadOnlySpan<char> selector, ulong rank, Declaration[] values, VariableBlock? variables,
+        PseudoTarget target, string? content, bool hasContent, bool contentImportant)
     {
         var parts = ParseSelector(selector, ref rank, out string? id, out string? cls, out string? attribute);
         if (parts == null) return;
+        if (target is PseudoTarget.Before or PseudoTarget.After)
+        {
+            rank += 1UL << 16;
+            HasPseudoRules = true;
+        }
         for (int i = 0; i < parts.Length; i++)
         {
             int first = i;
@@ -400,16 +434,18 @@ internal sealed partial class CssCascade
                 if (test.Op == ':') Structural |= test.Name != "root";
                 else if (i > 0) _ancestorAttributes.Add(test.Name);
         }
-        var rule = new Rule(parts, rank, values, variables);
-        if (id != null) Add(_ids, id, rule);
-        else if (cls != null) Add(_classes, cls, rule);
-        else if (parts[0].Tag is { } tagKey) Add(_tags, tagKey, rule);
+        var rule = new Rule(parts, rank, values, variables, target, content, hasContent, contentImportant);
+        bool pseudo = target != PseudoTarget.None;
+        if (id != null) Add(pseudo ? _pseudoIds : _ids, id, rule);
+        else if (cls != null) Add(pseudo ? _pseudoClasses : _classes, cls, rule);
+        else if (parts[0].Tag is { } tagKey) Add(pseudo ? _pseudoTags : _tags, tagKey, rule);
         else if (attribute != null)
         {
-            Add(_attributes, attribute, rule);
-            Require(_attributes.Count <= 256);
+            var index = pseudo ? _pseudoAttributes : _attributes;
+            Add(index, attribute, rule);
+            Require(index.Count <= 256);
         }
-        else _universal.Add(rule);
+        else (pseudo ? _pseudoUniversal : _universal).Add(rule);
     }
 
     private static Part[]? ParseSelector(ReadOnlySpan<char> selector, ref ulong rank,
