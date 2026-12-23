@@ -8,7 +8,30 @@ namespace Shone.Html5;
 internal enum DomChange { Attribute, Text, Children }
 internal enum BoxDisplay : byte
 {
-    None, Inline, InlineBlock, InlineGrid, Block, Grid, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell
+    None, Inline, InlineBlock, InlineGrid, Block, Grid, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell, FlowRoot
+}
+internal enum FloatSide : byte { None, Left, Right, Both }
+internal enum BoxPosition : byte { Static, Relative, Absolute, Fixed, Sticky }
+
+// Sparse per-box flow additions; null on the common path keeps ordinary boxes allocation-free.
+internal sealed record FlowStyle
+{
+    internal static FlowStyle Default { get; } = new();
+    internal FloatSide Float { get; init; }
+    internal FloatSide Clear { get; init; }
+    internal BoxPosition Position { get; init; }
+    internal BoxSize Left { get; init; }
+    internal BoxSize Top { get; init; }
+    internal BoxSize Right { get; init; }
+    internal BoxSize Bottom { get; init; }
+    internal int ColumnCount { get; init; }
+    internal float ColumnWidth { get; init; }
+    internal bool FillAuto { get; init; }
+    internal bool SpanAll { get; init; }
+    internal bool BreakBefore { get; init; }
+    internal bool BreakAfter { get; init; }
+    internal bool AvoidBreak { get; init; }
+    internal bool Columns => ColumnCount != 0 || ColumnWidth != 0;
 }
 internal enum CellAlign : byte { Baseline, Top, Middle, Bottom }
 [Flags]
@@ -67,9 +90,10 @@ internal readonly record struct BoxStyle
     internal float TranslateX { get; init; }
     internal float TranslateY { get; init; }
     internal bool Clip { get; init; }
-    internal bool Fixed { get; init; }
-    internal float Left { get; init; }
-    internal float Top { get; init; }
+    internal FlowStyle? Flow { get; init; }
+    internal bool Fixed => Flow?.Position == BoxPosition.Fixed;
+    internal float Left => Flow is { Left.Unit: SizeUnit.Pixels } flow ? flow.Left.Value : 0;
+    internal float Top => Flow is { Top.Unit: SizeUnit.Pixels } flow ? flow.Top.Value : 0;
     internal bool BorderBox { get; init; }
     public BoxStyle() { }
 }

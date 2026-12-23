@@ -24,10 +24,22 @@ internal sealed partial class LayoutTree
     {
         Ensure(true);
         var bounds = Bounds(id);
+        if (bounds != default && Slices(id) is { } slices)
+        {
+            Rect union = default;
+            foreach (var part in slices) union = union.Union(part);
+            return union.Offset(bounds.X, bounds.Y);
+        }
         // CSSOM View includes the caption boxes, while the table background covers only the grid.
         return bounds != default && _boxes[id].Flow is TableFlow table
             ? new Rect(bounds.X, bounds.Y - table.CaptionAbove, bounds.Width, bounds.Height + table.CaptionHeight)
             : bounds;
+    }
+
+    private Rect[]? Slices(int id)
+    {
+        ref var box = ref _boxes[id];
+        return !box.Inline && !box.Style.Fixed && id != 0 && _boxes[box.Owner].Flow is FragmentFlow f ? f.Slices(box.Slot) : null;
     }
 
     private Rect Bounds(int id)
@@ -43,7 +55,16 @@ internal sealed partial class LayoutTree
             id = box.Owner;
             ref var parent = ref _boxes[id];
             if (parent.Style.Display == BoxDisplay.None || parent.Flow is not { } flow || box.Slot >= flow.Rows.Count) return default;
-            result = result.Offset(parent.Local.X + parent.Style.PaddingLeft, parent.Local.Y + parent.Style.PaddingTop + flow.ContentOffset + flow.Top(box.Slot));
+            float top = flow.Top(box.Slot);
+            if (flow is FragmentFlow && Position(box.Style) == BoxPosition.Sticky)
+            {
+                var containing = Bounds(id);
+                float origin = containing.Y + parent.Style.PaddingTop + flow.ContentOffset;
+                return result.Offset(containing.X + parent.Style.PaddingLeft + flow.Left(box.Slot),
+                    origin + top + StickyShift(flow.Rows[box.Slot].Node, flow, top, origin));
+            }
+            result = result.Offset(parent.Local.X + parent.Style.PaddingLeft + flow.Left(box.Slot),
+                parent.Local.Y + parent.Style.PaddingTop + flow.ContentOffset + top);
         }
     }
 
@@ -65,6 +86,11 @@ internal sealed partial class LayoutTree
     {
         ref var box = ref _boxes[id];
         var rect = Bounds(id);
+        if (Slices(id) is { } slices)
+        {
+            foreach (var part in slices) if (part.Offset(rect.X, rect.Y).Contains(p)) return id;
+            return -1;
+        }
         bool inside = rect.Contains(p);
         if (box.Style.Display == BoxDisplay.None || (!inside && box.Style.Clip)) return -1;
         if (box.Style.Display is BoxDisplay.Column or BoxDisplay.ColumnGroup) return -1;
@@ -82,8 +108,23 @@ internal sealed partial class LayoutTree
                     if (h >= 0) result = h;
                 }
                 if (local >= top && local < top + row.Height)
-                    foreach (int leaf in text.TextIds)
+                {
+                    if (flow is FragmentFlow && text.TextIds.Length == 1 && text.Fragments.Length == 0)
+                    {
+                        // A text node can own several line bands or columns; test this
+                        // fragment, not the box of the final shaped segment.
+                        float x = p.X - rect.X - box.Style.PaddingLeft - flow.Left(i);
+                        for (int line = 0; line < text.Layout.LineCount; line++)
+                        {
+                            var part = text.Layout.GetLine(line);
+                            if (local - top < part.Top || local - top >= part.Top + part.Height) continue;
+                            if (x >= part.Left && x < part.Left + part.Width) result = _dom.Parent(text.TextIds[0]);
+                            break;
+                        }
+                    }
+                    else foreach (int leaf in text.TextIds)
                         if (Bounds(leaf).Contains(p)) result = _dom.Parent(leaf);
+                }
             }
             else
             {
@@ -144,7 +185,7 @@ internal sealed partial class LayoutTree
         ref var b = ref _boxes[id];
         ref readonly var style = ref b.Style;
         if (!_backdrop.IsOpaque || rect.Y < _paintedBottom || !style.Background.IsOpaque || style.Clip ||
-            id == CanvasBackground || style.Fixed || b.Inline || b.Flow is GridFlow || style.Decoration != 0 || rect.IsEmpty) return false;
+            id == CanvasBackground || style.Fixed || b.Inline || b.Flow is IndexedFlow || style.Decoration != 0 || rect.IsEmpty) return false;
         int leaf = _dom.FirstChild(id);
         if (leaf < 0 || _dom.NextSibling(leaf) >= 0 || _dom.Tag(leaf) != "#text" ||
             b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { } paragraph ||
@@ -216,8 +257,21 @@ internal sealed partial class LayoutTree
                 var row = flow.Rows[slot];
                 float top = y + offset;
                 _visited++;
-                if (row.Inline is { } paragraph) PaintInline(dc, paragraph, s, x, top, clip);
-                else PaintBox(dc, row.Node, x, top, clip);
+                float left = x + flow.Left(slot);
+                if (row.Inline is { } paragraph) PaintInline(dc, paragraph, s, left, top, clip);
+                else if (flow is FragmentFlow f && f.Slices(slot) is { } slices)
+                {
+                    ref var child = ref _boxes[row.Node];
+                    foreach (var part in slices)
+                    {
+                        var bounds = part.Offset(left + child.Local.X + child.Style.TranslateX, top + child.Style.TranslateY);
+                        if (!bounds.Intersects(clip)) continue;
+                        _paintedBottom = Math.Max(_paintedBottom, bounds.Bottom);
+                        var color = child.Style.Background;
+                        Fill(dc, bounds, color.WithAlpha(color.A * child.Style.Opacity));
+                    }
+                }
+                else PaintBox(dc, row.Node, left, top + StickyShift(row.Node, flow, offset, y), clip);
             }
         }
         else if (_dom.Tag(id) is "canvas" or "img")

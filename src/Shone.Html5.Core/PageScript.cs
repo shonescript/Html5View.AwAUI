@@ -524,13 +524,15 @@ internal sealed partial class PageScript : IDisposable
             'display','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
             'textDecorationLine','listStyleType','overflow','position','top','left','boxSizing',
             'tableLayout','borderSpacing','borderCollapse','verticalAlign','textAlign','captionSide',
+            'float','cssFloat','clear','right','bottom','inset','columns','columnCount','columnWidth','columnFill','columnSpan',
+            'breakBefore','breakAfter','breakInside',
             'grid','gridTemplate','gridTemplateColumns','gridTemplateRows','gridTemplateAreas','gridAutoColumns','gridAutoRows','gridAutoFlow',
             'gridArea','gridColumn','gridColumnStart','gridColumnEnd','gridRow','gridRowStart','gridRowEnd',
             'gap','columnGap','rowGap','gridGap','gridColumnGap','gridRowGap','order','zIndex','minWidth','minHeight',
             'justifyContent','justifyItems','justifySelf','alignContent','alignItems','alignSelf','placeContent','placeItems','placeSelf',
             'padding','paddingTop','paddingRight','paddingBottom','paddingLeft',
             'margin','marginTop','marginRight','marginBottom','marginLeft']) {
-            const css = name.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+            const css = name === 'cssFloat' ? 'float' : name.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
             Object.defineProperty(CSSStyleDeclaration.prototype, name, {
               enumerable: true, configurable: true,
               get() { return this.getPropertyValue(css); },

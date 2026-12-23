@@ -145,8 +145,7 @@ internal sealed partial class LayoutTree
             flow.IncludeOverflow(flow.CaptionHeight + py);
             CommitGrid(id, scratch, inner, gridHeight, dx, dy);
             flow.Seal();
-            box.Local = new Rect(style.MarginLeft + (style.Fixed ? style.Left : 0),
-                style.MarginTop + above + (style.Fixed ? style.Top : 0), inner + px, gridHeight + py);
+            box.Local = new Rect(style.MarginLeft, style.MarginTop + above, inner + px, gridHeight + py);
         }
         finally
         {
@@ -316,7 +315,7 @@ internal sealed partial class LayoutTree
             b.AvailableHeight = availableHeight;
             b.DeferredExtent = 0;
             int first = _dom.FirstChild(id);
-            if (b.Flow is TableFlow or GridFlow) b.Flow = null;
+            if (b.Flow is TableFlow or IndexedFlow) b.Flow = null;
             if (first < 0) b.Flow = null;
             else if (text == null) BuildRows(id, inner, availableHeight);
             else
@@ -376,7 +375,7 @@ internal sealed partial class LayoutTree
         ref var box = ref _boxes[id];
         box.Local = rect;
         box.DeferredExtent = 0;
-        if (box.Flow is null or TableFlow or GridFlow) box.Flow = new FlowIndex();
+        if (box.Flow is null or TableFlow or IndexedFlow) box.Flow = new FlowIndex();
         box.Flow.Reset();
         return box.Flow;
     }

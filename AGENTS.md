@@ -28,9 +28,11 @@ Canvas2D 来源：`D:\AwAUI` 提交 `b1b76f4f038c5f11fefbbfb2c3bd939cbf821c68`�
 - `Verify-G3.cmd` 在本机 Windows 运行 G1/G2 回归，再对同一份 `tests/Shared/G3Fixture.cs` 运行无头 Jaunt 与独立 WebView2；同时输出纯解析微基准。见 `artifacts/g3-*/` 的 `g2.log`、`checks.log`、`webview.log` 和 `parse.log`。单项分别用检查器或 WebViewProbe 的 `--g3`，解析诊断用检查器的 `--bench-parse`。
 - NativeAOT 冒烟在隔离副本发布 `tests/Shone.Html5.Checks -c Release -r win-x64 -p:PublishAot=true`，运行产物的 `--g2` 和 `--g3`，不把 RID 专用诊断还原写回仓库锁文件。本脚本是首批正确性预检，不代表 G3 发布验收或屏显性能达标。
 
-## G4 表格与 Grid 切片验证入口
+## G4 表格、Grid 与文档流切片验证入口
 
 - `Verify-G4.cmd` 在 Windows x64 先执行 G1–G3，再依次运行检查器、D3D11 GPU 探针和独立 WebView2 探针的 `--g4`（表格）和 `--g4-grid`（CSS Grid），最后运行检查器 `--bench-table`、`--bench-grid`。结果在 `artifacts/g4-*/`，Grid 明细为 `grid-checks.log`、`grid-gpu.log`、`grid-webview.log` 和 `grid-bench.log`。三端共用 `tests/Shared/G4Fixture.cs`、`G4DomFixture.cs` 和 `G4GridFixture.cs`。隔离 NativeAOT 检查器运行 `--g2`、`--g3`、`--g4` 和 `--g4-grid`。
+- 文档流：`Verify-G4.cmd` 在 Grid 后运行三端 `--g4-flow` 和检查器 `--bench-flow`，见 `flow-checks.log`、`flow-gpu.log`、`flow-webview.log`、`flow-bench.log`；共享页 `tests/Shared/G4FlowFixture.cs`。隔离 NativeAOT 检查器也运行 `--g4-flow`。覆盖浮动让行、分栏片段和栏隙命中、包含块切换、滚动吸附及增量/全量差分。诊断固定 400×200、4 千/4 万项，预热 30 轮后采样 200 轮；支持范围和未验证项见 `docs/Html5View开发方案.md` G4 第三批。
+- WebView2 对照需核实实际 CSS 视口和 DPR。若原生实测 DPR 1.25、WebView2 默认 1.5 导致 1067×750，Git Bash 可仅对本次命令执行 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--force-device-scale-factor=1.25" cmd.exe //d //c Verify-G4.cmd`。不要照搬到其他 DPR，不能改采样坐标或缩小验收视口。
 - Grid 修改需同时验证动态轨道、增量与全量几何/像素、视觉顺序和实际命中。性能诊断固定 400×200 CSS px、4 千/4 万项、跨千行覆盖项、预热 30 轮后采样 200 轮；不可仅用规则放置耗时替代完整页面滚动录制。
 - 长跨行滚动必须覆盖起始行已离屏的绘制、命中和访问量；不允许退回按全表高度扩大视口。CPU 滚动录制、离屏 GPU、WebView2 截图均不是屏显性能结论。
 

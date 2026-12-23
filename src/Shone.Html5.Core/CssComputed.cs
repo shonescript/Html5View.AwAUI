@@ -8,6 +8,8 @@ internal enum GenericFamily : byte { Default, Monospace, Serif, SansSerif, Syste
 
 internal sealed partial class CssCascade
 {
+    internal bool FlowMayInherit { get; private set; }
+
     private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, ReadOnlySpan<Declaration> values, string? listType)
     {
         bool special = tag is "head" or "style" or "script" or "title" or "meta" or "link" or "base" or "template" or "noscript";
@@ -80,6 +82,7 @@ internal sealed partial class CssCascade
             _ => bg.Color
         };
         var transform = values[(int)Property.Transform];
+        FlowStyle? flow = Flow(values, parent.Flow, font);
         AutoMargin autoMargins = AutoMargin.None;
         for (int i = 0; i < 4; i++)
         {
@@ -119,12 +122,60 @@ internal sealed partial class CssCascade
             Opacity = Scalar(values, Property.Opacity, 1, parent.Opacity, 1),
             TranslateX = transform.Unit == Unit.Inherit ? parent.TranslateX : transform.Number,
             TranslateY = transform.Unit == Unit.Inherit ? parent.TranslateY : transform.Y,
-            Clip = Flag(values, Property.Clip, parent.Clip), Fixed = Flag(values, Property.Fixed, parent.Fixed),
-            Left = Scalar(values, Property.Left, 0, parent.Left, em: font),
-            Top = Scalar(values, Property.Top, 0, parent.Top, em: font),
+            Clip = Flag(values, Property.Clip, parent.Clip), Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table")
         };
     }
+
+    // Common single declarations on cards need no per-element style object.
+    private static readonly FlowStyle AvoidColumnBreak = new() { AvoidBreak = true };
+    private static readonly FlowStyle LeftFloat = new() { Float = FloatSide.Left };
+    private static readonly FlowStyle RightFloat = new() { Float = FloatSide.Right };
+    private static readonly FlowStyle RelativePosition = new() { Position = BoxPosition.Relative };
+
+    private FlowStyle? Flow(ReadOnlySpan<Declaration> values, FlowStyle? parent, float em)
+    {
+        int specified = 0;
+        for (var key = Property.Float; key < Property.Count; key++)
+        {
+            ref readonly var declaration = ref values[(int)key];
+            if (declaration.Rank == 0) continue;
+            specified++;
+            if (declaration.Unit == Unit.Inherit) FlowMayInherit = true;
+        }
+        if (specified == 0) return null;
+        if (specified == 1)
+        {
+            if (values[(int)Property.BreakInside].Number == 1) return AvoidColumnBreak;
+            if (values[(int)Property.Position].Number == (int)BoxPosition.Relative) return RelativePosition;
+            if (values[(int)Property.Float].Number == (int)FloatSide.Left) return LeftFloat;
+            if (values[(int)Property.Float].Number == (int)FloatSide.Right) return RightFloat;
+        }
+        var inherited = parent ?? FlowStyle.Default;
+        return new()
+        {
+            Float = (FloatSide)Scalar(values, Property.Float, 0, (int)inherited.Float),
+            Clear = (FloatSide)Scalar(values, Property.Clear, 0, (int)inherited.Clear),
+            Position = (BoxPosition)Scalar(values, Property.Position, 0, (int)inherited.Position),
+            Left = Size(values[(int)Property.Left], em, inherited.Left), Top = Size(values[(int)Property.Top], em, inherited.Top),
+            Right = Size(values[(int)Property.Right], em, inherited.Right), Bottom = Size(values[(int)Property.Bottom], em, inherited.Bottom),
+            ColumnCount = (int)Math.Min(65_537, Scalar(values, Property.ColumnCount, 0, inherited.ColumnCount)),
+            ColumnWidth = FlowColumnWidth(values[(int)Property.ColumnWidth], inherited, em),
+            FillAuto = Flag(values, Property.ColumnFill, inherited.FillAuto),
+            SpanAll = Flag(values, Property.ColumnSpan, inherited.SpanAll),
+            BreakBefore = Flag(values, Property.BreakBefore, inherited.BreakBefore),
+            BreakAfter = Flag(values, Property.BreakAfter, inherited.BreakAfter),
+            AvoidBreak = Flag(values, Property.BreakInside, inherited.AvoidBreak)
+        };
+    }
+
+    private static float FlowColumnWidth(Declaration value, FlowStyle inherited, float em) => value.Unit switch
+    {
+        Unit.Inherit => inherited.ColumnWidth,
+        Unit.Em => Math.Max(1, value.Number * em),
+        Unit.Px when value.Rank != 0 => Math.Max(1, value.Number),
+        _ => 0
+    };
 
     private static bool Flag(ReadOnlySpan<Declaration> values, Property key, bool parent, bool fallback = false) =>
         Scalar(values, key, fallback ? 1 : 0, parent ? 1 : 0) != 0;

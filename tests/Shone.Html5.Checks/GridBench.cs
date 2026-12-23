@@ -51,7 +51,7 @@ internal static class GridBench
         }
     }
 
-    private static void Measure(string name, HtmlDocument page, Action<int> step)
+    internal static void Measure(string name, HtmlDocument page, Action<int> step)
     {
         const int count = 200;
         var times = new double[count];

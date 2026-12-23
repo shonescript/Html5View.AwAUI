@@ -1,0 +1,179 @@
+using AwAUI;
+
+namespace Shone.Html5;
+
+internal sealed partial class LayoutTree
+{
+    private bool _hasFragments;
+    private int _flowDepth, _flowWork;
+    private void ChargeFlow(int work = 1)
+    {
+        if ((_flowWork -= work) < 0) throw new InvalidOperationException("Flow placement budget exceeded.");
+    }
+
+    private static bool IsFormattingRoot(in BoxStyle s) => s.Display is BoxDisplay.FlowRoot or BoxDisplay.InlineBlock or
+        BoxDisplay.Cell or BoxDisplay.Grid or BoxDisplay.Table || s.Clip || Floating(s) ||
+        s.Flow is { Columns: true } or { Position: BoxPosition.Absolute or BoxPosition.Fixed };
+
+    private (float Top, float Bottom) FragmentRange(FragmentFlow flow, int slot)
+    {
+        float y = flow.Top(slot);
+        var row = flow.Rows[slot];
+        if (row.Inline != null) return (y, y + row.Height);
+        ref var box = ref _boxes[row.Node];
+        if (flow.Slices(slot) is { } slices)
+        {
+            float start = y + box.Style.TranslateY;
+            return (start + slices[^1].Y, start + slices[0].Height);
+        }
+        var range = GridRange(box);
+        float top = y + range.Top, bottom = y + range.Bottom;
+        if (box.Style.Flow is { Position: BoxPosition.Sticky } sticky)
+        {
+            if (sticky.Top.Unit != SizeUnit.Auto) bottom += Math.Max(0, flow.ContentHeight - y - OuterHeight(box));
+            if (sticky.Bottom.Unit != SizeUnit.Auto) top -= y;
+        }
+        return (top, bottom);
+    }
+
+    private void FinishFragments(FragmentFlow flow, float advance, float height)
+    {
+        flow.ContentHeight = height;
+        flow.OrderFragments();
+        float bottom = 0;
+        for (int i = 0; i < flow.Rows.Count; i++)
+        {
+            var range = FragmentRange(flow, flow.PaintSlot(i));
+            flow.Index(i, range.Top, range.Bottom);
+            bottom = Math.Max(bottom, range.Bottom);
+        }
+        flow.Complete(advance, bottom);
+    }
+
+    private FragmentFlow StartFragments(int id)
+    {
+        _hasFragments = true;
+        var flow = _boxes[id].Flow as FragmentFlow ?? new FragmentFlow();
+        _boxes[id].Flow = flow;
+        flow.Start();
+        return flow;
+    }
+
+    private void BuildFragments(int id, float width, float height, bool definite)
+    {
+        if (_flowDepth >= 32) throw new InvalidOperationException("Flow nesting budget exceeded.");
+        _flowDepth++;
+        try
+        {
+            ref var box = ref _boxes[id];
+            ref readonly var style = ref box.Style;
+            bool columns = style.Flow?.Columns == true;
+            bool hasPositioned = false;
+            var tracks = columns ? ColumnTracks(style, width) : (Count: 1, Width: width, Gap: 0f);
+            if (!definite && columns && _columnHeightEdit > 0 && _boxes[_columnHeightEdit].Owner == id &&
+                _gridDepth == 0 && _tableDepth == 0 && box.Flow is FragmentFlow { AtomicColumns: true } previous)
+            {
+                ResizeColumnItem(previous, _columnHeightEdit, tracks, height);
+                return;
+            }
+            var flow = StartFragments(id);
+            flow.AtomicColumns = columns && !definite && !box.Complex && !box.AbsolutePath;
+            bool containing = id == 0 || Position(style) != BoxPosition.Static;
+            bool ordered = _dom.Tag(id) == "ol";
+            bool reversed = ordered && _dom.Attribute(id, "reversed") != null;
+            int ordinal = ordered ? FirstOrdinal(id, reversed) : 1;
+            var floats = new Exclusions(tracks.Width);
+            float y = 0;
+            for (int n = _dom.FirstChild(id); n >= 0;)
+            {
+                ChargeFlow();
+                int child = n;
+                n = _dom.NextSibling(n);
+                ref var b = ref _boxes[child];
+                ref readonly var s = ref b.Style;
+                if (s.Display == BoxDisplay.None) continue;
+                b.Owner = id;
+                b.Slot = flow.Rows.Count;
+                b.Inline = false;
+                if (s.Fixed) { MeasureFixed(child); continue; }
+                if (flow.AtomicColumns && s.Display >= BoxDisplay.Block && s.Flow is not
+                    { AvoidBreak: true, SpanAll: false, BreakAfter: false, BreakBefore: false }) flow.AtomicColumns = false;
+                hasPositioned |= Position(s) is BoxPosition.Absolute or BoxPosition.Relative;
+                if (Position(s) == BoxPosition.Absolute)
+                {
+                    if (containing) flow.Add(new() { Node = child }, 0, y, Layer(s));
+                    continue;
+                }
+                if (s.Display < BoxDisplay.Block)
+                {
+                    while (n >= 0 && (_boxes[n].Style.Display == BoxDisplay.None || _boxes[n].Style.Display < BoxDisplay.Block))
+                        n = _dom.NextSibling(n);
+                    int before = flow.Rows.Count;
+                    InlineAroundFloats(id, child, n, flow, ref floats, ref y, height, columns);
+                    if (flow.Rows.Count != before) flow.AtomicColumns = false;
+                    continue;
+                }
+                if (flow.Rows.Count == 256 && flow.Rows.Capacity == 256)
+                {
+                    // Pay for one count pass only when a large list first grows.
+                    int capacity = 257;
+                    for (int c = n; c >= 0; c = _dom.NextSibling(c))
+                        if (_boxes[c].Style.Display >= BoxDisplay.Block) capacity++;
+                    flow.Rows.EnsureCapacity(capacity);
+                    flow.Offsets.EnsureCapacity(capacity);
+                }
+                AssignOrdinal(child, ordered, reversed, ref ordinal);
+                float x = 0, top = y;
+                bool floating = Floating(s);
+                float childWidth = columns && s.Flow?.SpanAll == true ? width : tracks.Width;
+                if (floating)
+                {
+                    Measure(child, ShrinkToFit(child, childWidth), height);
+                    float outer = Math.Max(0, b.Local.Width + s.MarginLeft + s.MarginRight);
+                    top = Math.Max(floats.LastTop, floats.Clear(y, s.Flow!.Clear));
+                    var band = floats.Fit(ref top, outer, ref _flowWork, floating: true);
+                    bool left = s.Flow.Float == FloatSide.Left;
+                    x = left ? band.Left : band.Right - outer;
+                    floats.Add(left, left ? x + outer : x, top, top + OuterHeight(b), y);
+                }
+                else
+                {
+                    top = floats.Clear(y, s.Flow?.Clear ?? FloatSide.None);
+                    if (floats.Active(top) && IsFormattingRoot(s))
+                    {
+                        float edges = s.MarginLeft + s.MarginRight;
+                        float required = s.WidthSize.Resolve(childWidth) is float w
+                            ? w + edges + (s.BorderBox ? 0 : s.PaddingLeft + s.PaddingRight) : edges + s.PaddingLeft + s.PaddingRight;
+                        var band = floats.Fit(ref top, required, ref _flowWork);
+                        x = band.Left;
+                        if (s.WidthSize.Unit == SizeUnit.Auto) childWidth = band.Right - x;
+                    }
+                    if (floats.Active(top) && !IsFormattingRoot(s) && CanWrap(child))
+                        WrapBlock(child, childWidth, height, floats, top);
+                    else Measure(child, childWidth, height);
+                    y = top + OuterHeight(b);
+                }
+                flow.Add(new() { Node = child, Height = floating ? 0 : OuterHeight(b) }, x, top, Layer(s));
+                if (containing && b.AbsolutePath && Position(s) == BoxPosition.Static)
+                    CollectAbsolute(id, child, flow, x, top);
+            }
+            if (columns)
+                y = ArrangeColumns(flow, tracks, definite ? height : null, style.Flow!.FillAuto);
+            else if (IsFormattingRoot(style) || id == _html || IsGrid(_boxes[box.Owner].Style.Display))
+                y = floats.Clear(y, FloatSide.Both);
+            float used = definite ? height : y;
+            if (hasPositioned || box.AbsolutePath) PlacePositioned(id, flow, width, used, definite);
+            FinishFragments(flow, y, used);
+        }
+        finally { _flowDepth--; }
+    }
+
+    private void AssignOrdinal(int child, bool ordered, bool reversed, ref int ordinal)
+    {
+        if (_dom.Tag(child) != "li") return;
+        if (ordered) ordinal = Integer(_dom.Attribute(child, "value")) ?? ordinal;
+        _boxes[child].Ordinal = ordinal;
+        ordinal = (int)Math.Clamp((long)ordinal + (reversed ? -1 : 1), int.MinValue, int.MaxValue);
+        _hasDeferred = _refreshVisible = true;
+    }
+}

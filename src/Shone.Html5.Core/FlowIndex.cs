@@ -57,7 +57,7 @@ internal class FlowIndex
         return left < first ? left : Crossing(2 * index + 1, mid, hi, from, first);
     }
 
-    internal VisibleRows Visible(float start, float end) => this is GridFlow ? new(this, start, end) : new(this, start - Overhang, end + Overhang);
+    internal VisibleRows Visible(float start, float end) => this is IndexedFlow ? new(this, start, end) : new(this, start - Overhang, end + Overhang);
 
     internal struct VisibleRows
     {
@@ -74,17 +74,19 @@ internal class FlowIndex
             _start = start;
             _first = Math.Max(flow.Prefix, flow.FirstVisible(start));
             _end = end;
-            _top = flow.Top(_first);
+            _top = flow.Horizontal ? 0 : flow.Top(_first);
         }
 
         public readonly VisibleRows GetEnumerator() => this;
         public bool MoveNext()
         {
-            if (_flow is GridFlow grid)
+            if (_flow is IndexedFlow indexed)
             {
-                _next = grid.Next(_next, _start, _end);
-                if (_next >= grid.Rows.Count) return false;
-                Current = (_next++, 0);
+                _next = indexed.Next(_next, _start, _end);
+                if (_next >= indexed.Rows.Count) return false;
+                int slot = _next++;
+                if (indexed is FragmentFlow fragments) slot = fragments.PaintSlot(slot);
+                Current = (slot, indexed.Top(slot));
                 return true;
             }
             if (_next < _flow.Prefix) { Current = (_next++, 0); return true; }
@@ -132,8 +134,11 @@ internal class FlowIndex
         for (int i = slot + 1; i <= Rows.Count; i += i & -i) _sums[i] += delta;
     }
 
+    internal float Left(int slot) => this is FragmentFlow fragments ? fragments.Offsets[slot].X : 0;
+
     internal float Top(int slot)
     {
+        if (this is FragmentFlow fragments) return fragments.Offsets[slot].Y;
         if (Horizontal) return 0;
         float result = 0;
         if (_sums is null)

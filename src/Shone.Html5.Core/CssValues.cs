@@ -12,8 +12,10 @@ internal sealed partial class CssCascade
     {
         Display, Width, Height, PaddingTop, PaddingRight, PaddingBottom, PaddingLeft,
         MarginTop, MarginRight, MarginBottom, MarginLeft, FontSize, LineHeight, Bold,
-        FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, Fixed, Left, Top, BorderBox,
-        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid, Count
+        FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, BorderBox,
+        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid,
+        Float, Clear, Position, Top, Right, Bottom, Left, ColumnCount, ColumnWidth, ColumnFill, ColumnSpan,
+        BreakBefore, BreakAfter, BreakInside, Count
     }
 
     private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor }
@@ -61,10 +63,9 @@ internal sealed partial class CssCascade
             Put(block, Property.SpacingY, rank, y);
             return;
         }
-        if (name is "padding" or "margin")
+        if (name is "padding" or "margin" or "inset")
         {
-            bool padding = name is "padding";
-            var first = padding ? Property.PaddingTop : Property.MarginTop;
+            var first = name switch { "padding" => Property.PaddingTop, "margin" => Property.MarginTop, _ => Property.Top };
             Span<Declaration> edges = stackalloc Declaration[4];
             int count = 0;
             if (wide != Unit.Px) edges[count++] = new() { Unit = wide };
@@ -80,6 +81,32 @@ internal sealed partial class CssCascade
             Put(block, first + 1, rank, edges[count > 1 ? 1 : 0]);
             Put(block, first + 2, rank, edges[count > 2 ? 2 : 0]);
             Put(block, first + 3, rank, edges[count == 4 ? 3 : count > 1 ? 1 : 0]);
+            return;
+        }
+        if (name is "columns")
+        {
+            Declaration count = new() { Unit = wide }, width = count;
+            if (wide == Unit.Px)
+            {
+                count = new() { Unit = Unit.Auto };
+                width = count;
+                int parts = 0;
+                foreach (var range in s.SplitAny(Whitespace))
+                {
+                    var token = s[range];
+                    if (token.IsEmpty) continue;
+                    if (++parts > 2) return;
+                    if (token is "auto") continue;
+                    if (Integer(token, out int n))
+                    {
+                        if (n < 1 || count.Unit != Unit.Auto) return;
+                        count = new() { Number = n };
+                    }
+                    else if (width.Unit != Unit.Auto || !Length(token, Property.ColumnWidth, out width)) return;
+                }
+            }
+            Put(block, Property.ColumnCount, rank, count);
+            Put(block, Property.ColumnWidth, rank, width);
             return;
         }
         if (name is "font")
@@ -119,9 +146,20 @@ internal sealed partial class CssCascade
             "opacity" => Property.Opacity,
             "transform" => Property.Transform,
             "overflow" => Property.Clip,
-            "position" => Property.Fixed,
+            "float" => Property.Float,
+            "clear" => Property.Clear,
+            "position" => Property.Position,
             "left" => Property.Left,
             "top" => Property.Top,
+            "right" => Property.Right,
+            "bottom" => Property.Bottom,
+            "column-count" => Property.ColumnCount,
+            "column-width" => Property.ColumnWidth,
+            "column-fill" => Property.ColumnFill,
+            "column-span" => Property.ColumnSpan,
+            "break-before" => Property.BreakBefore,
+            "break-after" => Property.BreakAfter,
+            "break-inside" => Property.BreakInside,
             "box-sizing" => Property.BorderBox,
             "table-layout" => Property.FixedTable,
             "border-collapse" => Property.Collapse,
@@ -169,7 +207,8 @@ internal sealed partial class CssCascade
                     value.Number = (int)Family(s);
                     break;
                 case Property.FixedTable or Property.Collapse or Property.CaptionBelow or Property.Vertical or Property.Align:
-                case Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Clip or Property.Fixed or Property.BorderBox:
+                case Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Clip or Property.Position or Property.BorderBox:
+                case Property.Float or Property.Clear or Property.ColumnFill or Property.ColumnSpan or Property.BreakBefore or Property.BreakAfter or Property.BreakInside:
                     int code = key switch
                     {
                         Property.FontStyle => s switch { "normal" => (int)FontStyle.Normal, "italic" => (int)FontStyle.Italic,
@@ -186,7 +225,7 @@ internal sealed partial class CssCascade
                             "table-column-group" => (int)BoxDisplay.ColumnGroup, "table-column" => (int)BoxDisplay.Column,
                             "table-header-group" => (int)BoxDisplay.HeaderGroup, "table-row-group" => (int)BoxDisplay.RowGroup,
                             "table-footer-group" => (int)BoxDisplay.FooterGroup, "table-row" => (int)BoxDisplay.Row,
-                            "table-cell" => (int)BoxDisplay.Cell, _ => -1
+                            "table-cell" => (int)BoxDisplay.Cell, "flow-root" => (int)BoxDisplay.FlowRoot, _ => -1
                         },
                         Property.FixedTable => s switch { "auto" => 0, "fixed" => 1, _ => -1 },
                         Property.Collapse => s switch { "separate" => 0, "collapse" => 1, _ => -1 },
@@ -197,11 +236,26 @@ internal sealed partial class CssCascade
                             "left" => (int)TextAlign.Left, "right" => (int)TextAlign.Right, "center" => (int)TextAlign.Center,
                             "justify" => (int)TextAlign.Justify, _ => -1 },
                         Property.Clip => s switch { "hidden" or "clip" or "scroll" or "auto" => 1, "visible" => 0, _ => -1 },
-                        Property.Fixed => s switch { "fixed" => 1, "static" => 0, _ => -1 },
+                        Property.Position => s switch { "static" => (int)BoxPosition.Static, "relative" => (int)BoxPosition.Relative,
+                            "absolute" => (int)BoxPosition.Absolute, "fixed" => (int)BoxPosition.Fixed,
+                            "sticky" => (int)BoxPosition.Sticky, _ => -1 },
+                        Property.Float => s switch { "none" => (int)FloatSide.None, "left" => (int)FloatSide.Left,
+                            "right" => (int)FloatSide.Right, _ => -1 },
+                        Property.Clear => s switch { "none" => (int)FloatSide.None, "left" => (int)FloatSide.Left,
+                            "right" => (int)FloatSide.Right, "both" => (int)FloatSide.Both, _ => -1 },
+                        Property.ColumnFill => s switch { "auto" => 1, "balance" => 0, _ => -1 },
+                        Property.ColumnSpan => s switch { "none" => 0, "all" => 1, _ => -1 },
+                        Property.BreakBefore or Property.BreakAfter => s switch { "auto" => 0, "column" => 1, _ => -1 },
+                        Property.BreakInside => s switch { "auto" => 0, "avoid" or "avoid-column" => 1, _ => -1 },
                         _ => s switch { "border-box" => 1, "content-box" => 0, _ => -1 }
                     };
                     if (code < 0) return;
                     value.Number = code;
+                    break;
+                case Property.ColumnCount:
+                    if (s is "auto") value.Unit = Unit.Auto;
+                    else if (!Integer(s, out int columns) || columns < 1) return;
+                    else value.Number = columns;
                     break;
                 default:
                     if (!Length(s, key, out value)) return;
@@ -647,10 +701,13 @@ internal sealed partial class CssCascade
         float.TryParse(s, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
             CultureInfo.InvariantCulture, out n) && float.IsFinite(n) && Math.Abs(n) <= 16_777_216;
 
+    private static bool Integer(ReadOnlySpan<char> s, out int value) =>
+        int.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
+
     private static bool Length(ReadOnlySpan<char> s, Property key, out Declaration result)
     {
         result = default;
-        if (s is "auto" && key is Property.Width or Property.Height or Property.Left or Property.Top or >= Property.MarginTop and <= Property.MarginLeft)
+        if (s is "auto" && key is Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.ColumnWidth or >= Property.MarginTop and <= Property.MarginLeft)
         {
             result.Unit = Unit.Auto;
             return true;
@@ -666,7 +723,7 @@ internal sealed partial class CssCascade
         else if (s.EndsWith("rem")) { scale = 16; s = s[..^3]; }
         else if (s.EndsWith("em")) { result.Unit = Unit.Em; s = s[..^2]; }
         else if (s.EndsWith("pt")) { scale = 96f / 72; s = s[..^2]; }
-        else if (s.EndsWith("%") && key is Property.Width or Property.Height or Property.FontSize or Property.LineHeight)
+        else if (s.EndsWith("%") && key is Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.FontSize or Property.LineHeight)
         {
             result.Unit = Unit.Fraction;
             s = s[..^1];
@@ -674,7 +731,7 @@ internal sealed partial class CssCascade
         else if (key == Property.LineHeight) result.Unit = Unit.Multiple;
         else unitless = true;
         if (!Number(s, out float raw) || (unitless && raw != 0)) return false;
-        if (raw < 0 && key is not (>= Property.MarginTop and <= Property.MarginLeft or Property.Left or Property.Top)) return false;
+        if (raw < 0 && key is not (>= Property.MarginTop and <= Property.MarginLeft or Property.Left or Property.Top or Property.Right or Property.Bottom)) return false;
         result.Number = result.Unit == Unit.Fraction ? raw / 100 : raw * scale;
         return true;
     }

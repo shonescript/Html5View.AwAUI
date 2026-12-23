@@ -35,6 +35,7 @@ internal sealed partial class CssCascade
             Boundary(replacement, ";{}") != replacement.Length) return cssText;
 
         var gridKey = InlineGridKey(name);
+        if (gridKey == GridKey.None && !replacement.IsEmpty && !ValidFlowValue(name, replacement)) return cssText;
         if (gridKey != GridKey.None && !replacement.IsEmpty)
         {
             var input = replacement;
@@ -73,6 +74,24 @@ internal sealed partial class CssCascade
         }
         Require(builder?.Length is not > MaxInlineLength);
         return builder?.ToString() ?? "";
+    }
+
+    // A rejected CSSOM assignment must leave the previous valid declaration in place.
+    private static bool ValidFlowValue(string name, ReadOnlySpan<char> text)
+    {
+        Span<char> key = stackalloc char[32];
+        int n = name.AsSpan().ToLowerInvariant(key);
+        if (n <= 0 || key[..n] is not ("float" or "clear" or "position" or "inset" or "left" or "right" or "top" or "bottom" or
+            "columns" or "column-count" or "column-width" or "column-fill" or "column-span" or "break-before" or "break-after" or "break-inside")) return true;
+        StripPriority(ref text);
+        Span<char> value = stackalloc char[512];
+        int size = text.ToLowerInvariant(value);
+        if (size <= 0) return false;
+        Span<Declaration> values = stackalloc Declaration[(int)Property.Count];
+        values.Clear();
+        ParseDeclaration(key[..n], value[..size], 0, values);
+        foreach (ref readonly var slot in values[(int)Property.Float..]) if (slot.Rank != 0) return true;
+        return false;
     }
 
     private static GridKey InlineGridKey(ReadOnlySpan<char> name)

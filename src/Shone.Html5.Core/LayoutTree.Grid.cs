@@ -9,7 +9,7 @@ internal sealed partial class LayoutTree
     private enum GridConstraint : byte { None, Area, Intrinsic, Stretch }
     private sealed class GridScratch
     {
-        internal readonly List<GridItem> Items = [];
+        internal readonly List<GridItem> Items = [], Positioned = [];
         internal readonly GridPlacement Placement = new();
         internal readonly GridAxis X = new(), Y = new();
     }
@@ -60,7 +60,7 @@ internal sealed partial class LayoutTree
             bool shrink = box.Style.Display == BoxDisplay.InlineGrid && box.Style.WidthSize.Unit == SizeUnit.Auto;
             x.Expand(style.Columns, shrink ? null : width, style.ColumnGap, box.Style.FontSize, style.JustifyContent);
             y.Expand(style.Rows, height, style.RowGap, box.Style.FontSize, style.AlignContent);
-            CollectGridItems(id, scratch.Items);
+            CollectGridItems(id, scratch.Items, scratch.Positioned);
             var items = CollectionsMarshal.AsSpan(scratch.Items);
             var placement = scratch.Placement;
             placement.Place(items, style, x.ExplicitCount, y.ExplicitCount);
@@ -88,10 +88,23 @@ internal sealed partial class LayoutTree
                 y.Initialize(placement.Rows, placement.RowOffset, style.AutoRows, items, false);
                 SizeGridRows(items, y, style, availableHeight, reuse: true);
             }
+            if (scratch.Positioned.Count > 0)
+            {
+                // Out-of-flow items never occupy a track or contribute to sizing.
+                scratch.Items.AddRange(scratch.Positioned);
+                items = CollectionsMarshal.AsSpan(scratch.Items);
+                items.Sort(CompareOrder);
+            }
             OrderLayers(items);
             flow.Begin(items.Length);
             float bottom = 0;
-            foreach (ref var item in items) bottom = Math.Max(bottom, PositionGridItem(id, ref item, style, x, y, flow));
+            foreach (ref var item in items)
+            {
+                float end = Position(_boxes[item.Id].Style) == BoxPosition.Absolute
+                    ? PlaceGridOverlay(id, item, scratch, width, height ?? naturalHeight, flow)
+                    : PositionGridItem(id, ref item, style, x, y, flow);
+                bottom = Math.Max(bottom, end);
+            }
             flow.Complete(y.Extent, bottom);
             return naturalHeight;
         }
@@ -99,6 +112,7 @@ internal sealed partial class LayoutTree
         {
             _gridDepth--;
             scratch.Items.Clear(); // never retain styles or paragraphs from a detached subtree
+            scratch.Positioned.Clear();
             if (scratch.Items.Capacity <= 65_536) _gridScratch = scratch;
         }
     }
@@ -142,7 +156,7 @@ internal sealed partial class LayoutTree
         }
     }
 
-    private void CollectGridItems(int id, List<GridItem> list)
+    private void CollectGridItems(int id, List<GridItem> list, List<GridItem> positioned)
     {
         bool ordered = _dom.Tag(id) == "ol";
         bool reversed = ordered && _dom.Attribute(id, "reversed") != null;
@@ -157,9 +171,16 @@ internal sealed partial class LayoutTree
             {
                 b.Inline = false;
                 b.Owner = id;
-                Measure(n, _viewport.Width, _viewport.Height);
+                MeasureFixed(n);
                 continue;
             }
+            if (Position(b.Style) == BoxPosition.Absolute)
+            {
+                if (Position(_boxes[id].Style) != BoxPosition.Static)
+                    positioned.Add(new() { Id = n, Sequence = list.Count + positioned.Count, Style = b.Style.Grid ?? GridStyle.Default });
+                continue;
+            }
+            b.Owner = id;
             bool anonymous = _dom.Tag(n) == "#text";
             if (anonymous && OnlyCollapsible(_dom.TextContent(n), b.Style.WhiteSpace)) continue;
             var style = b.Style.Grid ?? GridStyle.Default;
@@ -181,7 +202,7 @@ internal sealed partial class LayoutTree
                     if (_boxes[c].Style.Display != BoxDisplay.None && !_boxes[c].Style.Fixed) capacity++;
                 list.Capacity = capacity;
             }
-            list.Add(new() { Id = n, Sequence = list.Count, Style = style, Anonymous = anonymous });
+            list.Add(new() { Id = n, Sequence = list.Count + positioned.Count, Style = style, Anonymous = anonymous });
         }
         if (sortOrder) CollectionsMarshal.AsSpan(list).Sort(CompareOrder);
     }
@@ -344,6 +365,11 @@ internal sealed partial class LayoutTree
         float left = x.Start(item.Column) + s.MarginLeft + AlignOffset(horizontal, spaceX);
         float top = y.Start(item.Row) + s.MarginTop + (vertical == GridAlign.Baseline ? y.Baseline(item.Row) - item.Baseline :
             AlignOffset(vertical, spaceY));
+        if (s.Flow is { Position: BoxPosition.Relative } relative)
+        {
+            left += relative.Left.Resolve(width) ?? -relative.Right.Resolve(width) ?? 0;
+            top += relative.Top.Resolve(height) ?? -relative.Bottom.Resolve(height) ?? 0;
+        }
         if (b.Flow is TableFlow table) top += table.CaptionAbove;
         b.Local = new Rect(left, top, b.Local.Width, b.Local.Height);
         b.Owner = owner;
@@ -354,19 +380,54 @@ internal sealed partial class LayoutTree
         return range.Bottom;
     }
 
+    private float PlaceGridOverlay(int id, in GridItem item, GridScratch scratch, float width, float height, GridFlow flow)
+    {
+        ref readonly var parent = ref _boxes[id].Style;
+        ref var b = ref _boxes[item.Id];
+        var p = scratch.Placement;
+        var (left, w) = Area(scratch.X, item.Style.ColumnStart, item.Style.ColumnEnd, p.ColumnOffset, p.Columns,
+            -parent.PaddingLeft, width + parent.PaddingRight);
+        var (top, h) = Area(scratch.Y, item.Style.RowStart, item.Style.RowEnd, p.RowOffset, p.Rows,
+            -parent.PaddingTop, height + parent.PaddingBottom);
+        b.Owner = id;
+        b.Inline = false;
+        b.Slot = flow.Rows.Count;
+        var pt = MeasurePositioned(item.Id, w, h, Math.Max(0, -left), Math.Max(0, -top));
+        b.Local = new Rect(left + pt.X + b.Style.MarginLeft, top + pt.Y + b.Style.MarginTop, b.Local.Width, b.Local.Height);
+        var range = GridRange(b);
+        flow.AddItem(item.Id, range.Top, range.Bottom);
+        return range.Bottom;
+
+        static (float, float) Area(GridAxis axis, GridLine start, GridLine end, int offset, int count, float lo, float hi)
+        {
+            int a = Index(start), b = Index(end);
+            if (a >= 0 && end.Span) b = a + Math.Max(1, end.Number);
+            if (b >= 0 && start.Span) a = b - Math.Max(1, start.Number);
+            if (a >= 0 && b >= 0 && a > b) (a, b) = (b, a);
+            if (a >= 0 && a < count) lo = axis.Start(a);
+            if (b > 0 && b <= count && b != a) hi = axis.Start(b - 1) + axis.Size(b - 1, 1);
+            return (lo, Math.Max(0, hi - lo));
+
+            int Index(GridLine line) => line.Span || line.Name != null || line.Number == 0 ? -1 :
+                offset + (line.Number > 0 ? line.Number - 1 : axis.ExplicitCount + line.Number + 1);
+        }
+    }
+
     private static (float Top, float Bottom) GridRange(in Box b)
     {
         float extra = Overflow(b) - Math.Abs(b.Style.TranslateY);
         return (b.Local.Top + b.Style.TranslateY - extra, b.Local.Bottom + b.Style.TranslateY + extra);
     }
 
-    private void RefreshGridRun(GridFlow grid, int slot)
+    private void RefreshGridRun(IndexedFlow grid, int slot)
     {
         if ((uint)slot >= grid.Rows.Count) return;
+        var fragments = grid as FragmentFlow;
+        if (fragments != null) slot = fragments.Offsets[slot].Order;
         float top = float.PositiveInfinity, bottom = float.NegativeInfinity;
         for (int i = grid.RunStart(slot); i < grid.RunEnd(slot); i++)
         {
-            var range = GridRange(_boxes[grid.Rows[i].Node]);
+            var range = fragments == null ? GridRange(_boxes[grid.Rows[i].Node]) : FragmentRange(fragments, fragments.PaintSlot(i));
             top = Math.Min(top, range.Top);
             bottom = Math.Max(bottom, range.Bottom);
         }

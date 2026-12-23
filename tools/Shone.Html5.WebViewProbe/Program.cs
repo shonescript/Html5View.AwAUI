@@ -19,12 +19,13 @@ internal static class Program
         ProbeApplication.G3 = args is ["--g3"];
         ProbeApplication.Tables = args is ["--g4"];
         ProbeApplication.Grid = args is ["--g4-grid"];
+        ProbeApplication.Flow = args is ["--g4-flow"];
         try
         {
             if (args is ["--self-test"]) return FrameCheck.SelfTest();
-            if (args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"]))
+            if (args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"] or ["--g4-flow"]))
             {
-                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g4 | --g4-grid]");
+                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g4 | --g4-grid | --g4-flow]");
                 return 2;
             }
 
@@ -66,9 +67,10 @@ internal sealed class ProbeApplication : Application
     internal static bool G3 { get; set; }
     internal static bool Tables { get; set; }
     internal static bool Grid { get; set; }
-    internal static bool G4 => Tables || Grid;
-    internal static string G4Feature => Grid ? "Grid" : "table";
-    private static string Stage => Grid ? "G4 Grid" : Tables ? "G4" : "G3";
+    internal static bool Flow { get; set; }
+    internal static bool G4 => Tables || Grid || Flow;
+    internal static string G4Feature => Grid ? "Grid" : Flow ? "flow" : "table";
+    private static string Stage => Grid ? "G4 Grid" : Flow ? "G4 flow" : Tables ? "G4" : "G3";
     internal static bool InjectFaults { get; set; }
 
     internal static void ReportError(string message)
@@ -88,6 +90,7 @@ internal sealed class ProbeApplication : Application
         var (html, title) = (G3, G2) switch
         {
             _ when Grid => (G4GridFixture.Html, "G4 · WebView2 Grid"),
+            _ when Flow => (G4FlowFixture.Html, "G4 · WebView2 flow"),
             _ when Tables => (G4Fixture.Html, "G4 · WebView2 tables"),
             (true, _) => (G3Fixture.Html, "G3 · WebView2 semantics"),
             (_, not null) => (G2Fixture.Html, "G2 · WebView2 preflight"),
@@ -136,7 +139,9 @@ internal sealed class ProbeApplication : Application
         var window = new Window(new WindowOptions
         {
             Title = title, Size = new Size(1280, 900),
-            Resizable = false, ShowActivated = false
+            Resizable = false, ShowActivated = false,
+            // Match G2Window: do not shrink the logical client to the work area at high DPI.
+            Decorations = WindowDecorations.None, MinWidth = 1280, MinHeight = 900
         }) { Content = view };
         window.Opened += opened => _ = RunAsync(opened, view);
         window.Closed += _ => Fail("Probe window closed.");
@@ -150,7 +155,8 @@ internal sealed class ProbeApplication : Application
     {
         try
         {
-            var result = await controller.EvaluateScriptAsync("document.getElementById('out').textContent").ConfigureAwait(false);
+            var result = await controller.EvaluateScriptAsync(G4 ? "[document.getElementById('out').textContent,innerWidth,innerHeight,devicePixelRatio]" :
+                "document.getElementById('out').textContent").ConfigureAwait(false);
             if (!result.Succeeded || result.JsonResult is null) Fail($"{Stage} result unavailable: {result.ErrorMessage}");
             else if (!_messages.Writer.TryWrite(result.JsonResult)) Fail($"Could not deliver {Stage} result.");
         }
@@ -180,13 +186,22 @@ internal sealed class ProbeApplication : Application
             if (G3 || G4)
             {
                 string observed = await _messages.Reader.ReadAsync(ct).ConfigureAwait(false);
-                if (observed != "\"PASS\"") throw new InvalidDataException($"{Stage} #out: expected PASS, observed {observed}.");
+                if (!G4 && observed != "\"PASS\"") throw new InvalidDataException($"{Stage} #out: expected PASS, observed {observed}.");
                 if (G4)
                 {
+                    using var message = System.Text.Json.JsonDocument.Parse(observed);
+                    var data = message.RootElement;
+                    if (data[0].GetString() != "PASS") throw new InvalidDataException($"{Stage} #out: expected PASS, observed {observed}.");
+                    double dpr = data[3].GetDouble();
                     using var bitmap = await controller.CaptureSnapshotAsync(ct).ConfigureAwait(false)
                         ?? throw new InvalidDataException($"Missing WebView2 {G4Feature} snapshot.");
+                    Console.WriteLine($"{Stage} viewport={data[1]}x{data[2]} DPR={dpr} snapshot={bitmap.Width}x{bitmap.Height}");
+                    if (data[1].GetInt32() != 1280 || data[2].GetInt32() != 900 || !(dpr > 0) ||
+                        Math.Abs(bitmap.Width - 1280 * dpr) > 1 || Math.Abs(bitmap.Height - 900 * dpr) > 1)
+                        throw new InvalidDataException($"{Stage} snapshot and CSS viewport must match at the observed DPR.");
                     Color Sample(int x, int y) => bitmap.GetPixel(x * bitmap.Width / 1280, y * bitmap.Height / 900);
                     if (Grid) G4GridFixture.CheckPixels(Sample);
+                    else if (Flow) G4FlowFixture.CheckPixels(Sample);
                     else G4Fixture.CheckPixels(Sample);
                     Console.WriteLine($"G4 WebView2 {G4Feature} pixels PASS ({bitmap.Width}x{bitmap.Height}, not presentation).");
                 }

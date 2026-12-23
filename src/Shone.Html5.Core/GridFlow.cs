@@ -5,7 +5,14 @@ namespace Shone.Html5;
 // Grid slots stay in CSS paint order, NOT top order. Index vertical bounds over
 // contiguous runs of that sequence. This also handles dense packing, column flow,
 // negative offsets and tall items spanning into the viewport from distant rows.
-internal sealed class GridFlow : FlowIndex
+internal sealed class GridFlow : IndexedFlow
+{
+    internal bool Independent;
+}
+
+// Non-monotonic block fragments use the same index, with a separate mapping
+// from paint order to logical slots so inline ranges retain their owner.
+internal abstract class IndexedFlow : FlowIndex
 {
     private const int Run = 8;
     private struct Bounds
@@ -20,13 +27,17 @@ internal sealed class GridFlow : FlowIndex
 
     private Bounds[] _bounds = [];
     private int _base;
-    internal bool Independent;
 
     internal void Begin(int count)
     {
         Reset();
         Horizontal = true;
         Rows.EnsureCapacity(count);
+        BeginIndex(count);
+    }
+
+    protected void BeginIndex(int count)
+    {
         _base = count <= Run ? 0 : (int)BitOperations.RoundUpToPowerOf2((uint)((count + Run - 1) / Run));
         if (_bounds.Length < _base * 2) _bounds = new Bounds[_base * 2];
         _bounds.AsSpan(_base, _base).Fill(new Bounds { Top = float.PositiveInfinity, Bottom = float.NegativeInfinity });
@@ -34,9 +45,14 @@ internal sealed class GridFlow : FlowIndex
 
     internal void AddItem(int node, float top, float bottom)
     {
-        if (_base != 0) _bounds[_base + Rows.Count / Run].Include(top, bottom);
-        IncludeOverflow(-top);
+        Index(Rows.Count, top, bottom);
         Rows.Add(new() { Node = node });
+    }
+
+    internal void Index(int order, float top, float bottom)
+    {
+        if (_base != 0) _bounds[_base + order / Run].Include(top, bottom);
+        IncludeOverflow(-top);
     }
 
     internal void Complete(float height, float bottom)

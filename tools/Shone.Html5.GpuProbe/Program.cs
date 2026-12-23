@@ -20,14 +20,15 @@ internal static class Program
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (args is ["--g2"]) return G2Window.Run();
         bool grid = args is ["--g4-grid"];
-        bool g4 = grid || args is ["--g4"];
+        bool flow = args is ["--g4-flow"];
+        bool g4 = grid || flow || args is ["--g4"];
         if (!g4 && args.Any(arg => arg is not ("--software" or "--raw")))
         {
-            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2 | --g4 | --g4-grid");
+            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2 | --g4 | --g4-grid | --g4-flow");
             return 1;
         }
 
-        string title = grid ? "G4 Grid" : g4 ? "G4 tables" : "G1 B8 Canvas2D direct vs command buffer (encode + replay)";
+        string title = grid ? "G4 Grid" : flow ? "G4 flow" : g4 ? "G4 tables" : "G1 B8 Canvas2D direct vs command buffer (encode + replay)";
         Console.WriteLine($"{title}; offscreen={Width}x{Height} scale=1; no screen presentation or WebView comparison");
         Console.WriteLine($"OS={RuntimeInformation.OSDescription} arch={RuntimeInformation.ProcessArchitecture} runtime={Environment.Version}");
         try
@@ -53,7 +54,7 @@ internal static class Program
             {
                 if (d3d is null || driver != "hardware" || batch is not GpuRenderTarget gpu)
                     throw new InvalidOperationException("G4 requires a hardware D3D11 target.");
-                ProbeG4(gpu, grid);
+                ProbeG4(gpu, grid, flow);
                 if (d3d.IsSoftwareFallback) throw new InvalidOperationException(d3d.FallbackReason);
                 Console.WriteLine($"{title} PASS pixels=verified screen=unverified");
                 return 0;
@@ -213,14 +214,18 @@ internal static class Program
         }
     }
 
-    private static void ProbeG4(GpuRenderTarget target, bool grid)
+    private static void ProbeG4(GpuRenderTarget target, bool grid, bool flow)
     {
         const int columns = 40, rows = 25, pitch = 30;
         // Leave visible gutters in the Grid scene so the full-frame comparison checks every track.
-        int gap = grid ? 2 : 0, cell = pitch - gap;
-        string stage = grid ? "G4 Grid" : "G4";
+        int gap = grid || flow ? 2 : 0, cell = pitch - gap;
+        string stage = grid ? "G4 Grid" : flow ? "G4 flow" : "G4";
         string row = "<tr>" + string.Concat(Enumerable.Repeat("<td></td>", columns)) + "</tr>";
-        string dense = grid ? $$"""
+        string dense = flow ? $$"""
+            <!doctype html><style>body{margin:0}main{width:{{columns * pitch - gap}}px;columns:{{columns}};column-gap:{{gap}}px}
+            section{height:{{pitch}}px;break-inside:avoid;display:flow-root}i{float:left;width:100%;height:{{cell}}px;background:blue}</style>
+            <main>{{string.Concat(Enumerable.Repeat("<section><i></i></section>", columns * rows))}}</main>
+            """ : grid ? $$"""
             <!doctype html><style>body{margin:0}#tiles{display:grid;width:{{columns * pitch - gap}}px;gap:{{gap}}px;
             grid-template-columns:repeat({{columns}}, {{cell}}px);grid-auto-rows:{{cell}}px}#tiles div{background:blue}</style>
             <div id=tiles>{{string.Concat(Enumerable.Repeat("<div></div>", columns * rows))}}</div>
@@ -229,7 +234,7 @@ internal static class Program
             tr{height:{{cell}}px}td{padding:0;background:blue}</style>
             <table>{{string.Concat(Enumerable.Repeat(row, rows))}}</table>
             """;
-        Draw(grid ? G4GridFixture.Html : G4Fixture.Html, false);
+        Draw(grid ? G4GridFixture.Html : flow ? G4FlowFixture.Html : G4Fixture.Html, false);
         Draw(dense, true);
 
         void Draw(string html, bool solid)
@@ -258,7 +263,7 @@ internal static class Program
                 grouped += reader.GetRects().Length;
                 batches++;
             }
-            string scene = solid ? "dense stateBreak=none" : "mixed stateBreak=paint,text";
+            string scene = solid ? "dense stateBreak=none" : flow ? "mixed stateBreak=paint" : "mixed stateBreak=paint,text";
             Report($"{stage} {scene} blend=src-over backendBreak=unknown rects={singles + grouped} FillRect={singles} FillRects={batches}",
                 new Sample(list.CommandCount, listUs, allocated, stats));
             if (solid)
@@ -276,7 +281,8 @@ internal static class Program
                 int i = (y * Width + x) * 4;
                 return Color.FromRgba(pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]);
             }
-            if (grid) G4GridFixture.CheckPixels(SamplePixel);
+            if (flow) G4FlowFixture.CheckPixels(SamplePixel);
+            else if (grid) G4GridFixture.CheckPixels(SamplePixel);
             else G4Fixture.CheckPixels(SamplePixel);
             Console.WriteLine($"{stage} mixed #out=PASS keyPixels=verified");
         }

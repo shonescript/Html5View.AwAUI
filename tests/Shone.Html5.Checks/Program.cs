@@ -27,6 +27,14 @@ internal static class Program
                 G2Compare.Run(directory);
                 return 0;
             }
+            if (args is ["--g4-flow"])
+            {
+                using var doc = HtmlDocument.ParseTrusted(G4FlowFixture.Html);
+                doc.Layout(new TestTextEngine(), new Size(1280, 900));
+                doc.AdvanceFrame(0);
+                G4FlowChecks.Run(doc);
+                return 0;
+            }
             if (args is ["--g4-grid"])
             {
                 GridStyleChecks.Run();
@@ -61,6 +69,11 @@ internal static class Program
                 Console.WriteLine("G3 semantic objects and style PASS");
                 return 0;
             }
+            if (args is ["--bench-flow"])
+            {
+                G4FlowBench.Run();
+                return 0;
+            }
             if (args is ["--bench-grid"])
             {
                 GridBench.Run();
@@ -84,7 +97,7 @@ internal static class Program
                 G2Checks.Run();
                 return 0;
             }
-            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g4 | --g4-grid | --bench-grid | --bench-table | --bench-parse | --compare-g2 directory | --audit report-directory]");
+            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g4 | --g4-grid | --g4-flow | --bench-grid | --bench-table | --bench-flow | --bench-parse | --compare-g2 directory | --audit report-directory]");
             JauntChecks.Run();
             CheckCanvas();
             CheckViewport();

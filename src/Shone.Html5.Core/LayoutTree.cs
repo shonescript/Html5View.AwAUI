@@ -19,7 +19,7 @@ internal sealed partial class LayoutTree
         public FlowIndex? Flow;
         public int Owner, Slot, Ordinal;
         public float Available, AvailableHeight, DeferredExtent;
-        public bool Measured, Dirty, Inline;
+        public bool Measured, Dirty, Inline, Complex, AbsolutePath, Wrapped;
         public GridConstraint GridConstraint;
     }
 
@@ -121,7 +121,11 @@ internal sealed partial class LayoutTree
     {
         if (id == _html || id == _body || (uint)id < _boxes.Length &&
             _boxes[id].Style.Display is BoxDisplay.ColumnGroup or BoxDisplay.Column or BoxDisplay.Row) _fullDamage = true;
-        if (!_fullDamage && (uint)id < _boxes.Length) Damage(Bounds(id).Inflate(1));
+        if (!_fullDamage && (uint)id < _boxes.Length)
+        {
+            if (Slices(id) != null) _fullDamage = true;
+            else Damage(Bounds(id).Inflate(1));
+        }
     }
 
     internal void Image(int id, Bitmap? image)
@@ -150,10 +154,11 @@ internal sealed partial class LayoutTree
     private int FormattingDependency(int id)
     {
         int owner = id;
-        for (int p = id; p > 0; p = _dom.Parent(p))
+        for (int p = id; p >= 0; p = _dom.Parent(p))
         {
             ref readonly var style = ref _boxes[p].Style;
-            if (IsGrid(style.Display) || style.Display == BoxDisplay.Table) owner = p;
+            if (IsGrid(style.Display) || style.Display == BoxDisplay.Table || _boxes[p].Complex ||
+                _boxes[p].Flow is FragmentFlow || style.Flow?.Columns == true) owner = p;
             if (style.Fixed) break;
         }
         while (owner > 0 && _boxes[owner].Style.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid && !_boxes[owner].Style.Fixed)
@@ -170,7 +175,7 @@ internal sealed partial class LayoutTree
             id = _dom.Parent(id);
         }
         if (id < 0) return;
-        if (_hasTables || _hasGrids) id = FormattingDependency(id);
+        if (_hasTables || _hasGrids || _hasFragments) id = FormattingDependency(id);
         ref var box = ref _boxes[id];
         box.Dirty = true;
         _layout.Add(id);
@@ -192,20 +197,32 @@ internal sealed partial class LayoutTree
         var before = box.Style;
         var after = _css.Compute(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle());
         bool gridChild = parent >= 0 && IsGrid(_boxes[parent].Style.Display);
-        if (gridChild && after.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid && _dom.IsElement(id))
+        if (_all) box.Complex = box.AbsolutePath = false;
+        var position = Position(after);
+        bool floating = !gridChild && Floating(after);
+        if ((gridChild || floating || position is BoxPosition.Absolute or BoxPosition.Fixed) &&
+            after.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid && _dom.IsElement(id))
             after = after with { Display = after.Display == BoxDisplay.InlineGrid ? BoxDisplay.Grid : BoxDisplay.Block };
         if (_dom.Tag(parent) == "details" && _dom.Attribute(parent, "open") == null && !_dom.IsPrimarySummary(id))
             after = after with { Display = BoxDisplay.None };
+        if (parent >= 0 && (floating || position is BoxPosition.Relative or BoxPosition.Sticky or BoxPosition.Absolute))
+            MarkFlow(parent, position);
         _styles++;
         if (!_all && before != after)
         {
-            if (before.Display != after.Display || before.Fixed != after.Fixed)
+            if (_style.Count == 1 && _style.Contains(id) && _layout.Count == 0 && _subtrees.Count == 0 &&
+                box.Measured && !box.Inline && box.Owner == parent && parent > 0 &&
+                _boxes[parent].Flow is FragmentFlow { AtomicColumns: true } columns && (uint)box.Slot < columns.Rows.Count &&
+                columns.Rows[box.Slot].Node == id && before.HeightSize != after.HeightSize &&
+                (before with { HeightSize = after.HeightSize }) == after)
+                _columnHeightEdit = id;
+            if (before.Display != after.Display || Position(before) != position || Floating(before) != floating && !gridChild)
             {
                 box.Measured = false;
                 Invalidate(parent);
             }
             else if (GeometryKey(before) != GeometryKey(after) ||
-                before.Clip != after.Clip && gridChild)
+                before.Clip != after.Clip && (gridChild || _hasFragments))
             {
                 _fullDamage = true;
                 Invalidate(id);
@@ -225,7 +242,9 @@ internal sealed partial class LayoutTree
             }
             else ChangedPixels(id);
         }
-        bool cascade = descend || IsGrid(before.Display) != IsGrid(after.Display) ||
+        bool reanchor = !_all && Position(before) != position && box.AbsolutePath;
+        bool cascade = descend || reanchor || IsGrid(before.Display) != IsGrid(after.Display) ||
+            before.Flow != after.Flow && _css.FlowMayInherit ||
             _css.GridMayInherit && before.Grid != after.Grid ||
             before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
             before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.Bold != after.Bold ||
@@ -233,7 +252,8 @@ internal sealed partial class LayoutTree
             before.Align != after.Align || before.Vertical != after.Vertical || before.CaptionBelow != after.CaptionBelow ||
             before.Collapse != after.Collapse || before.SpacingX != after.SpacingX || before.SpacingY != after.SpacingY;
         if (cascade)
-            for (int child = _dom.FirstChild(id); child >= 0; child = _dom.NextSibling(child)) Resolve(child, descend);
+            for (int child = _dom.FirstChild(id); child >= 0; child = _dom.NextSibling(child)) Resolve(child, descend || reanchor);
+        if (reanchor) Invalidate(parent); // also invalidate a newly discovered outer containing block
     }
 
     // A geometry getter drains dirty dependencies, but never executes tasks or submits a frame.
@@ -241,6 +261,8 @@ internal sealed partial class LayoutTree
     {
         if (!_all && _style.Count == 0 && _layout.Count == 0) return;
         if (synchronous) _barriers++;
+        _flowWork = 8_000_000;
+        _columnHeightEdit = -1;
         if (_boxes.Length < _dom.Count) Array.Resize(ref _boxes, _dom.Count);
         // A blocking script can read geometry before <body> has been parsed.
         if (_all || _layout.Contains(0) || _layout.Contains(_html))
@@ -268,7 +290,8 @@ internal sealed partial class LayoutTree
                 if (!box.Dirty || !_dom.Connected(id)) continue;
                 if (CanUpdateGridText(id)) UpdateGridText(id);
                 else if (box.Style.Display == BoxDisplay.Cell && CanUpdateCell(id)) UpdateCell(id);
-                else if (id == 0 || box.Style.Fixed) Measure(id, _viewport.Width, _viewport.Height);
+                else if (box.Style.Fixed) MeasureFixed(id);
+                else if (id == 0) Measure(id, _viewport.Width, _viewport.Height);
                 else if (box.Measured && !box.Inline && box.Style.Display != BoxDisplay.None)
                 {
                     Measure(id, box.Available, box.AvailableHeight);
@@ -312,9 +335,9 @@ internal sealed partial class LayoutTree
         {
             ref var b = ref _boxes[id];
             var flow = _boxes[b.Owner].Flow;
-            if (flow is GridFlow grid)
+            if (flow is IndexedFlow indexed)
             {
-                RefreshGridRun(grid, b.Slot);
+                RefreshGridRun(indexed, b.Slot);
                 continue;
             }
             float value = Overflow(b);
@@ -349,7 +372,7 @@ internal sealed partial class LayoutTree
     private void Measure(int id, float available, float availableHeight, GridConstraint constraint = GridConstraint.None, TextLayout? shaped = null)
     {
         ref var box = ref _boxes[id];
-        if (!_all && box.Measured && !box.Dirty && box.Available == available && box.AvailableHeight == availableHeight && box.GridConstraint == constraint) return;
+        if (!_all && box.Measured && !box.Dirty && !box.Wrapped && box.Available == available && box.AvailableHeight == availableHeight && box.GridConstraint == constraint) return;
         box.GridConstraint = constraint;
         _layouts++;
         var s = box.Style;
@@ -367,7 +390,9 @@ internal sealed partial class LayoutTree
             MeasureTable(id, available, availableHeight, width, height);
             return;
         }
-        if (box.Flow is TableFlow || box.Flow is GridFlow && !IsGrid(s.Display)) box.Flow = null;
+        if (box.Flow is TableFlow || box.Flow is GridFlow && !IsGrid(s.Display) ||
+            box.Flow is FragmentFlow && !box.Complex && s.Flow?.Columns != true) box.Flow = null;
+        box.Wrapped = false;
         string tag = _dom.Tag(id);
         bool replaced = tag is "canvas" or "img";
         if (replaced)
@@ -388,14 +413,16 @@ internal sealed partial class LayoutTree
         if (!replaced && IsGrid(s.Display))
         {
             float content = MeasureGrid(id, ref inner, height.HasValue ? childHeight : null, availableHeight);
-            box.Local = new Rect(s.MarginLeft + (s.Fixed ? s.Left : 0), s.MarginTop + (s.Fixed ? s.Top : 0),
+            box.Local = new Rect(s.MarginLeft, s.MarginTop,
                 inner + px, (height.HasValue ? childHeight : content) + py);
             return;
         }
         int leaf = _dom.FirstChild(id);
         // A definite-height block with exactly one text node has no element descendants
         // whose geometry depends on shaping. Account for potential overflow even when offscreen.
-        if (shaped != null)
+        if (!replaced && leaf >= 0 && (box.Complex || s.Flow?.Columns == true))
+            BuildFragments(id, inner, childHeight, height.HasValue);
+        else if (shaped != null)
         {
             shaped.Layout(inner);
             var flow = box.Flow ??= new FlowIndex();
@@ -415,7 +442,7 @@ internal sealed partial class LayoutTree
         else box.Flow = null;
         float h = height.HasValue ? childHeight : box.Flow?.Total ?? 0;
         if (!height.HasValue && tag == "li" && s.Marker != MarkerType.None) h = Math.Max(h, s.LineHeight);
-        box.Local = new Rect(s.MarginLeft + (s.Fixed ? s.Left : 0), s.MarginTop + (s.Fixed ? s.Top : 0), inner + px, h + py);
+        box.Local = new Rect(s.MarginLeft, s.MarginTop, inner + px, h + py);
     }
 
     private bool _forceEager;
@@ -469,13 +496,18 @@ internal sealed partial class LayoutTree
         foreach (var (i, offset) in flow.Visible(-y, _viewport.Height - y))
         {
             var row = flow.Rows[i];
-            if (row.Inline == null) Reveal(row.Node, y + offset);
+            if (row.Inline == null) Reveal(row.Node, y + offset + StickyShift(row.Node, flow, offset, y));
             else foreach (int obj in row.Inline.Objects) Reveal(obj, y + offset);
         }
     }
 
     private void BuildRows(int id, float width, float height)
     {
+        if (_boxes[id].Complex || _boxes[id].Style.Flow?.Columns == true)
+        {
+            BuildFragments(id, width, height, _boxes[id].Style.HeightSize.Unit != SizeUnit.Auto);
+            return;
+        }
         var flow = _boxes[id].Flow ??= new FlowIndex();
         flow.Reset();
         bool ordered = _dom.Tag(id) == "ol";
@@ -491,18 +523,17 @@ internal sealed partial class LayoutTree
             if (b.Style.Fixed)
             {
                 b.Inline = false;
-                Measure(child, _viewport.Width, _viewport.Height);
+                MeasureFixed(child);
+            }
+            else if (Position(b.Style) == BoxPosition.Absolute)
+            {
+                // Its containing block places it once the in-flow height is known.
+                b.Inline = false;
             }
             else if (b.Style.Display >= BoxDisplay.Block)
             {
                 b.Inline = false;
-                if (_dom.Tag(child) == "li")
-                {
-                    if (ordered) ordinal = Integer(_dom.Attribute(child, "value")) ?? ordinal;
-                    b.Ordinal = ordinal;
-                    ordinal = (int)Math.Clamp((long)ordinal + (reversed ? -1 : 1), int.MinValue, int.MaxValue);
-                    _hasDeferred = _refreshVisible = true;
-                }
+                AssignOrdinal(child, ordered, reversed, ref ordinal);
                 Measure(child, width, height);
                 flow.IncludeOverflow(Overflow(b));
                 flow.Rows.Add(new() { Node = child, Height = OuterHeight(b) });

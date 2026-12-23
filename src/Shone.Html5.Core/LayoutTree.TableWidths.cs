@@ -107,7 +107,7 @@ internal sealed partial class LayoutTree
         for (int n = _dom.FirstChild(parent); n >= 0; n = _dom.NextSibling(n))
         {
             ref readonly var s = ref _boxes[n].Style;
-            if (s.Fixed || s.Display == BoxDisplay.None) continue;
+            if (Position(s) is BoxPosition.Absolute or BoxPosition.Fixed || s.Display == BoxDisplay.None) continue;
             float lo, hi;
             if (_dom.Tag(n) == "#text")
             {
