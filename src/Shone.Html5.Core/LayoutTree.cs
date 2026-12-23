@@ -30,7 +30,7 @@ internal sealed partial class LayoutTree
     private readonly HashSet<int> _style = [], _subtrees = [], _layout = [], _fixed = [];
     private CssCascade _css;
     private Box[] _boxes;
-    private bool _all = true, _newSheet, _hasDeferred, _refreshVisible;
+    private bool _all = true, _newSheet, _hasDeferred, _refreshVisible, _hasResolved;
     private int _body, _html;
     private Size _viewport;
     private const int MaxPseudoTextPerLayout = 1_048_576;
@@ -53,9 +53,9 @@ internal sealed partial class LayoutTree
         _canvas = canvas;
         _viewport = viewport;
         Dpr = dpr;
-        _css = new(dom);
-        _css.UpdateMedia(Media);
         _boxes = new Box[dom.Count];
+        _css = new(dom, ContainerStyleAt);
+        _css.UpdateMedia(Media);
         dom.Attached += id =>
         {
             if (_all || !dom.Connected(id)) return;
@@ -67,6 +67,8 @@ internal sealed partial class LayoutTree
         dom.StyleSheetsChanged += () => _newSheet = _all = true;
         dom.Changed += Changed;
     }
+
+    private BoxStyle ContainerStyleAt(int id) => (uint)id < _boxes.Length ? _boxes[id].Style : default;
 
     private void MarkMoved(int id)
     {
@@ -164,7 +166,13 @@ internal sealed partial class LayoutTree
         if (!_fullDamage && (uint)id < _boxes.Length)
         {
             if (Slices(id) != null) _fullDamage = true;
-            else Damage(Bounds(id).Inflate(1));
+            else
+            {
+                var bounds = Bounds(id);
+                var shadow = _boxes[id].Style.Shadow;
+                if (shadow.Enabled) bounds = bounds.Union(new Rect(bounds.X + shadow.X, bounds.Y + shadow.Y, bounds.Width, bounds.Height));
+                Damage(bounds.Inflate(1));
+            }
         }
     }
 
@@ -228,7 +236,8 @@ internal sealed partial class LayoutTree
 
     private static BoxStyle GeometryKey(BoxStyle style) => style with
     {
-        Foreground = default, Background = default, Decoration = default, Opacity = 1, TranslateX = 0, TranslateY = 0, Overflow = default
+        Foreground = default, Background = default, Decoration = default, Shadow = default, Opacity = 1,
+        TranslateX = 0, TranslateY = 0, TransitionProperties = 0, TransitionDuration = 0, Overflow = default
     };
 
     private void Resolve(int id, bool descend)
@@ -237,6 +246,7 @@ internal sealed partial class LayoutTree
         ref var box = ref _boxes[id];
         var before = box.Style;
         var after = _css.Compute(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle(), out bool variablesChanged);
+        after = TransitionStyle(id, before, after);
         descend |= variablesChanged;
         if (box.Measured && after.Flow?.Edges is { } edges)
         {
@@ -308,6 +318,7 @@ internal sealed partial class LayoutTree
         bool reanchor = !_all && Position(before) != position && box.AbsolutePath;
         bool cascade = descend || reanchor || before.Overflow != after.Overflow || IsGrid(before.Display) != IsGrid(after.Display) || IsFlex(before.Display) != IsFlex(after.Display) ||
             before.Flow != after.Flow && _css.FlowMayInherit ||
+            before.ContainerInline != after.ContainerInline || before.WidthSize != after.WidthSize ||
             _css.GridMayInherit && before.Grid != after.Grid ||
             before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
             before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.Bold != after.Bold ||
@@ -336,12 +347,13 @@ internal sealed partial class LayoutTree
         }
         if (_all)
         {
-            if (_newSheet) { _dom.CollectStyleSheets(); _css = new(_dom); _css.UpdateMedia(Media); _newSheet = false; }
+            if (_newSheet) { _dom.CollectStyleSheets(); _css = new(_dom, ContainerStyleAt); _css.UpdateMedia(Media); _newSheet = false; }
             _fixed.Clear();
             _refreshVisible = true;
             Resolve(0, true);
             Measure(0, _viewport.Width, _viewport.Height);
             _all = false;
+            _hasResolved = true;
             _fullDamage = true;
         }
         else

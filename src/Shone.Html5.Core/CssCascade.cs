@@ -31,9 +31,12 @@ internal sealed partial class CssCascade
     internal int AdjacentDepth { get; private set; }
     private readonly record struct Test(string Name, char Op, string Value, bool Negated = false);
 
-    internal CssCascade(DomTree dom)
+    private readonly Func<int, BoxStyle> _containerStyleAt;
+
+    internal CssCascade(DomTree dom, Func<int, BoxStyle> containerStyleAt)
     {
         _dom = dom;
+        _containerStyleAt = containerStyleAt;
         string sheet = dom.StyleText;
         Require(sheet.Length <= 2_097_152);
         ReadOnlySpan<char> css = WithoutComments(sheet);
@@ -59,7 +62,11 @@ internal sealed partial class CssCascade
             if (selectors.IsEmpty) continue;
             if (selectors[0] == '@')
             {
-                if (!inMedia) ParseMedia(selectors, body, block, ref order);
+                if (!inMedia)
+                {
+                    if (selectors.StartsWith("@media", StringComparison.OrdinalIgnoreCase)) ParseMedia(selectors, body, block, ref order);
+                    else if (selectors.StartsWith("@container", StringComparison.OrdinalIgnoreCase)) ParseContainer(selectors, body, block, ref order);
+                }
                 continue;
             }
             if (HasTopLevelBrace(body))
@@ -324,7 +331,7 @@ internal sealed partial class CssCascade
     {
         foreach (var rule in rules)
         {
-            if (rule.Target != PseudoTarget.None || !MediaActive(rule.Rank)) continue;
+            if (rule.Target != PseudoTarget.None || !MediaActive(rule.Rank) || !ContainerActive(rule.Rank, id)) continue;
             if (!Matches(_dom, rule.Parts, id, ref budget)) continue;
             Apply(rule.Values, rule.Rank, winners);
             if (rule.Variables != null) work.Add(rule.Variables, rule.Rank);

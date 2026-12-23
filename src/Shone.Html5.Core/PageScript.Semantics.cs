@@ -44,6 +44,7 @@ internal sealed partial class PageScript
           }
           class HTMLMetaElement extends HTMLElement {}
           class HTMLStyleElement extends HTMLElement {}
+          class HTMLInputElement extends HTMLElement {}
           class HTMLTextAreaElement extends HTMLElement {}
           class HTMLOptionElement extends HTMLElement {}
 
@@ -57,7 +58,7 @@ internal sealed partial class PageScript
             time: HTMLTimeElement, data: HTMLDataElement, q: HTMLQuoteElement, blockquote: HTMLQuoteElement,
             ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement,
             a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement,
-            textarea: HTMLTextAreaElement, option: HTMLOptionElement
+            input: HTMLInputElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement
           });
           function elementPrototype(tag, id) {
             if (host.svg(id)) return tag === 'svg' ? SVGSVGElement.prototype : SVGElement.prototype;
@@ -190,15 +191,18 @@ internal sealed partial class PageScript
           semanticStringAttribute(HTMLStyleElement, 'media');
           semanticProperty(HTMLOptionElement, 'value', id => host.attr(id, 'value') ?? host.text(id),
             (id, value) => host.setAttr(id, 'value', semanticString(value)));
-          const textAreaValues = new Map();
-          semanticProperty(HTMLTextAreaElement, 'value', id => textAreaValues.has(id) ? textAreaValues.get(id) : host.text(id),
-            (id, value) => textAreaValues.set(id, semanticString(value)));
+          for (const type of [HTMLInputElement, HTMLTextAreaElement]) {
+            semanticProperty(type, 'value', id => host.formValue(id),
+              (id, value) => host.setFormValue(id, semanticString(value)));
+            semanticProperty(type, 'defaultValue', id => host.formDefaultValue(id),
+              (id, value) => host.setFormDefaultValue(id, semanticString(value)));
+          }
 
           for (const type of [SVGElement, SVGSVGElement, HTMLElement, HTMLHtmlElement, HTMLHeadElement, HTMLBodyElement, HTMLDivElement,
             HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement, HTMLBRElement, HTMLHRElement,
             HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
             HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement,
-            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLTextAreaElement, HTMLOptionElement]) {
+            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLInputElement, HTMLTextAreaElement, HTMLOptionElement]) {
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           }
         """;

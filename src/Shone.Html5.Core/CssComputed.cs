@@ -84,6 +84,13 @@ internal sealed partial class CssCascade
             Unit.Inherit => parent.Background,
             _ => bg.Color
         };
+        ref readonly var shadowValue = ref values[(int)Property.BoxShadow];
+        BoxShadow shadow = shadowValue.Unit switch
+        {
+            Unit.Inherit => parent.Shadow,
+            Unit.Px when shadowValue.Rank != 0 => new(shadowValue.Number, shadowValue.Y, shadowValue.Color, true),
+            _ => default
+        };
         var transform = values[(int)Property.Transform];
         FlowStyle? flow = _mayHaveFlow ? Flow(values, parent.Flow, font) : null;
         var edges = _mayHaveEdges ? Edges(values, parent.Flow?.Edges, font, foreground) : null;
@@ -119,7 +126,7 @@ internal sealed partial class CssCascade
             SpacingX = Scalar(values, Property.SpacingX, tag == "table" ? 2 : parent.SpacingX, parent.SpacingX, em: font),
             SpacingY = Scalar(values, Property.SpacingY, tag == "table" ? 2 : parent.SpacingY, parent.SpacingY, em: font),
             Marker = (MarkerType)Scalar(values, Property.Marker, (int)marker, (int)parent.Marker, (int)MarkerType.Disc),
-            FontSize = font, LineHeight = line, LineScale = lineScale, Bold = bold, Foreground = foreground, Background = background,
+            FontSize = font, LineHeight = line, LineScale = lineScale, Bold = bold, Foreground = foreground, Background = background, Shadow = shadow,
             FontStyle = (FontStyle)Scalar(values, Property.FontStyle, (int)style, (int)parent.FontStyle),
             Family = (GenericFamily)Scalar(values, Property.Family, (int)family, (int)parent.Family),
             WhiteSpace = (WhiteSpace)Scalar(values, Property.WhiteSpace, (int)space, (int)parent.WhiteSpace),
@@ -127,8 +134,11 @@ internal sealed partial class CssCascade
             Opacity = Scalar(values, Property.Opacity, 1, parent.Opacity, 1),
             TranslateX = transform.Unit == Unit.Inherit ? parent.TranslateX : transform.Number,
             TranslateY = transform.Unit == Unit.Inherit ? parent.TranslateY : transform.Y,
+            TransitionProperties = (byte)Scalar(values, Property.TransitionProperty, 0, 0),
+            TransitionDuration = Scalar(values, Property.TransitionDuration, 0, 0),
             Overflow = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.Overflow), Flow = flow,
-            BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table")
+            BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table"),
+            ContainerInline = Scalar(values, Property.ContainerType, 0, 0) != 0
         };
     }
 
@@ -141,7 +151,7 @@ internal sealed partial class CssCascade
     private FlowStyle? Flow(ReadOnlySpan<Declaration> values, FlowStyle? parent, float em)
     {
         int specified = 0;
-        for (var key = Property.Float; key < Property.BorderTop; key++)
+        for (var key = Property.Float; key < Property.TransitionProperty; key++)
         {
             ref readonly var declaration = ref values[(int)key];
             if (declaration.Rank == 0) continue;

@@ -196,7 +196,7 @@ internal sealed partial class LayoutTree
         int leaf = _dom.FirstChild(id);
         if (leaf < 0 || _dom.NextSibling(leaf) >= 0 || _dom.Tag(leaf) != "#text" ||
             b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { } paragraph ||
-            !style.Foreground.IsOpaque || !System.Text.Ascii.IsValid(_dom.TextContent(leaf))) return false;
+            !style.Foreground.IsOpaque || style.Shadow.Enabled || !System.Text.Ascii.IsValid(_dom.TextContent(leaf))) return false;
         Fill(dc, rect, Color.Lerp(_backdrop, style.Background, style.Opacity));
         Flush(dc);
         paragraph.Layout.Paint(dc, new Point(rect.X + style.PaddingLeft, rect.Y + style.PaddingTop),
@@ -231,7 +231,9 @@ internal sealed partial class LayoutTree
         ref readonly var s = ref box.Style;
         if (s.Display is BoxDisplay.None or BoxDisplay.Column or BoxDisplay.ColumnGroup) return;
         var rect = box.Local.Offset(originX + s.TranslateX, originY + s.TranslateY);
-        if (!rect.Intersects(clip) && (s.Clip || box.Flow == null)) return;
+        var paintBounds = s.Shadow.Enabled
+            ? rect.Union(new Rect(rect.X + s.Shadow.X, rect.Y + s.Shadow.Y, rect.Width, rect.Height)) : rect;
+        if (!paintBounds.Intersects(clip) && (s.Clip || box.Flow == null)) return;
         if (s.Display == BoxDisplay.Cell && _boxes[box.Owner].Flow is { Horizontal: true }) CellBackdrop(dc, box, rect);
         if (s.Opacity <= 0) return;
         bool layer = s.Opacity < 1;
@@ -242,6 +244,8 @@ internal sealed partial class LayoutTree
             Flush(dc);
             dc.PushLayer(new LayerOptions(s.Opacity));
         }
+        if (s.Shadow.Enabled && s.Display is not (BoxDisplay.Row or BoxDisplay.RowGroup or BoxDisplay.HeaderGroup or BoxDisplay.FooterGroup))
+            Fill(dc, new Rect(rect.X + s.Shadow.X, rect.Y + s.Shadow.Y, rect.Width, rect.Height), s.Shadow.Color);
         if (id != CanvasBackground && !s.Background.IsTransparent && s.Display is not (BoxDisplay.Row or BoxDisplay.RowGroup or BoxDisplay.HeaderGroup or BoxDisplay.FooterGroup))
         {
             _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);

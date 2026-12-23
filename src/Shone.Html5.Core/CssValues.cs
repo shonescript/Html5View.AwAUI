@@ -13,10 +13,10 @@ internal sealed partial class CssCascade
         Display, Width, Height, PaddingTop, PaddingRight, PaddingBottom, PaddingLeft,
         MarginTop, MarginRight, MarginBottom, MarginLeft, FontSize, LineHeight, Bold,
         FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, BorderBox,
-        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid,
+        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid, ContainerType,
         Float, Clear, Position, Top, Right, Bottom, Left, ColumnCount, ColumnWidth, ColumnFill, ColumnSpan,
         BreakBefore, BreakAfter, BreakInside, MinWidth, MinHeight, MaxWidth, MaxHeight,
-        BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, Count
+        TransitionProperty, TransitionDuration, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, BoxShadow, Count
     }
 
     private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor }
@@ -115,6 +115,14 @@ internal sealed partial class CssCascade
             Put(block, Property.ColumnWidth, rank, width);
             return;
         }
+        if (name is "container-type")
+        {
+            if (wide == Unit.Px && s is "inline-size" or "normal")
+                Put(block, Property.ContainerType, rank, new() { Number = s == "inline-size" ? 1 : 0, Unit = Unit.Px });
+            else if (wide != Unit.Px)
+                Put(block, Property.ContainerType, rank, new() { Unit = wide });
+            return;
+        }
         if (name is "font")
         {
             Declaration size = new() { Unit = wide }, height = size, weight = size, style = size, family = size;
@@ -131,6 +139,7 @@ internal sealed partial class CssCascade
             "display" => Property.Display,
             "width" => Property.Width,
             "height" => Property.Height,
+            "container-type" => Property.ContainerType,
             "min-width" => Property.MinWidth, "min-height" => Property.MinHeight,
             "max-width" => Property.MaxWidth, "max-height" => Property.MaxHeight,
             "border-top-width" => Property.BorderTop, "border-right-width" => Property.BorderRight,
@@ -153,6 +162,9 @@ internal sealed partial class CssCascade
             "list-style-type" or "list-style" => Property.Marker,
             "color" => Property.Foreground,
             "background" or "background-color" => Property.Background,
+            "box-shadow" => Property.BoxShadow,
+            "transition-property" => Property.TransitionProperty,
+            "transition-duration" => Property.TransitionDuration,
             "opacity" => Property.Opacity,
             "transform" => Property.Transform,
             "overflow" or "overflow-y" => Property.Clip,
@@ -187,6 +199,15 @@ internal sealed partial class CssCascade
                 case Property.Foreground or Property.Background:
                     if (s is "currentcolor") value.Unit = Unit.CurrentColor;
                     else if (!TryColor(s, out value.Color)) return;
+                    break;
+                case Property.BoxShadow:
+                    if (!Shadow(s, out value)) return;
+                    break;
+                case Property.TransitionProperty:
+                    if (!TransitionProperties(s, out value.Number)) return;
+                    break;
+                case Property.TransitionDuration:
+                    if (!TransitionDuration(s, out value.Number)) return;
                     break;
                 case Property.Transform:
                     if (!Translate(s, out value.Number, out value.Y)) return;
@@ -737,6 +758,33 @@ internal sealed partial class CssCascade
     private static bool Integer(ReadOnlySpan<char> s, out int value) =>
         int.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
 
+    private static bool Shadow(ReadOnlySpan<char> s, out Declaration result)
+    {
+        result = default;
+        if (s is "none") { result.Unit = Unit.Initial; return true; }
+        Span<Range> parts = stackalloc Range[4];
+        int count = 0;
+        foreach (var range in s.SplitAny(Whitespace))
+        {
+            if (s[range].IsEmpty) continue;
+            if (count == parts.Length) return false;
+            parts[count++] = range;
+        }
+        // Deliberately accept only two bounded offsets and a single solid color.
+        // Blur, spread, inset, multiple shadows and whitespace-bearing colors are unsupported.
+        if (count != 3 || !ShadowOffset(s[parts[0]], out float x) || !ShadowOffset(s[parts[1]], out float y) ||
+            Math.Abs(x) > 128 || Math.Abs(y) > 128 || !TryColor(s[parts[2]], out var color)) return false;
+        result = new() { Number = x, Y = y, Color = color };
+        return true;
+    }
+
+    private static bool ShadowOffset(ReadOnlySpan<char> token, out float value)
+    {
+        bool pixels = token.EndsWith("px");
+        if (pixels) token = token[..^2];
+        return Number(token, out value) && (pixels || value == 0);
+    }
+
     private static bool Length(ReadOnlySpan<char> s, Property key, out Declaration result)
     {
         result = default;
@@ -877,6 +925,37 @@ internal sealed partial class CssCascade
 
         static bool Pixels(ReadOnlySpan<char> s, out float n) => s.EndsWith("px")
             ? Number(s[..^2], out n) : Number(s, out n) && n == 0;
+    }
+
+    private static bool TransitionProperties(ReadOnlySpan<char> s, out float mask)
+    {
+        mask = 0;
+        if (s is "none") return true;
+        foreach (var range in s.Split(','))
+        {
+            var token = s[range].Trim();
+            if (token is "opacity") mask |= 1;
+            else if (token is "transform") mask |= 2;
+            else return false;
+        }
+        return mask != 0;
+    }
+
+    private static bool TransitionDuration(ReadOnlySpan<char> s, out float milliseconds)
+    {
+        milliseconds = 0;
+        if (s.EndsWith("ms"))
+        {
+            if (!Number(s[..^2], out milliseconds)) return false;
+        }
+        else if (s.EndsWith("s"))
+        {
+            if (!Number(s[..^1], out float seconds)) return false;
+            milliseconds = seconds * 1000;
+        }
+        else return false;
+        if (!float.IsFinite(milliseconds) || milliseconds < 0 || milliseconds > 2000) return false;
+        return true;
     }
 
     private static bool Channel(ReadOnlySpan<char> s, float max, out float n)

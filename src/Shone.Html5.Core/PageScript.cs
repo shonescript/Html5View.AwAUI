@@ -35,9 +35,11 @@ internal sealed partial class PageScript : IDisposable
 
     internal PageScript(DomTree dom, Func<int, Rect> geometry, PageCanvas canvas, Action requestFrame,
         Action<float> scrollTo, Func<float> scrollY, Action<double?>? requestTask, MediaViewport viewport,
-        LayoutTree layout, Action<int> activate)
+        LayoutTree layout, Action<int> activate,
+        Func<string, string, string, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? fetchRequest = null)
     {
         _imageDom = dom;
+        _startFetch = fetchRequest;
         _requestFrame = requestFrame;
         _requestTask = requestTask;
         var engine = _engine = new JsEngine(new JsEngineOptions
@@ -57,6 +59,14 @@ internal sealed partial class PageScript : IDisposable
             BindInteraction(engine, dom, layout, activate);
             BindImages(engine, dom);
             BindTables(engine, dom);
+            engine.SetFunction("__page_fetch", (ref JsCallContext c) =>
+            {
+                if (c.ArgumentCount != 5 || !c[3].IsFunction || !c[4].IsFunction)
+                    throw c.TypeError("Invalid fetch request.");
+                QueueFetchRequest(c.GetString(0)!, c.GetString(1)!, c.GetString(2)!,
+                    JsFunction.FromValue(engine, c[3]), JsFunction.FromValue(engine, c[4]));
+                return default;
+            });
             engine.SetFunction<string, int>("__page_element", dom.CreateElement);
             engine.SetFunction<string, int>("__page_textNode", dom.CreateText);
             engine.SetFunction<int, int>("__page_parent", dom.Parent);
@@ -66,6 +76,10 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<int, string>("__page_tag", dom.Tag);
             engine.SetFunction<int, bool>("__page_connected", dom.Connected);
             engine.SetFunction<int, string>("__page_text", dom.TextContent);
+            engine.SetFunction<int, string>("__page_formValue", dom.FormValue);
+            engine.SetFunction<int, string, JsValue>("__page_setFormValue", (id, value) => { dom.SetFormValue(id, value); return default; });
+            engine.SetFunction<int, string>("__page_formDefaultValue", dom.FormDefaultValue);
+            engine.SetFunction<int, string, JsValue>("__page_setFormDefaultValue", (id, value) => { dom.SetFormDefaultValue(id, value); return default; });
             engine.SetFunction<int, string, JsValue>("__page_setText", (id, text) => { dom.SetText(id, text); return default; });
             engine.SetFunction<int, int, JsValue>("__page_append", (id, child) => { dom.Append(id, child); return default; });
             engine.SetFunction<int, int, int, JsValue>("__page_insert", (id, child, before) =>
@@ -269,6 +283,8 @@ internal sealed partial class PageScript : IDisposable
         CheckOwner();
         _pending.Clear();
         _snapshot.Clear();
+        _fetches.Clear();
+        _fetchCompletions.Clear();
         _tasks.Clear();
         _toggles?.Clear();
         _delivering?.Clear();
@@ -609,7 +625,7 @@ internal sealed partial class PageScript : IDisposable
             removeEventListener: EventTarget.prototype.removeEventListener.bind(globalThis),
             dispatchEvent: EventTarget.prototype.dispatchEvent.bind(globalThis)
           });
-        """ + HandlerBindings + MediaBindings + ObserverBindings + """
+        """ + HandlerBindings + MediaBindings + ObserverBindings + URLBlobBindings + FetchBindings + """
           Object.defineProperty(globalThis, 'scrollY', { get: host.scrollY });
           return (type, id, deltaY) => {
             if (type === 'DOMContentLoaded') readyState = 'interactive';

@@ -22,6 +22,7 @@ internal sealed partial class DomTree
         internal long AppendOrder;
         internal int Depth;
         internal bool Connected, Exposed, PendingResource, Svg;
+        internal string? FormValue;
     }
 
     private readonly List<Node[]> _pages = [];
@@ -42,7 +43,7 @@ internal sealed partial class DomTree
     {
         if (_childVersions?.ContainsKey(parent) == true) _childVersions[parent] = _order;
     }
-    private int _nameChars, _valueChars, _attributeCount;
+    private int _nameChars, _valueChars, _attributeCount, _formValueChars;
 
     private DomTree()
     {

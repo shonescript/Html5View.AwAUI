@@ -5,7 +5,7 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     private const string HandlerBindings = """
-          for (const type of ['click','load','error','input','scroll','wheel','toggle','keydown','resize']) {
+          for (const type of ['click','load','error','input','scroll','wheel','toggle','keydown','resize','readystatechange','loadend']) {
             const key = 'on' + type;
             Object.defineProperty(EventTarget.prototype, key, {
               configurable: true, enumerable: true,

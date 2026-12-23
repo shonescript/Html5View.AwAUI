@@ -51,7 +51,7 @@ public sealed partial class HtmlDocument : IDisposable
     public DocumentMetrics Metrics => _layout?.Metrics(_frames) ?? default;
     public float ScrollY => _layout?.ScrollY ?? 0;
     public float ContentHeight { get { Check(); Tree.Ensure(true); return Tree.ContentHeight; } }
-    public bool NeedsFrame => !_disposed && (_pending || _unsent.Count != 0 || _script?.HasFrameWork == true);
+    public bool NeedsFrame => !_disposed && (_pending || _unsent.Count != 0 || _script?.HasFrameWork == true || _layout?.HasTransitions == true);
     private void UpdateTime(double timestamp)
     {
         if (!double.IsFinite(timestamp)) throw new ArgumentOutOfRangeException(nameof(timestamp));
@@ -84,6 +84,7 @@ public sealed partial class HtmlDocument : IDisposable
         _taskNotify = null;
         _clock = null;
         if (!_disposed) SuspendImages();
+        CancelHostRequests();
     }
 
     private void Request()
@@ -140,7 +141,7 @@ public sealed partial class HtmlDocument : IDisposable
                 if (_dom.Connected(i) && _dom.Tag(i) is "canvas" or "img") InitializeResource(i);
             if (_trusted)
             {
-                _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, ScrollTo, () => ScrollY, RequestTask, Tree.Media, Tree, Activate);
+                _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, ScrollTo, () => ScrollY, RequestTask, Tree.Media, Tree, Activate, StartScriptFetch);
                 _dom.DisclosureChanged += _script.QueueToggle;
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 for (int i = 0; i < _dom.Scripts.Count; i++)
@@ -268,6 +269,9 @@ public sealed partial class HtmlDocument : IDisposable
         if (!Initialized || _updating) throw new InvalidOperationException("Invalid frame transaction.");
         UpdateTime(timestampMilliseconds);
         SendImageRequests();
+        DrainHostCompletions();
+        _script?.DeliverFetchCompletions();
+        if (Tree.AdvanceTransitions(PageTime)) _pending = true;
         bool runScript = _script is { } script &&
             (script.HasFrameWork || script.NextTaskDue is { } due && due <= PageTime);
         if (!_pending && !runScript) return;
@@ -302,10 +306,14 @@ public sealed partial class HtmlDocument : IDisposable
         _dom.SelectionChanged -= SelectionChanged;
         if (_layout != null)
         {
+            _layout.ClearTransitions();
             _layout.Scrolled -= OnScroll;
             _layout.FocusChanged -= Request;
         }
         LinkRequested = null;
+        HostRequestCompleted = null;
+        HostRequestFailed = null;
+        _requestHandler = null;
         if (_script != null) _dom.DisclosureChanged -= _script.QueueToggle;
         _script?.Dispose();
         _canvas?.Dispose();

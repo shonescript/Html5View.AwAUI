@@ -9,11 +9,46 @@ internal sealed partial class CssCascade
     }
     private List<Condition>? _conditions;
     private Dictionary<int, Condition>? _conditionalRules;
+    private Dictionary<int, ContainerQuery>? _containerRules;
 
     // Low 16 bits are the source order (bounded to 32,768). Specificity and
     // importance never participate in selecting the containing media block.
     private bool MediaActive(ulong rank) => _conditionalRules == null ||
         !_conditionalRules.TryGetValue((ushort)rank, out var condition) || condition.Active;
+
+    private bool ContainerActive(ulong rank, int id)
+    {
+        if (_containerRules == null || !_containerRules.TryGetValue((ushort)rank, out var query)) return true;
+        for (int ancestor = _dom.Parent(id); ancestor > 0; ancestor = _dom.Parent(ancestor))
+        {
+            var style = _containerStyleAt(ancestor);
+            if (!style.ContainerInline) continue;
+            // This slice only treats a direct px width with no intrinsic clamp or edges as definite.
+            // The first eligible container owns the query, even when its width is unsupported.
+            int parent = _dom.Parent(ancestor);
+            var parentStyle = parent > 0 ? _containerStyleAt(parent) : default;
+            if (style.Display != BoxDisplay.Block || style.Flow != null ||
+                parentStyle.Display is BoxDisplay.Flex or BoxDisplay.InlineFlex or BoxDisplay.Grid or BoxDisplay.InlineGrid ||
+                style.WidthSize.Unit != SizeUnit.Pixels || style.MinWidthSize.Unit != SizeUnit.Auto ||
+                style.MaxWidthSize.Unit != SizeUnit.Auto || style.PaddingLeft != 0 || style.PaddingRight != 0)
+                return false;
+            return query.Matches(style.WidthSize.Value);
+        }
+        return false;
+    }
+
+    private void ParseContainer(ReadOnlySpan<char> header, ReadOnlySpan<char> body,
+        Span<Declaration> block, ref int order)
+    {
+        const string atRule = "@container";
+        if (header.Length <= atRule.Length || !header.StartsWith(atRule, StringComparison.OrdinalIgnoreCase) ||
+            !char.IsWhiteSpace(header[atRule.Length])) return;
+        Require((_containerRules?.Count ?? 0) < 1024 && header.Length <= 4096);
+        var query = ContainerQuery.Parse(header[atRule.Length..]);
+        int previous = order;
+        ParseRules(body, block, ref order, true);
+        for (int i = previous + 1; i <= order; i++) (_containerRules ??= []).Add(i, query);
+    }
 
     private void ParseMedia(ReadOnlySpan<char> header, ReadOnlySpan<char> body, Span<Declaration> block, ref int order)
     {

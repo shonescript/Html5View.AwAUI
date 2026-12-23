@@ -53,6 +53,8 @@ internal readonly record struct BoxSize(float Value, SizeUnit Unit)
     };
 }
 
+internal readonly record struct BoxShadow(float X, float Y, Color Color, bool Enabled);
+
 internal readonly record struct BoxStyle
 {
     // A unitless line-height inherits as a factor, a length (including em and %) as pixels.
@@ -95,9 +97,12 @@ internal readonly record struct BoxStyle
     internal bool Bold { get; init; }
     internal Color Foreground { get; init; } = Color.Black;
     internal Color Background { get; init; } = Color.Transparent;
+    internal BoxShadow Shadow { get; init; }
     internal float Opacity { get; init; } = 1;
     internal float TranslateX { get; init; }
     internal float TranslateY { get; init; }
+    internal byte TransitionProperties { get; init; }
+    internal float TransitionDuration { get; init; }
     internal OverflowMode Overflow { get; init; }
     internal bool Clip => Overflow != OverflowMode.Visible;
     internal FlowStyle? Flow { get; init; }
@@ -105,6 +110,7 @@ internal readonly record struct BoxStyle
     internal float Left => Flow is { Left.Unit: SizeUnit.Pixels } flow ? flow.Left.Value : 0;
     internal float Top => Flow is { Top.Unit: SizeUnit.Pixels } flow ? flow.Top.Value : 0;
     internal bool BorderBox { get; init; }
+    internal bool ContainerInline { get; init; }
     public BoxStyle() { }
 }
 
