@@ -33,7 +33,7 @@ internal sealed partial class LayoutTree
     private float ShrinkToFit(int id, float available)
     {
         ref readonly var s = ref _boxes[id].Style;
-        if (s.WidthSize.Unit != SizeUnit.Auto || _dom.Tag(id) is "img" or "canvas" || s.Display == BoxDisplay.Table)
+        if (s.WidthSize.Unit != SizeUnit.Auto || _dom.Tag(id) is "img" or "canvas" or "svg" || s.Display == BoxDisplay.Table)
             return available;
         var (min, max) = IntrinsicChildren(id);
         float edges = s.PaddingLeft + s.PaddingRight + s.MarginLeft + s.MarginRight;
@@ -57,7 +57,7 @@ internal sealed partial class LayoutTree
         var p = s.Flow!;
         float? left = p.Left.Resolve(width), right = p.Right.Resolve(width);
         float? top = p.Top.Resolve(height), bottom = p.Bottom.Resolve(height);
-        bool replaced = _dom.Tag(id) is "canvas" or "img";
+        bool replaced = _dom.Tag(id) is "canvas" or "img" or "svg";
         float available = width;
         if (s.WidthSize.Unit == SizeUnit.Auto && !replaced)
         {
@@ -145,10 +145,16 @@ internal sealed partial class LayoutTree
         ref var box = ref _boxes[id];
         float y = origin + offset + box.Local.Y;
         float shift = 0;
-        if (sticky.Bottom.Resolve(_viewport.Height) is float bottom)
-            shift = Math.Max(-offset, Math.Min(0, _viewport.Height - bottom - y - box.Local.Height));
-        if (sticky.Top.Resolve(_viewport.Height) is float top)
-            shift = Math.Min(Math.Max(0, f.ContentHeight - offset - OuterHeight(box)), Math.Max(shift, top - y));
+        var port = Screen;
+        for (int p = box.Owner; p > 0 && p != _html; p = _boxes[p].Owner)
+        {
+            if (_boxes[p].Style.Overflow >= OverflowMode.Hidden) { port = Bounds(p); break; }
+            if (_boxes[p].Style.Fixed) break;
+        }
+        if (sticky.Bottom.Resolve(port.Height) is float bottom)
+            shift = Math.Max(-offset, Math.Min(0, port.Bottom - bottom - y - box.Local.Height));
+        if (sticky.Top.Resolve(port.Height) is float top)
+            shift = Math.Min(Math.Max(0, f.ContentHeight - offset - OuterHeight(box)), Math.Max(shift, port.Top + top - y));
         return shift;
     }
 }

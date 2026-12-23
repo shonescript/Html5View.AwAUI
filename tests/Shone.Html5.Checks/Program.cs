@@ -90,6 +90,41 @@ internal static class Program
                 G3ResponsiveChecks.Run();
                 return 0;
             }
+            if (args is ["--g3-box"])
+            {
+                G3BoxChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-flex"])
+            {
+                G3FlexChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-interaction"])
+            {
+                G3InteractionChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-images"])
+            {
+                G3ImagesChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-observers"])
+            {
+                G3ObserversChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-canvas"])
+            {
+                G3CanvasChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-demo"])
+            {
+                G3DemoChecks.Run();
+                return 0;
+            }
             if (args is ["--g3-all"])
             {
                 G3TasksChecks.Run();
@@ -100,6 +135,13 @@ internal static class Program
                 G3ResponsiveChecks.Run();
                 G3SemanticsChecks.Run();
                 G3DisclosureChecks.Run();
+                G3BoxChecks.Run();
+                G3FlexChecks.Run();
+                G3InteractionChecks.Run();
+                G3ImagesChecks.Run();
+                G3ObserversChecks.Run();
+                G3CanvasChecks.Run();
+                G3DemoChecks.Run();
                 return 0;
             }
             if (args is ["--g3"])
@@ -145,7 +187,7 @@ internal static class Program
                 G2Checks.Run();
                 return 0;
             }
-            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g3-all | --phase1 | --g4 | --g4-grid | --g4-flow | --g4-nesting | --bench-grid | --bench-table | --bench-flow | --bench-g3 | --bench-responsive | --bench-nesting | --bench-parse | --compare-g2 directory | --audit report-directory]");
+            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g3-box | --g3-flex | --g3-interaction | --g3-images | --g3-observers | --g3-canvas | --g3-demo | --g3-all | --phase1 | --g4 | --g4-grid | --g4-flow | --g4-nesting | --bench-grid | --bench-table | --bench-flow | --bench-g3 | --bench-responsive | --bench-nesting | --bench-parse | --compare-g2 directory | --audit report-directory]");
             JauntChecks.Run();
             CheckCanvas();
             CheckViewport();

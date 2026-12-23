@@ -245,7 +245,7 @@ internal sealed class GridAxis
         switch (_alignment)
         {
             case GridAlign.Center: pos = extra / 2; break;
-            case GridAlign.End: pos = extra; break;
+            case GridAlign.End or GridAlign.FlexEnd: pos = extra; break;
             case GridAlign.SpaceBetween when visible > 1: gap += extra / (visible - 1); break;
             case GridAlign.SpaceAround when visible > 0: gap += extra / visible; pos = extra / (2 * visible); break;
             case GridAlign.SpaceEvenly: pos = extra / (visible + 1); gap += pos; break;

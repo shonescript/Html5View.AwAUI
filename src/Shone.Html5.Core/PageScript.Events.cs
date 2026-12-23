@@ -5,7 +5,7 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     private const string HandlerBindings = """
-          for (const type of ['click','load','input','scroll','wheel','toggle']) {
+          for (const type of ['click','load','error','input','scroll','wheel','toggle','keydown','resize']) {
             const key = 'on' + type;
             Object.defineProperty(EventTarget.prototype, key, {
               configurable: true, enumerable: true,
@@ -44,7 +44,30 @@ internal sealed partial class PageScript
         finally { batch.Clear(); }
     }
     internal void QueueLifecycleEvents() => _lifecyclePending = true;
-    internal void QueueScroll() => _scrollPending = true;
+    private HashSet<int>? _elementScroll, _deliveringScroll;
+    internal void QueueScroll(int id)
+    {
+        if (id == 0) { _scrollPending = true; return; }
+        var pending = _elementScroll ??= [];
+        if (pending.Count >= MaxFrames && !pending.Contains(id)) throw new InvalidOperationException("Scroll event limit exceeded.");
+        pending.Add(id);
+    }
+
+    private void DeliverElementScroll(JsEngine engine)
+    {
+        if (_elementScroll is not { Count: > 0 } batch) return;
+        (_elementScroll, _deliveringScroll) = (_deliveringScroll, batch);
+        try { foreach (int id in batch) DispatchEvent(engine, "scroll", id); }
+        finally { batch.Clear(); }
+    }
+
+    private string _key = "";
+    internal bool DispatchKey(int id, string key, bool shift, bool control)
+    {
+        _key = key;
+        try { return DispatchInput("keydown", id, (shift ? 1 : 0) | (control ? 2 : 0)); }
+        finally { _key = ""; }
+    }
 
     internal bool DispatchInput(string type, int target, float deltaY = 0)
     {

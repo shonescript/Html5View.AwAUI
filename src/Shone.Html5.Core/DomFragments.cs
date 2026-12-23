@@ -123,6 +123,7 @@ internal sealed partial class DomTree
         LinkChild(parent, id, before);
         ChangedList(parent);
         node.Connected = target.Connected;
+        if (Mutations?.TracksChildren(parent) == true) Mutations.Children(parent, [id], [], node.Previous, node.Next);
         if (!node.Connected) return;
         if (node.Attributes != null) Index(id, Attribute(id, "id"));
         if (node.Tag == "details") JoinGroup(id, opening: false);
@@ -149,7 +150,7 @@ internal sealed partial class DomTree
         _scratchFragment = -1;
         try
         {
-            new HtmlParser(this, markup, root: fragment, context: tag).Read(false);
+            new HtmlParser(this, markup, root: fragment, context: tag, svgContext: IsSvg(context)).Read(false);
             ValidateTransfer(parent, fragment);
         }
         catch
@@ -189,6 +190,7 @@ internal sealed partial class DomTree
     {
         if (!replace) ValidateTransfer(parent, fragment);
         if (FirstChild(fragment) < 0 && (!replace || FirstChild(parent) < 0)) return;
+        Mutations?.Transfer(parent, fragment, replace, before);
         if (replace) while (FirstChild(parent) >= 0) Move(FirstChild(parent), -1);
         while (FirstChild(fragment) >= 0)
         {

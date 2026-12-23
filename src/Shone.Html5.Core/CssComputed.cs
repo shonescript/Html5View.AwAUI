@@ -9,8 +9,9 @@ internal enum GenericFamily : byte { Default, Monospace, Serif, SansSerif, Syste
 internal sealed partial class CssCascade
 {
     internal bool FlowMayInherit { get; private set; }
+    private bool _mayHaveFlow, _mayHaveEdges;
 
-    private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, ReadOnlySpan<Declaration> values, string? listType)
+    private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, ReadOnlySpan<Declaration> values, string? listType, bool link)
     {
         bool special = tag is "head" or "style" or "script" or "title" or "meta" or "link" or "base" or "template" or "noscript";
         BoxDisplay display = tag switch
@@ -18,7 +19,7 @@ internal sealed partial class CssCascade
             "html" or "body" or "div" or "section" or "article" or "aside" or "header" or "footer" or "nav" or "main" or
             "p" or "ul" or "ol" or "li" or "dl" or "dt" or "dd" or "blockquote" or "pre" or "form" or "hr" or "address" or
             "menu" or "summary" or "details" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
-            "canvas" or "img" or "input" or "button" => BoxDisplay.InlineBlock,
+            "canvas" or "img" or "svg" or "input" or "button" => BoxDisplay.InlineBlock,
             "table" => BoxDisplay.Table, "caption" => BoxDisplay.Caption,
             "colgroup" => BoxDisplay.ColumnGroup, "col" => BoxDisplay.Column,
             "thead" => BoxDisplay.HeaderGroup, "tbody" => BoxDisplay.RowGroup, "tfoot" => BoxDisplay.FooterGroup,
@@ -67,11 +68,13 @@ internal sealed partial class CssCascade
         var decoration = tag switch
         {
             "u" or "ins" => TextDecorationLine.Underline,
+            "a" when link => TextDecorationLine.Underline,
             "del" or "s" => TextDecorationLine.LineThrough,
             _ => TextDecorationLine.None
         };
         var fg = values[(int)Property.Foreground];
-        Color foreground = fg.Rank == 0 && tag == "mark" ? Color.Black :
+        Color foreground = fg.Rank == 0 && link ? Color.FromRgb(0, 0, 238) :
+            fg.Rank == 0 && tag == "mark" ? Color.Black :
             fg.Rank == 0 || fg.Unit is Unit.CurrentColor or Unit.Inherit ? parent.Foreground :
             fg.Unit == Unit.Initial ? Color.Black : fg.Color;
         var bg = values[(int)Property.Background];
@@ -82,7 +85,9 @@ internal sealed partial class CssCascade
             _ => bg.Color
         };
         var transform = values[(int)Property.Transform];
-        FlowStyle? flow = Flow(values, parent.Flow, font);
+        FlowStyle? flow = _mayHaveFlow ? Flow(values, parent.Flow, font) : null;
+        var edges = _mayHaveEdges ? Edges(values, parent.Flow?.Edges, font, foreground) : null;
+        if (edges != null) flow = (flow ?? FlowStyle.Default) with { Edges = edges };
         AutoMargin autoMargins = AutoMargin.None;
         for (int i = 0; i < 4; i++)
         {
@@ -102,10 +107,10 @@ internal sealed partial class CssCascade
             MarginRight = Scalar(values, Property.MarginRight, horizontal, parent.MarginRight, em: font),
             MarginBottom = Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),
             MarginLeft = Scalar(values, Property.MarginLeft, tag == "dd" ? 40 : horizontal, parent.MarginLeft, em: font),
-            PaddingTop = Scalar(values, Property.PaddingTop, padding, parent.PaddingTop, em: font),
-            PaddingRight = Scalar(values, Property.PaddingRight, padding, parent.PaddingRight, em: font),
-            PaddingBottom = Scalar(values, Property.PaddingBottom, padding, parent.PaddingBottom, em: font),
-            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : padding, parent.PaddingLeft, em: font),
+            PaddingTop = Scalar(values, Property.PaddingTop, padding, parent.PaddingTop, em: font) + (edges?.Top ?? 0),
+            PaddingRight = Scalar(values, Property.PaddingRight, padding, parent.PaddingRight, em: font) + (edges?.Right ?? 0),
+            PaddingBottom = Scalar(values, Property.PaddingBottom, padding, parent.PaddingBottom, em: font) + (edges?.Bottom ?? 0),
+            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : padding, parent.PaddingLeft, em: font) + (edges?.Left ?? 0),
             Align = (TextAlign)Scalar(values, Property.Align, (int)align, (int)parent.Align),
             Vertical = (CellAlign)Scalar(values, Property.Vertical, (int)verticalAlign, (int)parent.Vertical),
             FixedTable = Flag(values, Property.FixedTable, parent.FixedTable),
@@ -122,7 +127,7 @@ internal sealed partial class CssCascade
             Opacity = Scalar(values, Property.Opacity, 1, parent.Opacity, 1),
             TranslateX = transform.Unit == Unit.Inherit ? parent.TranslateX : transform.Number,
             TranslateY = transform.Unit == Unit.Inherit ? parent.TranslateY : transform.Y,
-            Clip = Flag(values, Property.Clip, parent.Clip), Flow = flow,
+            Overflow = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.Overflow), Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table")
         };
     }
@@ -136,7 +141,7 @@ internal sealed partial class CssCascade
     private FlowStyle? Flow(ReadOnlySpan<Declaration> values, FlowStyle? parent, float em)
     {
         int specified = 0;
-        for (var key = Property.Float; key < Property.Count; key++)
+        for (var key = Property.Float; key < Property.BorderTop; key++)
         {
             ref readonly var declaration = ref values[(int)key];
             if (declaration.Rank == 0) continue;
@@ -154,6 +159,10 @@ internal sealed partial class CssCascade
         var inherited = parent ?? FlowStyle.Default;
         return new()
         {
+            MinWidth = Size(values[(int)Property.MinWidth], em, inherited.MinWidth),
+            MinHeight = Size(values[(int)Property.MinHeight], em, inherited.MinHeight),
+            MaxWidth = Size(values[(int)Property.MaxWidth], em, inherited.MaxWidth),
+            MaxHeight = Size(values[(int)Property.MaxHeight], em, inherited.MaxHeight),
             Float = (FloatSide)Scalar(values, Property.Float, 0, (int)inherited.Float),
             Clear = (FloatSide)Scalar(values, Property.Clear, 0, (int)inherited.Clear),
             Position = (BoxPosition)Scalar(values, Property.Position, 0, (int)inherited.Position),

@@ -228,7 +228,8 @@ internal sealed partial class CssCascade
             variablesChanged = ResolveVariables(id, ref work, winners);
         if (tag is "table" or "td" or "th" or "tr" or "col" or "colgroup" or "thead" or "tbody" or "tfoot") TableHints(id, tag, winners);
         return Resolve(tag, _dom.Attribute(id, "hidden") != null, inherited, winners,
-            tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null);
+            tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null,
+            tag == "a" && _dom.Attribute(id, "href") != null);
     }
 
     // HTML presentational hints have lower priority than any author declaration, including auto.

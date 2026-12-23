@@ -8,7 +8,7 @@ namespace Shone.Html5;
 internal enum DomChange { Attribute, Text, Children }
 internal enum BoxDisplay : byte
 {
-    None, Inline, InlineBlock, InlineGrid, Block, Grid, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell, FlowRoot
+    None, Inline, InlineBlock, InlineGrid, InlineFlex, Block, Flex, Grid, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell, FlowRoot
 }
 internal enum FloatSide : byte { None, Left, Right, Both }
 internal enum BoxPosition : byte { Static, Relative, Absolute, Fixed, Sticky }
@@ -17,6 +17,11 @@ internal enum BoxPosition : byte { Static, Relative, Absolute, Fixed, Sticky }
 internal sealed record FlowStyle
 {
     internal static FlowStyle Default { get; } = new();
+    internal BoxEdges? Edges { get; init; }
+    internal BoxSize MinWidth { get; init; }
+    internal BoxSize MinHeight { get; init; }
+    internal BoxSize MaxWidth { get; init; }
+    internal BoxSize MaxHeight { get; init; }
     internal FloatSide Float { get; init; }
     internal FloatSide Clear { get; init; }
     internal BoxPosition Position { get; init; }
@@ -67,6 +72,10 @@ internal readonly record struct BoxStyle
     internal bool CaptionBelow { get; init; }
     internal float SpacingX { get; init; }
     internal float SpacingY { get; init; }
+    internal BoxSize MinWidthSize => Flow?.MinWidth ?? default;
+    internal BoxSize MinHeightSize => Flow?.MinHeight ?? default;
+    internal BoxSize MaxWidthSize => Flow?.MaxWidth ?? default;
+    internal BoxSize MaxHeightSize => Flow?.MaxHeight ?? default;
     internal BoxSize WidthSize { get; init; }
     internal BoxSize HeightSize { get; init; }
     internal float? Width => WidthSize.Unit == SizeUnit.Pixels ? WidthSize.Value : null;
@@ -89,7 +98,8 @@ internal readonly record struct BoxStyle
     internal float Opacity { get; init; } = 1;
     internal float TranslateX { get; init; }
     internal float TranslateY { get; init; }
-    internal bool Clip { get; init; }
+    internal OverflowMode Overflow { get; init; }
+    internal bool Clip => Overflow != OverflowMode.Visible;
     internal FlowStyle? Flow { get; init; }
     internal bool Fixed => Flow?.Position == BoxPosition.Fixed;
     internal float Left => Flow is { Left.Unit: SizeUnit.Pixels } flow ? flow.Left.Value : 0;
@@ -98,6 +108,22 @@ internal readonly record struct BoxStyle
     public BoxStyle() { }
 }
 
+internal enum OverflowMode : byte { Visible, Clip, Hidden, Scroll }
+
+internal enum CanvasAction
+{
+    Save, Restore, Reset, ResetTransform, Translate, Scale, Rotate, Transform, SetTransform,
+    BeginPath, ClosePath, MoveTo, LineTo, QuadraticCurveTo, BezierCurveTo, Rect, RoundRect, Arc, ArcTo, Ellipse,
+    Fill, Stroke, Clip, StrokeRect, FillText, StrokeText, SetLineDash
+}
+
+internal abstract class PageGradient
+{
+    internal abstract bool AddStop(float offset, string color);
+}
+
+internal readonly record struct PageTextMetrics(float Width, float Left, float Right, float Ascent, float Descent);
+
 // Browser behavior lives in Core, while the drawing adapter owns AwAUI command buffers.
 internal abstract class PageCanvas : IDisposable
 {
@@ -105,7 +131,18 @@ internal abstract class PageCanvas : IDisposable
     internal abstract void SetFill(int id, string css);
     internal abstract void FillRect(int id, float x, float y, float width, float height);
     internal abstract void ClearRect(int id, float x, float y, float width, float height);
-    internal abstract void DrawImage(int id, int source, float x, float y, float width, float height);
+    internal abstract void DrawImage(int id, int source, bool canvas, ReadOnlySpan<float> args);
+    internal abstract void Execute(int id, CanvasAction action, ReadOnlySpan<float> args, string? text = null);
+    internal abstract System.Numerics.Matrix3x2 Transform(int id);
+    internal abstract bool Contains(int id, float x, float y, bool evenOdd);
+    internal abstract PageTextMetrics Measure(int id, string text);
+    internal abstract ReadOnlySpan<float> Dash(int id);
+    internal abstract PageGradient Gradient(int id, ReadOnlySpan<float> args);
+    internal abstract object GetStyle(int id, string name);
+    internal abstract void SetStyle(int id, string name, object value);
+    internal const int MaxPixelsPerCall = 4096;
+    internal abstract byte[]? Read(int id, int x, int y, int width, int height);
+    internal abstract void Put(int id, int x, int y, int width, int height, ReadOnlySpan<byte> rgba, PixelRect dirty);
     internal abstract void Paint(int id, DrawingContext target, Rect bounds);
     internal abstract void Commit();
     internal abstract void SetImage(int id, Bitmap image);

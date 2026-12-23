@@ -21,7 +21,7 @@ internal sealed partial class DomTree
         internal int PreviousId = -1, NextId = -1;
         internal long AppendOrder;
         internal int Depth;
-        internal bool Connected, Exposed, PendingResource;
+        internal bool Connected, Exposed, PendingResource, Svg;
     }
 
     private readonly List<Node[]> _pages = [];
@@ -59,7 +59,7 @@ internal sealed partial class DomTree
         var result = new StringBuilder();
         for (int id = FirstChild(0); id >= 0; id = NextWithin(0, id))
         {
-            if (Tag(id) != "style") continue;
+            if (Tag(id) != "style" || IsSvg(id)) continue;
             int p = Parent(id);
             while (p > 0 && Tag(p) != "template") p = Parent(p);
             if (p > 0) continue;
@@ -118,9 +118,11 @@ internal sealed partial class DomTree
 
     internal string? Attribute(int id, string name)
     {
-        if (!Exists(id) || At(id).Attributes is not { } attributes) return null;
+        if (!Exists(id)) return null;
+        ref readonly var node = ref At(id);
+        if (node.Attributes is not { } attributes) return null;
         foreach (var attr in attributes)
-            if (string.Equals(attr.Name, name, StringComparison.OrdinalIgnoreCase)) return attr.Value;
+            if (attr.Name == name || !node.Svg && string.Equals(attr.Name, name, StringComparison.OrdinalIgnoreCase)) return attr.Value;
         return null;
     }
 
@@ -131,11 +133,13 @@ internal sealed partial class DomTree
         ref var node = ref At(id);
         var attributes = node.Attributes ?? [];
         int index = 0;
-        while (index < attributes.Length && !string.Equals(attributes[index].Name, name, StringComparison.OrdinalIgnoreCase)) index++;
+        var comparison = node.Svg ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        while (index < attributes.Length && !string.Equals(attributes[index].Name, name, comparison)) index++;
         bool adding = index == attributes.Length;
         string? previous = adding ? null : attributes[index].Value;
         if (value == previous)
         {
+            if (!adding) Mutations?.Attribute(id, attributes[index].Name, previous);
             // Writing either canvas dimension resets its bitmap, even without a size change.
             if (!adding && node.Tag == "canvas" && attributes[index].Name is "width" or "height")
             {
@@ -146,7 +150,12 @@ internal sealed partial class DomTree
         }
         if (adding && (attributes.Length >= MaxAttributesPerElement || _attributeCount >= MaxAttributes))
             throw new InvalidOperationException("DOM attribute budget exceeded.");
-        name = adding ? Name(name) : attributes[index].Name;
+        if (adding && node.Svg)
+        {
+            if (name.Length > MaxNameChars - _nameChars) throw new InvalidOperationException("DOM name budget exceeded.");
+            _nameChars += name.Length;
+        }
+        else name = adding ? Name(name) : attributes[index].Name;
         ReserveValues((value?.Length ?? 0) - (previous?.Length ?? 0));
         if (value is null)
         {
@@ -164,7 +173,8 @@ internal sealed partial class DomTree
             attributes[index] = new Attr(name, value);
         }
         node.Attributes = attributes.Length == 0 ? null : attributes;
-        if (!node.Connected && (node.Tag == "img" && name == "src" || node.Tag == "canvas" && name is "width" or "height"))
+        Mutations?.Attribute(id, name, previous);
+        if (!node.Connected && !node.Svg && (node.Tag == "img" && name is "src" or "srcset" or "sizes" || node.Tag == "canvas" && name is "width" or "height"))
             node.PendingResource = true;
         if (name == "id" && node.Connected)
         {
@@ -293,21 +303,32 @@ internal sealed partial class DomTree
         ref var node = ref At(id);
         if (node.Text is { } previous)
         {
-            if (previous == text) return;
+            if (previous == text) { Mutations?.Character(id, previous); return; }
             ReserveValues(text.Length - previous.Length);
+            if (_ranges != null || Selected != null) AdjustRanges(id);
             node.Text = text;
+            Mutations?.Character(id, previous);
             Changed?.Invoke(id, DomChange.Text, null);
             return;
         }
         if (node.First < 0 && text.Length == 0) return;
-        if (text.Length > 0 && node.First >= 0 && node.First == node.Last && Tag(node.First) == "#text" && !At(node.First).Exposed)
+        if (text.Length > 0 && node.First >= 0 && node.First == node.Last && Tag(node.First) == "#text" &&
+            !At(node.First).Exposed && Mutations?.TracksChildren(id) != true)
         {
+            // Reusing an unexposed slot must still relocate live endpoints as a child replacement.
+            if (_ranges != null || Selected != null)
+            {
+                if (text.Length - At(node.First).Text!.Length > MaxValueChars - _valueChars)
+                    throw new InvalidOperationException("DOM value budget exceeded.");
+                AdjustRanges(id, removed: node.First);
+            }
             SetText(node.First, text);
             return;
         }
         // Check the replacement before detaching any existing children.
         if (text.Length > 0 && node.Depth >= MaxDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
         int replacement = text.Length == 0 ? -1 : CreateText(text);
+        Mutations?.ReplaceText(id, replacement);
         while (node.First >= 0) Move(node.First, -1);
         if (replacement >= 0)
         {
@@ -333,7 +354,12 @@ internal sealed partial class DomTree
             throw new InvalidOperationException("Invalid document type placement.");
         if (_templates != null) CheckAncestry(parent, child);
         int old = At(child).Parent;
-        if (child == before || old == parent && NextSibling(child) == before) return;
+        if (child == before || old == parent && NextSibling(child) == before)
+        {
+            Mutations?.Children(parent, [], [child], PreviousSibling(child), NextSibling(child));
+            Mutations?.Children(parent, [child], [], PreviousSibling(child), NextSibling(child));
+            return;
+        }
         int delta = At(parent).Depth + 1 - At(child).Depth;
         if (delta > 0)
         {
@@ -343,7 +369,9 @@ internal sealed partial class DomTree
                 if (At(i).Depth + delta > MaxDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
             }
         }
+        if (old >= 0) Mutations?.Children(old, [], [child], PreviousSibling(child), NextSibling(child));
         Move(child, parent, before);
+        Mutations?.Children(parent, [child], [], PreviousSibling(child), NextSibling(child));
         Attached?.Invoke(child);
         if (old >= 0 && old != parent) Changed?.Invoke(old, DomChange.Children, null);
         Changed?.Invoke(parent, DomChange.Children, null);
@@ -354,6 +382,7 @@ internal sealed partial class DomTree
     {
         int parent = Parent(child);
         if (parent < 0) return;
+        Mutations?.Children(parent, [], [child], PreviousSibling(child), NextSibling(child));
         Move(child, -1);
         Changed?.Invoke(parent, DomChange.Children, null);
     }
@@ -363,6 +392,7 @@ internal sealed partial class DomTree
     // if a blocking script moved the table. ChildVersion uses the unscaled clock.
     private void LinkChild(int parent, int child, int before)
     {
+        if (before >= 0 && (_ranges != null || Selected != null)) AdjustRanges(parent, before: before);
         ref var target = ref At(parent);
         ref var node = ref At(child);
         int previous = before < 0 ? target.Last : At(before).Previous;
@@ -392,6 +422,7 @@ internal sealed partial class DomTree
         int previousParent = node.Parent;
         if (node.Parent >= 0)
         {
+            if (_ranges != null || Selected != null) AdjustRanges(node.Parent, removed: child);
             if (node.Previous < 0) At(node.Parent).First = node.Next;
             else At(node.Previous).Next = node.Next;
             if (node.Next < 0) At(node.Parent).Last = node.Previous;
@@ -421,6 +452,11 @@ internal sealed partial class DomTree
             {
                 if (connected) JoinGroup(i, opening: false);
                 else LeaveGroup(i, Attribute(i, "name"));
+            }
+            if (!connected && (current.Tag == "img" && !current.Svg || current.Tag == "svg" && current.Svg))
+            {
+                current.PendingResource = !current.Svg;
+                ImageDisconnected?.Invoke(i);
             }
             if (connected && current.PendingResource) QueueResource(i);
             if (current.Attributes == null) continue;

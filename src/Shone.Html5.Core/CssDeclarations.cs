@@ -107,6 +107,8 @@ internal sealed partial class CssCascade
     {
         GridKey.Rows => "grid-template-rows", GridKey.Columns => "grid-template-columns", GridKey.Areas => "grid-template-areas",
         GridKey.AutoRows => "grid-auto-rows", GridKey.AutoColumns => "grid-auto-columns", GridKey.Flow => "grid-auto-flow",
+        GridKey.FlexDirection => "flex-direction", GridKey.FlexWrap => "flex-wrap",
+        GridKey.FlexGrow => "flex-grow", GridKey.FlexShrink => "flex-shrink", GridKey.FlexBasis => "flex-basis",
         GridKey.RowGap => "row-gap", GridKey.ColumnGap => "column-gap",
         GridKey.RowStart => "grid-row-start", GridKey.RowEnd => "grid-row-end",
         GridKey.ColumnStart => "grid-column-start", GridKey.ColumnEnd => "grid-column-end",
@@ -180,6 +182,7 @@ internal sealed partial class CssCascade
         if (Wide(start) || first.Value.Data is GridKey) return start;
         if (key is GridKey.Template or GridKey.Grid) return SerializeGrid(winners, key == GridKey.Grid);
         string second = winners[(int)parts[1]].Value.Text;
+        if (key == GridKey.Flex) return $"{start} {second} {winners[(int)parts[2]].Value.Text}";
         if (key is not (GridKey.Area or GridKey.Row or GridKey.Column)) return second == start ? start : start + " " + second;
         string omitted = DefaultEnd(first.Value);
         if (key != GridKey.Area) return second == omitted ? start : start + " / " + second;
@@ -332,8 +335,8 @@ internal sealed partial class CssCascade
             if (pending)
             {
                 // A substitution failure computes to unset, not to an earlier declaration.
-                if (gridKey == GridKey.None) ParseDeclaration(key, "unset", rank, buffer);
-                else hasGrid |= (_grid ??= new()).Compile(gridKey, "unset", rank, !hasGrid);
+                if (gridKey is GridKey.None or GridKey.MinWidth or GridKey.MinHeight) ParseDeclaration(key, "unset", rank, buffer);
+                if (gridKey != GridKey.None) hasGrid |= (_grid ??= new()).Compile(gridKey, "unset", rank, !hasGrid);
                 value = Expand(value, environment).AsSpan().Trim();
                 if (value.IsEmpty) continue;
             }
@@ -341,7 +344,7 @@ internal sealed partial class CssCascade
             {
                 if (value.Length <= GridTemplate.MaxLength)
                     hasGrid |= (_grid ??= new()).Compile(gridKey, value, rank, !hasGrid);
-                continue;
+                if (gridKey is not (GridKey.MinWidth or GridKey.MinHeight)) continue;
             }
             if (value.Length > valueBuffer.Length) continue;
             int nv = value.ToLowerInvariant(valueBuffer);
@@ -354,7 +357,14 @@ internal sealed partial class CssCascade
         }
         int count = 0;
         for (int i = 0; i < buffer.Length; i++)
-            if (buffer[i].Rank != 0) buffer[count++] = buffer[i];
+        {
+            if (buffer[i].Rank == 0) continue;
+            // Record optional features once per compiled block, not per matched box.
+            if (buffer[i].Key >= Property.Float) _mayHaveFlow = true;
+            if (buffer[i].Key >= Property.BorderTop || buffer[i].Unit == Unit.Fraction &&
+                buffer[i].Key is >= Property.PaddingTop and <= Property.MarginLeft) _mayHaveEdges = true;
+            buffer[count++] = buffer[i];
+        }
         return count;
     }
 }

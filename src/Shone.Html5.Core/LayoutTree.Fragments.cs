@@ -12,7 +12,7 @@ internal sealed partial class LayoutTree
     }
 
     private static bool IsFormattingRoot(in BoxStyle s) => s.Display is BoxDisplay.FlowRoot or BoxDisplay.InlineBlock or
-        BoxDisplay.Cell or BoxDisplay.Grid or BoxDisplay.Table || s.Clip || Floating(s) ||
+        BoxDisplay.Cell or BoxDisplay.Grid or BoxDisplay.Flex or BoxDisplay.Table || s.Clip || Floating(s) ||
         s.Flow is { Columns: true } or { Position: BoxPosition.Absolute or BoxPosition.Fixed };
 
     private (float Top, float Bottom) FragmentRange(FragmentFlow flow, int slot)
@@ -38,12 +38,19 @@ internal sealed partial class LayoutTree
 
     private void FinishFragments(FragmentFlow flow, float advance, float height)
     {
-        flow.ContentHeight = height;
+        flow.ContentHeight = Math.Max(height, advance);
+        flow.ScrollBottom = advance;
         flow.OrderFragments();
         float bottom = 0;
         for (int i = 0; i < flow.Rows.Count; i++)
         {
-            var range = FragmentRange(flow, flow.PaintSlot(i));
+            int slot = flow.PaintSlot(i);
+            var range = FragmentRange(flow, slot);
+            if (flow.Rows[slot].Inline == null)
+            {
+                ref var child = ref _boxes[flow.Rows[slot].Node];
+                flow.ScrollBottom = Math.Max(flow.ScrollBottom, flow.Top(slot) + child.Local.Bottom + child.Style.TranslateY);
+            }
             flow.Index(i, range.Top, range.Bottom);
             bottom = Math.Max(bottom, range.Bottom);
         }
@@ -159,7 +166,7 @@ internal sealed partial class LayoutTree
             }
             if (columns)
                 y = ArrangeColumns(flow, tracks, definite ? height : null, style.Flow!.FillAuto);
-            else if (IsFormattingRoot(style) || id == _html || IsGrid(_boxes[box.Owner].Style.Display))
+            else if (IsFormattingRoot(style) || id == _html || IsGrid(_boxes[box.Owner].Style.Display) || IsFlex(_boxes[box.Owner].Style.Display))
                 y = floats.Clear(y, FloatSide.Both);
             float used = definite ? height : y;
             if (hasPositioned || box.AbsolutePath) PlacePositioned(id, flow, width, used, definite);

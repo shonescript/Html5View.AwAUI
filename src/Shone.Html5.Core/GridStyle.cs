@@ -3,7 +3,7 @@ using System.Globalization;
 namespace Shone.Html5;
 
 internal enum GridUnit : byte { Auto, Px, Em, Fraction, Fr, MinContent, MaxContent }
-internal enum GridAlign : byte { Normal, Start, End, Center, Stretch, SpaceBetween, SpaceAround, SpaceEvenly, Baseline, Auto }
+internal enum GridAlign : byte { Normal, Start, End, Center, Stretch, SpaceBetween, SpaceAround, SpaceEvenly, Baseline, Auto, FlexStart, FlexEnd }
 internal readonly record struct GridBreadth(GridUnit Unit, float Value = 0)
 {
     internal GridBreadth Pixels(float em) => Unit == GridUnit.Em ? new(GridUnit.Px, Value * em) : this;
@@ -48,6 +48,7 @@ internal sealed record GridStyle
 {
     internal const int MaxTracks = 1024;
     internal static GridStyle Default { get; } = new();
+    internal FlexStyle? Flex { get; init; }
     internal GridTemplate? Columns { get; init; }
     internal GridTemplate? Rows { get; init; }
     internal GridAreas? Areas { get; init; }

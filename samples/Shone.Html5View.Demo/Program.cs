@@ -11,6 +11,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         DemoApplication.Calibration = args.Contains("--g1");
+        DemoApplication.LegacyPage = args.Contains("--g2");
         return AwAppBuilder.Create()
             .UsePlatformDetect()
             .UseGpuRenderer(!args.Contains("--software"))
@@ -22,6 +23,7 @@ internal static class Program
 internal sealed class DemoApplication : Application
 {
     internal static bool Calibration { get; set; }
+    internal static bool LegacyPage { get; set; }
 
     public override void OnFrameworkInitializationCompleted()
     {
@@ -30,11 +32,11 @@ internal sealed class DemoApplication : Application
 
         if (!Calibration)
         {
-            var page = HtmlDocument.ParseTrusted(DemoPage.Content);
+            var page = HtmlDocument.ParseTrusted(LegacyPage ? DemoPage.Content : G3DemoPage.Content);
             var main = new Window(new WindowOptions
             {
-                Title = "Shone.Html5View  /  G2 动态文档",
-                Size = new Size(940, 640)
+                Title = LegacyPage ? "Shone.Html5View  /  G2 动态文档" : "山野手记  /  Shone.Html5View",
+                Size = LegacyPage ? new Size(940, 640) : new Size(980, 720)
             }) { Content = new Html5View { Document = page } };
             main.Closed += _ => page.Dispose();
             desktop.MainWindow = main;

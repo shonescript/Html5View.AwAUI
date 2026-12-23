@@ -1,6 +1,6 @@
-# Shone.Html5View 开发方案（G3 首批已验收、整版待补全，G4 实施中）
+# Shone.Html5View 开发方案（G3 功能切片已实现、整版发布验收待完成；G4 切片已实现）
 
-**版本：0.3 · 2026-12-22 · 状态：方案已批准；G1、G2 与 G3 第一批已验收，G3 首个可用版本未完成；已授权 G4，G5 未授权**
+**版本：0.3 · 2026-12-22 · 状态：方案已批准；G1、G2 与 G3 第一批已验收；G3 第 1–9 项有界功能已实现且预检通过；整版发布门槛与负责人验收未完成；已授权 G4，G5 未授权**
 
 **独立项目根目录：** `D:\Html5View`　**拟建解决方案：** `Html5View.slnx`　**控件全名：** `Shone.Html5View`　**示例程序：** `Shone.Html5View.Demo.exe`
 
@@ -219,7 +219,7 @@ G2 执行 B1–B5 最小动态集、B8 同状态及断批反例、B9 矩形与�
 | G0 已批准 | 记录已确认的依赖与需求调整，提交修订方案 | 明确批准方案版本及允许启动的阶段。依赖许可不代表开工许可 |
 | G1 已验收：独立建项与测量 | 先落地 `AGENTS.md`，再建独立仓库、解决方案和单一构建入口；接入 Jaunt.X 子模块并保留其原有源生成器构建流程，按第 4.7 节导入并定制 Canvas2D 源码，建立 `Shone.Html5View.Demo`、无头和独立 WebView 对照工具，验证 GPU 后端与统计 | 核验控件全名、示例 exe 名与其他类型命名空间；干净环境还原图合规且无 Canvas2D 包，缺子模块时构建明确失败；完成 Jaunt 任务和绑定基线、Canvas 命令与 GPU 统计验证；对照能识别错帧、漏画与重复帧 |
 | G2 已验收：**动态架构与 GPU 批绘验证** | 基础解析、块/行内、选择器与增量失效；打通 Jaunt 事件→改 DOM→读几何→Promise/rAF→Canvas/页面批绘→GPU 合成与呈现；实测滚动和延迟资源 | 第 7.1 节 G2 必测集逐场景通过正确性与 WebView 性能对照，并通过第 7.2 节 GPU 合批门槛，B6/B7 先做迟到回调与突发任务验证；核准内存和发布预算。未过停止扩面，重新评审架构 |
-| G3 首个可用版本：首批已验收，整版待补全 | 目标范围：文档错误恢复、片段、常用语义标签、层叠/继承/变量/媒体查询、盒模型、Flex、常用定位、滚动、链接、选区、图片与基础 SVG；Jaunt 专用 DOM、事件、计时器、rAF、基础观察器和 Canvas 2D 常用操作 | 同一发布物完整通过 B1–B9 和新增用例；Windows 实机、Headless 和选定 RID 的裁剪/NativeAOT 冒烟，不用 JIT 代替 AOT 结论。G3 第一批检查通过不代表整版满足此门槛 |
+| G3 首个可用版本：第 1–9 项有界功能切片已实现，整版验收待完成 | 文档错误恢复、片段、常用语义、层叠/继承/变量/媒体、盒模型、Flex、定位/滚动、链接/选区、PNG/静态 SVG、基础观察器与 Canvas 2D、离线交互 Demo | 同一发布物必须完整通过 B1–B9 和新增动态用例，并完成 Windows 实机外部屏显跟踪、长稳/销毁及 §7 门槛；另需 Headless 与选定 RID 的裁剪/NativeAOT 检查。当前预检和 NativeAOT 检查不代替冻结候选、屏显门槛或负责人整版验收 |
 | G4 当前：扩展主要特性 | Grid、Table、浮动、分栏、复杂定位、容器查询、嵌套样式、伪元素、渐变、阴影、字体、过渡/动画、扩展 Canvas 2D 兼容性、表单与 IME、完善观察器；可选网络与 Fetch/XHR、URL、Blob、FormData、导航和历史 | 每项含动态回归、权限与资源释放测试；Linux、macOS、Android、iOS、HarmonyOS、Browser WASM 分平台登记已验证能力与限制 |
 | G5 单独评审 | Shadow DOM、iframe、存储、WebSocket、Web Animations、SVG 动画、滤镜/遮罩、音视频、WebGL/WebGPU 或可信边界扩展 | 独立收益、依赖、平台、隔离与性能评审。列入远期不等于批准引包或实施 |
 
@@ -270,18 +270,40 @@ Intel Iris Xe、D3D11 离屏 1280×900、10,000 个同状态矩形，5 次预热
 
 **2026-12-23 基线与诊断补记（不代表 G3 整版或 G4 放行）。** 修正 `BuildAudit` 对 Jaunt.X 的固定提交，从过期 `8487f9c7` 对齐干净父仓 gitlink `958694646c5064021595d4a140d0d5e17dc5382b`；同时审计拒绝输出程序集和依赖图中的 `Jaunt.Jit`。锁定 restore、全解决方案 Release build、发布示例、包图/命名/许可证审计及错版、脏树、JIT 负例均通过，使用 `artifacts/g3-audit-19125/`；子模块工作树 clean。G1–G4 正确性预检见 `artifacts/g4-12116-971/`。
 
-**G3 补全：页面任务与事件。** 在可信 Jaunt realm 中按类型/捕获标志维护监听器，支持捕获、目标、冒泡、取消、`once`、脚本派发、原生点击与滚轮、合并的文档滚动、`readyState`、DOMContentLoaded 和窗口 load。函数定时器按截止时间、入队序号排序，最多 4,096 项，重复间隔至少 1 ms，迟到不追补，宿主只注册最近一次唤醒；`queueMicrotask` 复用 Jaunt Promise 任务队列，逐回调检查点可取消后续 rAF。手动时钟由 `AdvanceFrame` 推进。合成按键/input 测试不代表原生键盘、表单或 IME。早期三端预检 `artifacts/g4-20927-491/`，后续按 WebView2 实测纠正了 load 的 document 目标与 scroll 的冒泡路径。
+**G3 第 1 项：页面任务与事件。** 在可信 Jaunt realm 中按类型/捕获标志维护监听器，支持捕获、目标、冒泡、取消、`once`、脚本派发、原生点击与滚轮、合并的文档滚动、`readyState`、DOMContentLoaded 和窗口 load。函数定时器按截止时间、入队序号排序，最多 4,096 项，重复间隔至少 1 ms，迟到不追补，宿主只注册最近一次唤醒；`queueMicrotask` 复用 Jaunt Promise 任务队列，逐回调检查点可取消后续 rAF。手动时钟由 `AdvanceFrame` 推进。合成按键/input 测试不代表原生键盘、表单或 IME。早期三端预检 `artifacts/g4-20927-491/`，后续按 WebView2 实测纠正了 load 的 document 目标与 scroll 的冒泡路径。
 
 - `--bench-g3`：Headless 软件后端、10,000 行、宿主点击→Promise→同步几何→rAF→提交，关闭分层编译，3 对交替启动进程，每进程 3 轮，预热 50、采样 500；每轮验证 550 次更新。单监听器直接读取固定长度快照后，9 轮中位数分配约 8,476→8,404 B/次；p50/p95/p99 的轮间中位数分别 24.7/33.7/69.6→23.2/30.8/68.0 µs，样式 1、布局 2、几何刷新 1 次/次。原始数据 `artifacts/g3-bench-compare-20261223/{before,after}-paired.log`。仅为事件切片的 CPU 诊断，尾值波动明显，不是发布性能结论。
-- AwAUI 0.2.25 公共 API 实验见 `artifacts/awa-api-audit-20261223-1/`：`TextLayout.GetGraphemeAt` 可给出 DOM UTF-16 字簇范围；`Bitmap` 可 CPU 读写，但 DrawingContext/GPU Canvas 无公开同步读回接口。Canvas2D 像素读写尚未实现；需继续验证受控 CPU backing/镜像能否保持现有 Canvas 绘制语义和保序 GPU 路径，未证明前不宣称支持或更改依赖/引擎权限。真实屏显验证、G3 其余行为与 B1–B9 发布测试仍未完成。
+- 任务/事件 CPU 基准与解析实验见 `artifacts/g3-bench-compare-20261223/`；真实屏显仍需外部呈现跟踪。
 
-**G3 补全：文档与语义（2026-12-23）。** 修复混合大小写的列表作用域，支持常见无分号实体及属性的歧义处理、数值引用的 C1 映射及无效标量替换。动态验证表格、select、textarea 片段、option/textarea 的基本值和常用全局属性反射。已连接文档内的同名非空 `details` 互斥；显式打开优先、插入和改名保留已有打开者，合并 `toggle`；没有直接 `summary` 时在布局中预留一行、绘制英文 Details 并处理点击，不制造可查询子节点。未覆盖完整命名实体表、所有失配标签恢复、未连接子树分组、默认摘要本地化及完整表单语义。纯解析诊断 `artifacts/g3-bench-compare-20261223/{before,after}-entity.log`，相同万行、预热 15、采样 100、4 对交替进程：密集实体输入约 4.42→3.62 MB，p50 范围 3.162–3.249→2.913–2.982 ms，p99 7.322–8.255→6.063–6.558 ms。普通一属性输入约 3.46 MB、五属性约 4.10 MB。
 
-**G3 补全：层叠与响应式（2026-12-23，停扩面复核）。** 实现 `:root`、`:empty`、首/末/唯一子元素、整数或 odd/even `:nth-child`、相邻 `+` 和结构失效。相邻链左侧改 class 的 4,000 兄弟用例从重算 4,006 个样式收窄到最多 3 个。自定义属性按大小写、优先级和父级计算值继承，检测循环（包括回退依赖），限制 512 个变量、32 层和 8,192 字符。单层 `@media` 与 `matchMedia` 共用 CSS 视口、宽高、方向、分辨率及 DPR 判定；只在翻转时发查询变更，规则保留源码顺序，翻转时重新计算样式而不重新解析整张表。不支持完整选择器、任意 An+B、递归媒体查询或全部 CSS 变量语法；结构插删仍可能失效整个父子树。
+**G3 第 2 项：文档与语义（2026-12-23）。** 修复混合大小写的列表作用域，支持常见无分号实体及属性的歧义处理、数值引用的 C1 映射及无效标量替换。动态验证表格、select、textarea 片段、option/textarea 的基本值和常用全局属性反射。已连接文档内的同名非空 `details` 互斥；显式打开优先、插入和改名保留已有打开者，合并 `toggle`；没有直接 `summary` 时在布局中预留一行、绘制英文 Details 并处理点击，不制造可查询子节点。未覆盖完整命名实体表、所有失配标签恢复、未连接子树分组、默认摘要本地化及完整表单语义。纯解析诊断 `artifacts/g3-bench-compare-20261223/{before,after}-entity.log`，相同万行、预热 15、采样 100、4 对交替进程：密集实体输入约 4.42→3.62 MB，p50 范围 3.162–3.249→2.913–2.982 ms，p99 7.322–8.255→6.063–6.558 ms。普通一属性输入约 3.46 MB、五属性约 4.10 MB。
+
+**G3 第 3 项：层叠与响应式（2026-12-23，包含停扩面复测记录）。** 实现 `:root`、`:empty`、首/末/唯一子元素、整数或 odd/even `:nth-child`、相邻 `+` 和结构失效。相邻链左侧改 class 的 4,000 兄弟用例从重算 4,006 个样式收窄到最多 3 个。自定义属性按大小写、优先级和父级计算值继承，检测循环（包括回退依赖），限制 512 个变量、32 层和 8,192 字符。单层 `@media` 与 `matchMedia` 共用 CSS 视口、宽高、方向、分辨率及 DPR 判定；只在翻转时发查询变更，规则保留源码顺序，翻转时重新计算样式而不重新解析整张表。不支持完整选择器、任意 An+B、递归媒体查询或全部 CSS 变量语法；结构插删仍可能失效整个父子树。
 
 - `Verify-G3.cmd` 运行 `--g3-all`（当前已实现检查的合集，不是整版门槛）、原有 WebView2 `--g3`，以及 `--g3-tasks`、`--g3-semantics`、`--g3-responsive` 三个共享输入的硬件 GPU 与 WebView2 探针。`artifacts/g3-32628-26202/responsive-webview.log` 曾在首个 CSS 视口就绪前出现媒体断言失败；改为等待实际 1280×900 再执行断言，未放宽尺寸或改采样位置，10 次 WebView2 重跑见 `artifacts/g3-bench-compare-20261223/viewport-repeat.log`。最终 `artifacts/g3-982-21969/` 和 `artifacts/g4-31027-18560/` 正确性预检通过，包含 G2 的 13 个配对快照和原 G4 四批回归。D3D11 RTX 4070 Ti 离屏 DPR 1，WebView2 159.0.4402.78 DPR 1.25（1600×1125），各页检查同一 CSS 色块和脚本结果，响应式页 5 个实例、1 draw、1 pass、上传 1,152 B，底层断批原因未知。这不是同 DPR 屏显对照，也不包含全图差异或屏显计时。隔离 `artifacts/g3-responsive-aot-1251/` 的 win-x64 NativeAOT 检查器实际运行 `--g2`、`--g3-all`、G4 四批及 `--bench-responsive` 均通过。
 - **停止与复测证据**：`artifacts/g3-bench-compare-20261223/` 的 `{before,after}-nesting-css.log` 显示最初给每个布局盒加变量环境引用后，400 项无变量嵌套页解析+布局 p95 从 584–836 增至 1,200–1,297 µs，分配 686,776→693,336 B。停止新增能力，改为仅在定义变量的节点保存环境，并只缓存最近一个非 Grid 的替换块。`{before,after}-guard.log` 10 对独立进程（交替先后、每轮预热 30、采样 200），嵌套 p50/p95/p99 的轮间中位数 417.75/671.7/1,628→417.85/650.9/1,626 µs，分配 686,920 B；扁平页 414.5/609.5/1,509.75→415.9/614.0/1,505.3 µs。明显的 p95 回退在这组诊断中未复现，但仍有尾值波动。4,000 项切换继承宽度的单项 `--bench-responsive`（`responsive-baseline.log`、`responsive-reuse.log`）每次分配 1,024,912→1,048 B，p50/p95/p99 2,807.5/3,087.8/3,323.0→1,458.9/1,602.7/1,778.2 µs；均实际刷新 4,001 个样式、4,000 个布局。完整脚本重跑中变量版 p99 2,419.1 µs、直接声明 2,299.3 µs，不据单项报告无回退或宣称更快。
 - **功能、发布、验收分账**：本次落实基线及第 1–3 项的上述有界行为。第 4–9 项（盒模型与 Flex、嵌套滚动/链接/选区、图片与静态 SVG、观察器、Canvas 增补、可操作 Demo）未在本轮完成。`Verify-G3Release.cmd`、冻结 B1–B9、真实呈现跟踪、100%/60 Hz 实机配对、长稳/销毁、示例及探针的裁剪和 AOT 发布仍待完成。若再现增量/全量差分、明确性能退化或缺少要求的呈现证据，保持停扩面，不修改门槛、不以无头或截图替代，不签署整版放行。
+
+**G3 第 4 项：盒模型与 Flex（2026-12-23，功能预检通过）。** 延用同一盒布局，对常用百分比和固有尺寸、`box-sizing`、尺寸上下限、内边距与有界实心边框、居中 auto margin、相邻普通块边距折叠做差分；WebView 对照还覆盖 1.25 DPR 下边框设备像素取整。Flex 支持 flex/inline-flex、row/column reverse、wrap、order、basis、grow/shrink、auto min、间隙和常见对齐。DOM 顺序不重排；布局通过 FlexFlow 的有序槽用于绘制和命中。最小范例在 `tests/Shared/G3FlexFixture.cs`，无头 `--g3-flex` 有 12 轮增量/全量像素、几何和命中对照及 4,000 项裁剪检查。`box` 检查器支持 DPR/盒式切换；GPU/WebView geometry 与像素日志在各 G3 目录 `box-{gpu,webview}.log` / `flex-{gpu,webview}.log`。未实现完整边框样式/冲突、writing mode、多行 baseline 和所有百分比自动高度规则；auto margin、border、text wrapping 的浏览器一致性只按共享切片覆盖。
+
+**G3 第 5 项：交互（功能切片预检）。** 统一 `overflow-y` 可滚动/hidden/clip，稀疏记录最多 4,096 个活动滚动容器，子链向文档滚动边界传递；Bounds、绘制、命中和 IntersectionObserver 共用局部 scroll offset/scrollport。普通块的 sticky/relative/absolute/fixed、float/table/grid 保留原路径。锚点片段滚动不导航；仅校验 absolute HTTP(S) URL 后发 `LinkRequested`，永不自动调用 launcher/网络。补宿主 Tab、Enter、方向键、滚轮、主按钮拖选、Shift 扩展、Unicode 字簇键移、单个基本 Range/Selection、跨行高亮/复制与端点修正。`tests/Shared/G3InteractionFixture.cs` 和 `--g3-interaction` 通过无头、NVIDIA D3D11 与 WebView2 语义/像素检查。限制：仅单一 range、基础 UTF-16 映射、仅垂直滚动，不支持拖出 viewport 后自动滚动、完整 DOM Range 编辑、所有焦点序列或平台 IME。剪贴板只走 AwAUI 公共 API，探针不触发复制。
+
+**G3 第 6 项：图片与静态 SVG（功能切片预检）。** 默认无外部加载；`asset:NAME` 只在宿主显式设置 loader 后发带代次、一次性取消的 request，结果必须经页面线程 `CompleteImage`，换源、卸载和断连会取消/拒旧响应。自有 data PNG 解码有字节、维度、像素及版本预算；支持常用 `srcset` density/width 和 `sizes` 子集、固有尺寸、alt、load/error、canvas 所借 PNG 的显示列表版本存活。静态 SVG 仍使用同一 DOM，仅在边界生成 AwAUI 公开 SvgDocument，不执行脚本/外链，不接受未白名单的元素/属性/URL，并限制输入、元素、深度、路径数和渲染节点。共用用例 `tests/Shared/G3ImagesFixture.cs`、`--g3-images`，见 `images-{gpu,webview}.log`。限制为 PNG、静态矢量和明示许可；完整 HTML image source set/media 算法、其他编码格式、动画 SVG、filter/use/foreignObject 和通用像素重采样未完成。图像对完整 B6 字体替换、资源错位及长稳仍未验收。
+
+**G3 第 7 项：基础观察器（功能切片预检）。** MutationObserver 从 DOM 真正 write/replace/remove/attribute/text 边界记录，支持 childList/attribute/characterData、subtree、oldValue、filter、takeRecords/disconnect；由 Jaunt Promise 队列合序派发。ResizeObserver 在布局后执行，最多 8 轮变化反馈后抛错；IntersectionObserver 测相对 scrollport 和 clipping，阈值/百分比 margin 有界；交付排入后续任务。共用 fixture `tests/Shared/G3ObserversFixture.cs`，`--g3-observers` 的无头/D3D11/WebView2 和像素结果通过。限制：不实现规范完整 CSS containment、分层 content-visibility、visibility tracking/delay、所有 transform root/threshold 边界；resize feedback 超限会让受信页面 turn 失败，需卸载恢复。`artifacts/g3-*/observers-*.log` 为固定尺寸行为对照，不是持续 layout 性能证据。
+
+**G3 第 8 项：常用 Canvas 2D（有界功能切片）。** JS 绑定复用项目内保序 RetainedCanvas 与唯一 CanvasRenderingContext2D，扩充 state/save/restore/reset/transform、描边/常用路径/裁剪、线性径向渐变、文本测量/绘制、drawImage 参数及 frozen cross/self-copy。位图 reset、CSS 尺寸和 DPR 缩放区分；历史、画布、渐变、path、复制深度和在途 image budgets 有界。`getImageData` 只解码已有列表内有限整数纯色 fillRect/clearRect/整数平移副本；不支持的文字、曲线、半透明或复杂合成读回显式 `NotSupportedError`，不是 GPU readback/全页 software mirror。`putImageData` 只写受限区域。共享 `G3CanvasFixture` / `--g3-canvas`，离屏 D3D11 记录多 pass 和 draws，WebView2 只做明确脚本/几何/截图像素对照；日志中记录真实 draw/pass/upload，断批原因仍 unknown。此切片不宣称完整 Canvas 2D 或 B9 通过。
+
+**G3 第 9 项：可操作离线 Demo（功能烟测）。** 默认入口现改为自有可信《溪流观测札记》，包含窄屏断点、PNG、静态 SVG、Canvas 图记、`ResizeObserver`/`IntersectionObserver`、片段锚点、真实 DOM 更新与跨节点文本选择；`--g2` 保留上一场景，`--g1` 仍保留校准绘制。默认窗通过同一个 HtmlDocument.Zoom 做 CSS 视口缩放，宿主的滚轮/点选位置按 zoom 反投影。无头 `--g3-demo` 检查 zoom、响应、锚点、选区与空闲 120 次时钟步；`--g3-demo` 原生探针使用系统默认字体和实际 D3D11 窗口，核实 counters、回退、宽/窄/还原/点击及每态 PNG，输出在 `artifacts/g3-demo-*`。这是具体机器的 UI/GPU correctness 冒烟，不等同外部呈现轨迹或性能验收。
+
+**G3 功能、回归与停扩面记录（2026-12-23）。** `--g3-all` 顺序运行已实现项目的任务、文档、变量/媒体、selector、语义、盒模型/Flex、interaction、images、observers 和 canvas 自写用例；逐项三个 probes 由 `Verify-G3.cmd` 对同一个命名输入/字节 hash 执行。完整 `Verify-G4.cmd` 末轮实际执行日志位于 `artifacts/g4-12060-24878/`，其嵌套 `g3` 日志为 `artifacts/g3-11476-27479/`。至少一次旧调用观察到 G2 18s 截止时失败（`artifacts/g2-13931-10404/checks.log`）；单独重试 `artifacts/g2-19897-32637/` 的 13 组共享快照通过，所以不得把偶发超时隐藏或计作稳定性能达标。
+
+- **热点诊断/回退记录：** `artifacts/g3-bench-compare-20261223/` 保存 G3 事件、解析和 nesting 配对进程诊断；`artifacts/g3-11476-27479/responsive-bench.log` 为 4,000 项继承变量单项切换测试，约 1,048 B、p50/p95/p99 1,459/1,603/1,778 µs，但每次因祖先继承变量而重新检查 4,001 个 style 和布局 4,000 项。无变量对应写入为 0 B、p50/p95/p99 约 1,902/2,108/2,299 µs，也包含 4,001 styles/4,000 layouts；宽度变化命中会走大量布局，所以不能以此宣称该场景达到获批性能阈值。400 项 G4 nesting 修订后最新一次分项观察 p95 1,350 µs，偏高但不稳定；已在 10 对独立进程配对里复核，其中嵌套 p95 的轮间中位数约 671.7→650.9 µs，p50/p99约 417.75/1,628→417.85/1,626 µs，分配 686,776→686,920 B。需要纳入长稳和批准的屏显测量，尚不能排除其它负载的明确退化。盒模型加入检测器后再读回、Flex 写后读、文本选择等功能合并前后均无头差分检查；但长页持续交互目前尚无已批准的 WebView 同条件 30 对和屏显时序数据。
+- **G3 功能切片已实现，但尚未整版放行。** `--g3-all` 是当前实现切片的正确性集合，不覆盖完整 HTML Living Standard，也不等于 Release-B1–B9。最后一轮 `Verify-G4.cmd` 为 `artifacts/g4-20145-30316/`，其 G3 分项 `artifacts/g3-25155-10202/`、G2 13 对快照 `artifacts/g2-19596-10463/` 均通过；该脚本仅有 G3 功能预检，不能替代正式发布门槛。另有一次 G2 短时 18 秒超时，后续重跑通过，仍保留偶发失败记录。
+
+- 隔离 `artifacts/g3-final-aot-20261223/` 从本次源码重建，`PublishAot=true` 实际生成 NativeAOT 检查器；默认、`--g2`、`--g3-all`、G4 四批、`--g3-demo` 均 exit 0。这不是 Demo、GpuProbe、WebViewProbe 的冻结 Release 发布候选审计。D3D11 结果是离屏 GPU counters；WebView2 CapturePreview 是 DPR 1.25、1600×1125 像素检查。均未提供物理显示器的呈现时间或丢/重复帧证据。
+
+- `responsive-bench.log` 中 4,000 项继承宽度切换每次测得 1,048 B、p50/p95/p99 1,613/1,792/1,900 µs，但每次仍检查约 4,001 个样式并做 4,000 个布局；直接宽度对照为 0 B、布局量相同。G4 nesting 400 项配对 p95 随进程波动，未证明尾延迟改善。以上是 CPU 诊断，不是 SLA。完整 B1–B9、100%/60 Hz 30 对屏显配对、30 分钟长稳和 100 次销毁均未完成，故 G3 正式 Release、性能门槛与负责人整版验收仍未通过。遇明确性能退化或差分失败，停扩面，不降门槛、不以截图替代呈现证据。
 
 ## 9. 建项时写入根目录 AGENTS.md 的强制条款
 

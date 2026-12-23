@@ -43,7 +43,7 @@ internal sealed class Canvas2DContext
         public CanvasTextAlign TextAlign;
         public CanvasTextBaseline TextBaseline;
         public bool ImageSmoothingEnabled;
-        public int ClipDepth;
+        public int ClipDepth, ClipCost;
 
         public static CanvasState CreateDefault() => new()
         {
@@ -72,6 +72,9 @@ internal sealed class Canvas2DContext
         };
     }
 
+    // The retained adapter records only draw operations. Save/restore, CTM and frozen
+    // clip paths are logical state and must survive DrawingContext.Finish()/Reset().
+    readonly List<VectorPath>? _clips;
     readonly DrawingContext _dc;
     readonly TextEngine _textEngine;
     readonly Canvas2DPath _currentPath = new();
@@ -82,8 +85,9 @@ internal sealed class Canvas2DContext
     Stroke? _cachedStroke;
     bool _strokeDirty = true;
 
-    public Canvas2DContext(DrawingContext target, TextEngine textEngine, Size viewportSize, float devicePixelRatio = 1f)
+    public Canvas2DContext(DrawingContext target, TextEngine textEngine, Size viewportSize, float devicePixelRatio = 1f, bool retained = false)
     {
+        if (retained) _clips = [];
         _dc = target ?? throw new ArgumentNullException(nameof(target));
         _textEngine = textEngine ?? throw new ArgumentNullException(nameof(textEngine));
         ViewportSize = viewportSize;
@@ -272,12 +276,34 @@ internal sealed class Canvas2DContext
 
     // ------------------------------------------------------------ State stack & transforms
 
+    internal bool HasClip => _state.ClipDepth != 0;
+    internal int ClipCost => _state.ClipCost;
+    internal bool CanDraw => !_state.IsSingular && _state.GlobalAlpha > 0;
+
+    internal void BeginDraw()
+    {
+        if (!HasClip && _state.DcTransform.IsIdentity) return;
+        _dc.Save();
+        foreach (var path in _clips!)
+        {
+            if (path.IsEmpty) _dc.ClipRect(AwAUI.Rect.Empty);
+            else _dc.ClipPath(path);
+        }
+        if (!_state.DcTransform.IsIdentity) _dc.Transform(_state.DcTransform);
+    }
+
+    internal void EndDraw()
+    {
+        if (HasClip || !_state.DcTransform.IsIdentity) _dc.Restore();
+    }
+
     public void Save()
     {
+        if (_stackCount == 128) throw new InvalidOperationException("Canvas state stack budget exceeded.");
         if (_stackCount == _stack.Length)
             Array.Resize(ref _stack, _stack.Length * 2);
         _stack[_stackCount++] = _state;
-        _dc.Save();
+        if (_clips == null) _dc.Save();
     }
 
     public void Restore()
@@ -286,7 +312,8 @@ internal sealed class Canvas2DContext
         _state = _stack[--_stackCount];
         _stack[_stackCount] = default;
         _strokeDirty = true;
-        _dc.Restore();
+        if (_clips == null) _dc.Restore();
+        else _clips.RemoveRange(_state.ClipDepth, _clips.Count - _state.ClipDepth);
     }
 
     public void Reset()
@@ -294,6 +321,7 @@ internal sealed class Canvas2DContext
         while (_stackCount > 0)
             Restore();
         ResetTransform();
+        _clips?.Clear();
         _state = CanvasState.CreateDefault();
         _currentPath.Clear();
         _strokeDirty = true;
@@ -303,11 +331,13 @@ internal sealed class Canvas2DContext
     {
         if (!float.IsFinite(x) || !float.IsFinite(y)) return;
         if (x == 0f && y == 0f) return;
-        _state.Transform = Matrix3x2.CreateTranslation(x, y) * _state.Transform;
+        var next = Matrix3x2.CreateTranslation(x, y) * _state.Transform;
+        if (!IsFinite(next)) return;
+        _state.Transform = next;
         if (!_state.IsSingular)
         {
             _state.DcTransform = Matrix3x2.CreateTranslation(x, y) * _state.DcTransform;
-            _dc.Translate(x, y);
+            if (_clips == null) _dc.Translate(x, y);
         }
     }
 
@@ -323,11 +353,13 @@ internal sealed class Canvas2DContext
     {
         if (!float.IsFinite(radians) || radians == 0f) return;
         var m = Matrix3x2.CreateRotation(radians);
-        _state.Transform = m * _state.Transform;
+        var next = m * _state.Transform;
+        if (!IsFinite(next)) return;
+        _state.Transform = next;
         if (!_state.IsSingular)
         {
             _state.DcTransform = m * _state.DcTransform;
-            _dc.Transform(in m);
+            if (_clips == null) _dc.Transform(in m);
         }
     }
 
@@ -355,6 +387,7 @@ internal sealed class Canvas2DContext
 
     void ApplyTransformTarget(in Matrix3x2 target)
     {
+        if (!IsFinite(target)) return;
         _state.Transform = target;
         float det = target.GetDeterminant();
         if (!float.IsFinite(det) || MathF.Abs(det) < 1e-12f)
@@ -369,7 +402,7 @@ internal sealed class Canvas2DContext
         if (Matrix3x2.Invert(_state.DcTransform, out var inv))
         {
             var delta = target * inv;
-            _dc.Transform(in delta);
+            if (_clips == null) _dc.Transform(in delta);
             _state.DcTransform = target;
         }
     }
@@ -629,6 +662,17 @@ internal sealed class Canvas2DContext
 
     public void Clip(CanvasFillRule fillRule = CanvasFillRule.NonZero)
     {
+        if (_clips != null)
+        {
+            if (_clips.Count >= 32) throw new InvalidOperationException("Canvas clip budget exceeded.");
+            var frozen = _currentPath.ToVectorPath(fillRule);
+            int next = _state.ClipCost + 1 + frozen.Verbs.Length;
+            if (next > 32_768) throw new InvalidOperationException("Canvas clip geometry budget exceeded.");
+            _clips.Add(frozen);
+            _state.ClipCost = next;
+            _state.ClipDepth++;
+            return;
+        }
         if (_state.IsSingular || _currentPath.IsEmpty) return;
         var vp = _currentPath.ToVectorPath(fillRule);
         if (vp.IsEmpty) return;

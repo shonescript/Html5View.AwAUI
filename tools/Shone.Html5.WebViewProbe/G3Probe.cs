@@ -8,7 +8,7 @@ internal static class G3Probe
     internal static async Task RunAsync(WebViewController controller, Action<Action> post, CancellationToken ct, G3ProbeCase scenario)
     {
         scenario.ReportInput();
-        string script = "[document.getElementById('out').textContent,innerWidth,innerHeight,devicePixelRatio,document.getElementById('swatch').getBoundingClientRect().width,document.getElementById('swatch').getBoundingClientRect().height]";
+        string script = "[document.getElementById('out').textContent,innerWidth,innerHeight,devicePixelRatio,document.getElementById('swatch')?.getBoundingClientRect().width??0,document.getElementById('swatch')?.getBoundingClientRect().height??0]";
         string? json = null;
         for (int attempt = 0; attempt < 240; attempt++)
         {
@@ -33,14 +33,12 @@ internal static class G3Probe
         double width = data[1].GetDouble(), height = data[2].GetDouble(), dpr = data[3].GetDouble();
         double swatchWidth = data[4].GetDouble(), swatchHeight = data[5].GetDouble();
         Console.WriteLine($"G3 viewport={width}x{height} DPR={dpr} swatch={swatchWidth}x{swatchHeight}");
-        if (width != 1280 || height != 900 || !(dpr > 0) || swatchWidth != 96 || swatchHeight != 48)
+        if (width != 1280 || height != 900 || !(dpr > 0) || scenario.HasSwatch && (swatchWidth != 96 || swatchHeight != 48))
             throw new InvalidDataException("G3 viewport/DPR geometry mismatch.");
         using var bitmap = await controller.CaptureSnapshotAsync(ct).ConfigureAwait(false) ?? throw new InvalidDataException("Missing G3 snapshot.");
         if (Math.Abs(bitmap.Width - 1280 * dpr) > 1 || Math.Abs(bitmap.Height - 900 * dpr) > 1)
             throw new InvalidDataException($"G3 snapshot {bitmap.Width}x{bitmap.Height} does not match viewport at DPR {dpr}.");
-        var pixel = bitmap.GetPixel(8 * bitmap.Width / 1280, 8 * bitmap.Height / 900);
-        var expected = AwAUI.Color.Parse("#2b8a5a");
-        if (pixel != expected) throw new InvalidDataException($"G3 #swatch screenshot pixel mismatch: {pixel}, expected {expected}.");
-        Console.WriteLine($"G3 screenshot pixel=(8,8) {pixel} snapshot={bitmap.Width}x{bitmap.Height}; WebView GPU draws/batch breaks=unavailable");
+        scenario.CheckPixels((x,y) => bitmap.GetPixel(x * bitmap.Width / 1280, y * bitmap.Height / 900));
+        Console.WriteLine($"G3 key pixels verified snapshot={bitmap.Width}x{bitmap.Height}; WebView GPU draws/batch breaks=unavailable");
     }
 }

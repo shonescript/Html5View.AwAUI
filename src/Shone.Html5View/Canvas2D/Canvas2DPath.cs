@@ -509,19 +509,14 @@ internal sealed class Canvas2DPath
     internal static float ComputeSweepAngle(float startAngle, float endAngle, bool counterclockwise)
     {
         const float TwoPi = MathF.PI * 2f;
-        float delta = endAngle - startAngle;
-        if (!counterclockwise)
-        {
-            if (delta >= TwoPi) return TwoPi;
-            while (delta < 0f) delta += TwoPi;
-            return delta;
-        }
-        else
-        {
-            if (-delta >= TwoPi) return -TwoPi;
-            while (delta > 0f) delta -= TwoPi;
-            return delta;
-        }
+        // Repeated +/- 2π can stall forever when the angle exceeds float resolution.
+        double delta = (double)endAngle - startAngle;
+        if (!counterclockwise && delta >= TwoPi) return TwoPi;
+        if (counterclockwise && delta <= -TwoPi) return -TwoPi;
+        delta %= TwoPi;
+        if (!counterclockwise && delta < 0) delta += TwoPi;
+        if (counterclockwise && delta > 0) delta -= TwoPi;
+        return (float)delta;
     }
 
     static void FlattenQuad(Point p0, Point p1, Point p2, List<Point> output, int depth)

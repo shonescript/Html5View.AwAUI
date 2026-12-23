@@ -6,7 +6,7 @@ using AwAUI.Text;
 namespace Shone.Html5;
 
 // Page-thread writer. Only Finish() snapshots escape into the host's frame lists.
-internal sealed class RetainedCanvas : PageCanvas
+internal sealed partial class RetainedCanvas : PageCanvas
 {
     private const int MaxCanvases = 16, MaxSources = 256;
     internal const int MaxSegments = 4096, MaxHistoryCommands = 131_072;
@@ -15,7 +15,6 @@ internal sealed class RetainedCanvas : PageCanvas
     private readonly Dictionary<int, Surface> _surfaces = [];
     private readonly Dictionary<int, Bitmap> _images = [];
     private readonly Queue<Surface> _dirty = new();
-    private readonly DrawingContext _recorder = new();
     private bool _disposed;
 
     internal RetainedCanvas(TextEngine text, Action<int> invalidate)
@@ -24,18 +23,22 @@ internal sealed class RetainedCanvas : PageCanvas
         _invalidate = invalidate ?? throw new ArgumentNullException(nameof(invalidate));
     }
 
-    private sealed class Surface(int id)
+    private sealed class Surface(int id, TextEngine text)
     {
         internal readonly int Id = id;
         internal PixelSize Size = new(300, 150), CommittedSize;
-        internal Color Fill = Color.Black;
         internal Color? EncodedFill;
-        internal Canvas2DContext? Context;
+        internal readonly DrawingContext Recorder = new();
+        private Canvas2DContext? _context, _player;
+        internal Canvas2DContext Context => _context ??= new(Recorder, text, new Size(Size.Width, Size.Height), retained: true);
         internal readonly Canvas2DCommandBuffer Pending = new();
-        internal readonly List<DisplayList> Segments = [];
+        // Sealed segments are readable by the page, but are not published to Paint until Commit.
+        internal readonly List<DisplayList> Segments = [], Sealed = [];
         internal readonly Dictionary<Bitmap, long> PendingImages = [], CommittedImages = [];
-        internal int HistoryCommands;
+        internal int HistoryCommands, OpenCommands, CopyDepth, PathCost;
         internal bool Dirty, Replace, PendingClear, Isolate;
+        internal bool Flat => !Context.HasClip && Context.GetTransform().IsIdentity;
+        internal bool Simple => Flat && Context.GlobalCompositeOperation == CanvasCompositeOperation.SourceOver;
 
         internal bool Intersects(Rect rect) => !rect.IsEmpty && rect.IsFinite && Size.Width > 0 && Size.Height > 0 &&
             rect.Right > 0 && rect.Bottom > 0 && rect.X < Size.Width && rect.Y < Size.Height;
@@ -43,19 +46,64 @@ internal sealed class RetainedCanvas : PageCanvas
         // Reserve a whole operation (including any style transition) before changing the buffer.
         internal void Reserve(int count)
         {
-            int next = Pending.CommandCount + count;
+            int next = OpenCommands + Pending.CommandCount + count;
             if (next > Canvas2DCommandBuffer.MaxCommands)
                 throw new InvalidOperationException($"Canvas {Id}: pending command budget {Canvas2DCommandBuffer.MaxCommands} exceeded. Commit first.");
-            if (!Replace && (Segments.Count >= MaxSegments || HistoryCommands + next > MaxHistoryCommands))
+            if ((Replace ? 0 : Segments.Count) + Sealed.Count >= MaxSegments || HistoryCommands + next > MaxHistoryCommands)
                 throw new InvalidOperationException($"Canvas {Id}: history budget exceeded ({MaxSegments} segments, {MaxHistoryCommands} commands). Full clear or resize required.");
         }
 
-        internal void ResetPending()
+        internal void ReplaceContent(bool resize)
         {
+            if (resize)
+            {
+                _context = _player = null;
+                PathCost = 0;
+            }
+            Recorder.Reset(0);
             Pending.Clear();
             PendingImages.Clear();
+            Sealed.Clear();
             PendingClear = false;
             EncodedFill = null;
+            OpenCommands = HistoryCommands = CopyDepth = 0;
+            Replace = true;
+        }
+
+        // Only simple draws enter Pending. Freeze color/alpha and image versions at submission;
+        // replay with a neutral player, independent of subsequent changes to the logical state.
+        private void Flush()
+        {
+            if (OpenCommands == 0)
+                Recorder.ResetForRetained(64 + 16 * Pending.FillRectangles.Length + 48 * Pending.Images.Count);
+            if (Pending.CommandCount == 0) return;
+            _player ??= new Canvas2DContext(Recorder, text, new Size(Size.Width, Size.Height));
+            Canvas2DCommandPlayer.Replay(Pending, _player);
+            OpenCommands += Pending.CommandCount;
+            Pending.Clear();
+            EncodedFill = null;
+        }
+
+        internal void Begin(int cost = 1, bool raw = false)
+        {
+            if (!raw) cost += Context.ClipCost;
+            Reserve(cost);
+            Flush();
+            OpenCommands += cost;
+            PendingClear |= raw || Context.GlobalCompositeOperation != CanvasCompositeOperation.SourceOver;
+            if (!raw) Context.BeginDraw();
+        }
+
+        internal void Seal()
+        {
+            CheckImages(Id, PendingImages);
+            if (OpenCommands == 0 && Pending.CommandCount == 0) return;
+            Flush();
+            var segment = Recorder.Finish();
+            Recorder.Reset(0);
+            if (!segment.IsEmpty) Sealed.Add(segment);
+            HistoryCommands += OpenCommands;
+            OpenCommands = 0;
         }
     }
 
@@ -65,7 +113,7 @@ internal sealed class RetainedCanvas : PageCanvas
         if (_surfaces.TryGetValue(id, out var surface)) return surface;
         if (_surfaces.Count >= MaxCanvases)
             throw new InvalidOperationException($"Canvas {id}: page canvas budget {MaxCanvases} exceeded.");
-        _surfaces.Add(id, surface = new Surface(id));
+        _surfaces.Add(id, surface = new Surface(id, _text));
         return surface;
     }
 
@@ -83,29 +131,38 @@ internal sealed class RetainedCanvas : PageCanvas
         ArgumentOutOfRangeException.ThrowIfNegative(height);
         var surface = Get(id);
         surface.Size = new PixelSize(width, height);
-        surface.Context = null;
-        surface.Fill = Color.Black;
-        surface.ResetPending();
-        surface.Replace = true;
+        surface.ReplaceContent(resize: true);
         Changed(surface);
     }
 
     internal override void SetFill(int id, string css)
     {
         var surface = Get(id);
-        if (Canvas2DStyleParser.TryParseColor(css, out var color)) surface.Fill = color;
+        if (Canvas2DStyleParser.TryParseColor(css, out var color)) surface.Context.FillStyle = color;
     }
 
     internal override void FillRect(int id, float x, float y, float width, float height)
     {
         var surface = Get(id);
-        if (surface.Fill.IsTransparent || !surface.Intersects(Canvas2DContext.NormalizeRect(x, y, width, height))) return;
-        bool transition = surface.EncodedFill != surface.Fill;
+        var context = surface.Context;
+        if (!context.CanDraw || width == 0 || height == 0 || surface.Size.Width == 0 || surface.Size.Height == 0) return;
+        if (!surface.Simple || context.FillStyle.Kind != CanvasStyleKind.Color)
+        {
+            surface.Begin();
+            try { context.FillRect(x, y, width, height); }
+            finally { context.EndDraw(); }
+            Changed(surface);
+            return;
+        }
+        var color = context.FillStyle.ColorValue;
+        if (color.IsTransparent || !surface.Intersects(Canvas2DContext.NormalizeRect(x, y, width, height))) return;
+        if (context.GlobalAlpha < 1) color = color.WithAlpha(color.A * context.GlobalAlpha);
+        bool transition = surface.EncodedFill != color;
         surface.Reserve(transition ? 2 : 1);
         if (transition)
         {
-            surface.Pending.SetFillColor(surface.Fill);
-            surface.EncodedFill = surface.Fill;
+            surface.Pending.SetFillColor(color);
+            surface.EncodedFill = color;
         }
         surface.Pending.FillRect(x, y, width, height);
         Changed(surface);
@@ -115,12 +172,21 @@ internal sealed class RetainedCanvas : PageCanvas
     {
         var surface = Get(id);
         var rect = Canvas2DContext.NormalizeRect(x, y, width, height);
+        if (rect.IsEmpty || surface.Size.Width == 0 || surface.Size.Height == 0) return;
+        if (!surface.Flat)
+        {
+            surface.Begin();
+            try { surface.Context.ClearRect(x, y, width, height); }
+            finally { surface.Context.EndDraw(); }
+            surface.PendingClear = true;
+            Changed(surface);
+            return;
+        }
         if (!surface.Intersects(rect)) return;
         if (rect.X <= 0 && rect.Y <= 0 && rect.Right >= surface.Size.Width && rect.Bottom >= surface.Size.Height)
         {
             // Drop the pending prefix now, but Paint must still see the old generation until Commit.
-            surface.ResetPending();
-            surface.Replace = true;
+            surface.ReplaceContent(resize: false);
         }
         else
         {
@@ -129,6 +195,14 @@ internal sealed class RetainedCanvas : PageCanvas
             surface.PendingClear = true;
         }
         Changed(surface);
+    }
+
+    internal Action<Bitmap>? Published { get; set; }
+    internal bool Borrows(Bitmap image)
+    {
+        foreach (var surface in _surfaces.Values)
+            if (surface.PendingImages.ContainsKey(image) || surface.CommittedImages.ContainsKey(image)) return true;
+        return false;
     }
 
     internal void RemoveImage(int id) => _images.Remove(id);
@@ -143,15 +217,80 @@ internal sealed class RetainedCanvas : PageCanvas
         _images[id] = image;
     }
 
-    internal override void DrawImage(int id, int source, float x, float y, float width, float height)
+    internal void DrawImage(int id, int source, float x, float y, float width, float height) =>
+        DrawImage(id, source, false, [x, y, width, height]);
+
+    internal override void DrawImage(int id, int source, bool canvas, ReadOnlySpan<float> args)
     {
         var surface = Get(id);
-        if (!_images.TryGetValue(source, out var image) || !surface.Intersects(Canvas2DContext.NormalizeRect(x, y, width, height))) return;
-        surface.Reserve(1);
+        if (!surface.Context.CanDraw || surface.Size.Width == 0 || surface.Size.Height == 0) return;
+        var from = canvas ? Get(source) : null;
+        Bitmap? image = null;
+        if (from == null && !_images.TryGetValue(source, out image)) return;
+        var size = from?.Size ?? new PixelSize(image!.Width, image.Height);
+        var src = args.Length == 8 ? Canvas2DContext.NormalizeRect(args[0], args[1], args[2], args[3])
+            : new Rect(0, 0, size.Width, size.Height);
+        var dst = args.Length == 2 ? new Rect(args[0], args[1], size.Width, size.Height)
+            : Canvas2DContext.NormalizeRect(args[^4], args[^3], args[^2], args[^1]);
+        if (src.IsEmpty || dst.IsEmpty || !src.IsFinite || !dst.IsFinite || surface.Simple && !surface.Intersects(dst)) return;
+        if (from != null)
+        {
+            Copy(surface, from, src, dst);
+            return;
+        }
         // Bind the actual borrowed object now, not the image element's potentially newer value at Commit.
-        surface.PendingImages.TryAdd(image, image.Version);
-        surface.Pending.DrawImage(image, 0, 0, image.Width, image.Height, x, y, width, height);
+        var context = surface.Context;
+        if (surface.Simple && context.ImageSmoothingEnabled && context.GlobalAlpha == 1)
+        {
+            surface.Reserve(1);
+            surface.Pending.DrawImage(image!, src.X, src.Y, src.Width, src.Height, dst.X, dst.Y, dst.Width, dst.Height);
+        }
+        else
+        {
+            surface.Begin();
+            try { context.DrawImage(image!, src.X, src.Y, src.Width, src.Height, dst.X, dst.Y, dst.Width, dst.Height); }
+            finally { context.EndDraw(); }
+        }
+        surface.PendingImages.TryAdd(image!, image!.Version);
         Changed(surface);
+    }
+
+    private void Copy(Surface target, Surface source, Rect src, Rect dst)
+    {
+        Rect visible = src.Intersect(new Rect(0, 0, source.Size.Width, source.Size.Height));
+        if (visible.IsEmpty) return;
+        float sx = dst.Width / src.Width, sy = dst.Height / src.Height;
+        var mapping = new Matrix3x2(sx, 0, 0, sy, dst.X - sx * src.X, dst.Y - sy * src.Y);
+        Rect clip = visible.TransformBounds(mapping);
+        if (clip.IsEmpty || !clip.IsFinite) return;
+        if (source.CopyDepth >= 16) throw new InvalidOperationException("Canvas copy depth exceeded.");
+        // Freeze before writing, including on self-copy. Count expanded replay work, not just
+        // references, so a chain of overlapping copies cannot amplify into an unbounded frame.
+        source.Seal();
+        if (!source.Replace) CheckImages(source.Id, source.CommittedImages);
+        target.Begin(1 + source.HistoryCommands);
+        var dc = target.Recorder;
+        dc.Save();
+        try
+        {
+            dc.ClipRect(clip);
+            var op = Canvas2DContext.MapBlendMode(target.Context.GlobalCompositeOperation);
+            bool layer = source.PendingClear || (!source.Replace && source.Isolate) || target.Context.GlobalAlpha < 1 || op != BlendMode.SrcOver;
+            if (layer) dc.PushLayer(new LayerOptions(target.Context.GlobalAlpha, op, clip));
+            dc.Transform(mapping);
+            if (!source.Replace)
+            {
+                foreach (var segment in source.Segments) dc.DrawDisplayList(segment);
+                foreach (var pair in source.CommittedImages) target.PendingImages.TryAdd(pair.Key, pair.Value);
+            }
+            foreach (var segment in source.Sealed) dc.DrawDisplayList(segment);
+            if (source != target)
+                foreach (var pair in source.PendingImages) target.PendingImages.TryAdd(pair.Key, pair.Value);
+            if (layer) dc.PopLayer();
+            target.CopyDepth = Math.Max(target.CopyDepth, source.CopyDepth + 1);
+        }
+        finally { dc.Restore(); target.Context.EndDraw(); }
+        Changed(target);
     }
 
     // DisplayList stores references, not pixels. The host must keep each published version immutable and alive.
@@ -167,33 +306,21 @@ internal sealed class RetainedCanvas : PageCanvas
         ObjectDisposedException.ThrowIf(_disposed, this);
         while (_dirty.TryPeek(out var surface))
         {
-            DisplayList? segment = null;
-            if (surface.Pending.CommandCount != 0)
-            {
-                CheckImages(surface.Id, surface.PendingImages);
-                surface.Context ??= new Canvas2DContext(_recorder, _text, new Size(surface.Size.Width, surface.Size.Height));
-                _recorder.ResetForRetained(64 + 16 * surface.Pending.FillRectangles.Length + 48 * surface.Pending.Images.Count);
-                Canvas2DCommandPlayer.Replay(surface.Pending, surface.Context);
-                segment = _recorder.Finish();
-                _recorder.Reset(0); // release scratch resource references even on idle pages
-            }
+            surface.Seal();
             if (surface.Replace)
             {
                 surface.Segments.Clear();
                 surface.CommittedImages.Clear();
-                surface.HistoryCommands = 0;
                 surface.Isolate = false;
                 surface.Replace = false;
             }
-            if (segment is { IsEmpty: false })
-            {
-                surface.Segments.Add(segment);
-                surface.HistoryCommands += surface.Pending.CommandCount;
-                surface.Isolate |= surface.PendingClear;
-                foreach (var (image, version) in surface.PendingImages) surface.CommittedImages.TryAdd(image, version);
-            }
+            surface.Segments.AddRange(surface.Sealed);
+            surface.Sealed.Clear();
+            surface.Isolate |= surface.PendingClear;
+            surface.PendingClear = false;
+            foreach (var (image, version) in surface.PendingImages) surface.CommittedImages.TryAdd(image, version);
+            surface.PendingImages.Clear();
             surface.CommittedSize = surface.Size;
-            surface.ResetPending();
             surface.Dirty = false;
             _dirty.Dequeue();
         }
@@ -204,6 +331,8 @@ internal sealed class RetainedCanvas : PageCanvas
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (bounds.IsEmpty || !bounds.IsFinite || !_surfaces.TryGetValue(id, out var surface) || surface.Segments.Count == 0) return;
         CheckImages(id, surface.CommittedImages);
+        if (Published != null)
+            foreach (var image in surface.CommittedImages.Keys) Published(image);
         var size = surface.CommittedSize;
         target.Save();
         target.ClipRect(bounds);
@@ -219,7 +348,7 @@ internal sealed class RetainedCanvas : PageCanvas
     {
         if (_disposed) return;
         _disposed = true;
-        _recorder.Dispose();
+        foreach (var surface in _surfaces.Values) surface.Recorder.Dispose();
         _dirty.Clear();
         _images.Clear();
         _surfaces.Clear();

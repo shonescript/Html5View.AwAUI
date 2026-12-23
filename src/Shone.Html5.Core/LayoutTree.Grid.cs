@@ -6,7 +6,7 @@ namespace Shone.Html5;
 
 internal sealed partial class LayoutTree
 {
-    private enum GridConstraint : byte { None, Area, Intrinsic, Stretch }
+    private enum GridConstraint : byte { None, Area, Intrinsic, Stretch, FlexWidth, FlexSize, FlexNatural }
     private sealed class GridScratch
     {
         internal readonly List<GridItem> Items = [], Positioned = [];
@@ -221,7 +221,7 @@ internal sealed partial class LayoutTree
     }
     private static float AlignOffset(GridAlign alignment, float space) => alignment switch
     {
-        GridAlign.End => space, GridAlign.Center => space * .5f, _ => 0
+        GridAlign.End or GridAlign.FlexEnd => space, GridAlign.Center => space * .5f, _ => 0
     };
 
     private void SizeGridColumns(Span<GridItem> items, GridAxis axis, GridStyle style, bool reuse = false)
@@ -259,10 +259,9 @@ internal sealed partial class LayoutTree
             item.MinContent = item.MaxContent = px + edges - (s.BorderBox ? s.PaddingLeft + s.PaddingRight : 0);
             return;
         }
-        if (tag is "canvas" or "img")
+        if (tag is "canvas" or "img" or "svg")
         {
-            item.MinContent = item.MaxContent = edges + (Dimension(n, "width") ??
-                (_images.TryGetValue(n, out var image) ? image.Width : tag == "canvas" ? 300 : 0));
+            item.MinContent = item.MaxContent = edges + ReplacedWidth(n);
             return;
         }
         float min = 0, max = 0;
@@ -341,7 +340,7 @@ internal sealed partial class LayoutTree
         var paragraph = new Paragraph(item.Text, [item.Id], [], [], [], []);
         flow.Rows.Add(new() { Node = item.Id, Height = paragraph.Height, Inline = paragraph });
         flow.Seal();
-        box.Local = new Rect(0, 0, item.Width, constraint == GridConstraint.Stretch ? height : paragraph.Height);
+        box.Local = new Rect(0, 0, item.Width, constraint is GridConstraint.Stretch or GridConstraint.FlexSize ? height : paragraph.Height);
         box.Measured = true;
         box.Dirty = false;
         _layouts++;
@@ -355,7 +354,7 @@ internal sealed partial class LayoutTree
         var horizontal = ItemAlignment(s, style, true);
         var vertical = ItemAlignment(s, style, false);
         bool stretch = vertical is GridAlign.Normal or GridAlign.Stretch && s.HeightSize.Unit == SizeUnit.Auto &&
-            _dom.Tag(item.Id) is not ("img" or "canvas") && s.Display != BoxDisplay.Table;
+            _dom.Tag(item.Id) is not ("img" or "canvas" or "svg") && s.Display != BoxDisplay.Table;
         bool provisional = y.NeedsContent || vertical == GridAlign.Baseline;
         if (!provisional || s.HeightFraction.HasValue || stretch && OuterHeight(b) != height)
             MeasureGridChild(ref item, height, stretch ? GridConstraint.Stretch : GridConstraint.Area);

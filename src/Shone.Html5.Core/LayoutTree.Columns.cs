@@ -133,7 +133,7 @@ internal sealed partial class LayoutTree
         ref readonly var s = ref _boxes[row.Node].Style;
         return s.Display == BoxDisplay.Block && (s.Flow?.AvoidBreak != true || row.Height > limit) &&
             s.MarginTop == 0 && s.MarginBottom == 0 && s.PaddingTop == 0 && s.PaddingBottom == 0 &&
-            !IsFormattingRoot(s) && _dom.FirstChild(row.Node) < 0 && _dom.Tag(row.Node) is not ("canvas" or "img");
+            !IsFormattingRoot(s) && _dom.FirstChild(row.Node) < 0 && _dom.Tag(row.Node) is not ("canvas" or "img" or "svg");
     }
 
     // Search the minimum feasible height without remeasuring children. Equal

@@ -30,7 +30,18 @@ internal sealed partial class PageScript
           class HTMLModElement extends HTMLElement {}
           class HTMLDetailsElement extends HTMLElement {}
           class HTMLAnchorElement extends HTMLElement {}
-          class HTMLImageElement extends HTMLElement {}
+          class SVGElement extends Element {}
+          class SVGSVGElement extends SVGElement {}
+          class HTMLImageElement extends HTMLElement {
+            get currentSrc() { return host.currentSrc(idOf(this)); }
+            get complete() { return host.complete(idOf(this)); }
+            get naturalWidth() { return host.naturalWidth(idOf(this)); }
+            get naturalHeight() { return host.naturalHeight(idOf(this)); }
+            get width() { return this.isConnected ? this.offsetWidth : Number(this.getAttribute('width') ?? this.naturalWidth); }
+            set width(value) { this.setAttribute('width',value >>> 0); }
+            get height() { return this.isConnected ? this.offsetHeight : Number(this.getAttribute('height') ?? this.naturalHeight); }
+            set height(value) { this.setAttribute('height',value >>> 0); }
+          }
           class HTMLMetaElement extends HTMLElement {}
           class HTMLStyleElement extends HTMLElement {}
           class HTMLTextAreaElement extends HTMLElement {}
@@ -48,11 +59,11 @@ internal sealed partial class PageScript
             a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement,
             textarea: HTMLTextAreaElement, option: HTMLOptionElement
           });
-          function elementPrototype(tag) {
+          function elementPrototype(tag, id) {
+            if (host.svg(id)) return tag === 'svg' ? SVGSVGElement.prototype : SVGElement.prototype;
             // Other bootstrap classes may still be in their TDZ when this function is declared.
             if (tag === 'canvas') return HTMLCanvasElement.prototype;
             if (tag === 'template') return HTMLTemplateElement.prototype;
-            if (tag === 'svg') return Element.prototype;
             const type = semanticTypes[tag];
             return type ? type.prototype : HTMLElement.prototype;
           }
@@ -60,7 +71,7 @@ internal sealed partial class PageScript
           function semanticReceiver(value, type) {
             const id = idOf(value), tag = host.tag(id);
             // Check the underlying node type, not its script-mutable prototype chain.
-            if (type === HTMLElement ? tag[0] === '#' || tag === 'svg' : elementPrototype(tag) !== type.prototype)
+            if (type === HTMLElement ? tag[0] === '#' || host.svg(id) : elementPrototype(tag, id) !== type.prototype)
               throw new TypeError('Illegal invocation');
             return id;
           }
@@ -158,13 +169,13 @@ internal sealed partial class PageScript
 
           const referrerPolicies = ['no-referrer', 'no-referrer-when-downgrade', 'same-origin',
             'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
-          for (const prop of ['target', 'download', 'rel', 'hreflang', 'type']) semanticStringAttribute(HTMLAnchorElement, prop);
+          for (const prop of ['href', 'target', 'download', 'rel', 'hreflang', 'type']) semanticStringAttribute(HTMLAnchorElement, prop);
           semanticKeywordAttribute(HTMLAnchorElement, 'referrerPolicy', 'referrerpolicy', referrerPolicies, '');
           semanticProperty(HTMLAnchorElement, 'text', id => host.text(id),
             (id, value) => host.setText(id, semanticString(value)));
 
           // Fetch/decoding hints reflect metadata only. They do not grant resource permissions.
-          for (const prop of ['alt', 'srcset', 'sizes']) semanticStringAttribute(HTMLImageElement, prop);
+          for (const prop of ['alt', 'src', 'srcset', 'sizes']) semanticStringAttribute(HTMLImageElement, prop);
           semanticKeywordAttribute(HTMLImageElement, 'referrerPolicy', 'referrerpolicy', referrerPolicies, '');
           semanticKeywordAttribute(HTMLImageElement, 'decoding', 'decoding', ['sync', 'async', 'auto'], 'auto');
           semanticKeywordAttribute(HTMLImageElement, 'loading', 'loading', ['lazy', 'eager'], 'eager');
@@ -183,7 +194,7 @@ internal sealed partial class PageScript
           semanticProperty(HTMLTextAreaElement, 'value', id => textAreaValues.has(id) ? textAreaValues.get(id) : host.text(id),
             (id, value) => textAreaValues.set(id, semanticString(value)));
 
-          for (const type of [HTMLElement, HTMLHtmlElement, HTMLHeadElement, HTMLBodyElement, HTMLDivElement,
+          for (const type of [SVGElement, SVGSVGElement, HTMLElement, HTMLHtmlElement, HTMLHeadElement, HTMLBodyElement, HTMLDivElement,
             HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement, HTMLBRElement, HTMLHRElement,
             HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
             HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement,

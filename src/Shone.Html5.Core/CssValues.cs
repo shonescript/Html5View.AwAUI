@@ -15,7 +15,8 @@ internal sealed partial class CssCascade
         FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, BorderBox,
         FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid,
         Float, Clear, Position, Top, Right, Bottom, Left, ColumnCount, ColumnWidth, ColumnFill, ColumnSpan,
-        BreakBefore, BreakAfter, BreakInside, Count
+        BreakBefore, BreakAfter, BreakInside, MinWidth, MinHeight, MaxWidth, MaxHeight,
+        BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, Count
     }
 
     private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor }
@@ -63,9 +64,14 @@ internal sealed partial class CssCascade
             Put(block, Property.SpacingY, rank, y);
             return;
         }
-        if (name is "padding" or "margin" or "inset")
+        if (name is "border" or "border-style" or "border-color")
         {
-            var first = name switch { "padding" => Property.PaddingTop, "margin" => Property.MarginTop, _ => Property.Top };
+            ParseBorder(name, s, wide, rank, block);
+            return;
+        }
+        if (name is "padding" or "margin" or "inset" or "border-width")
+        {
+            var first = name switch { "padding" => Property.PaddingTop, "margin" => Property.MarginTop, "border-width" => Property.BorderTop, _ => Property.Top };
             Span<Declaration> edges = stackalloc Declaration[4];
             int count = 0;
             if (wide != Unit.Px) edges[count++] = new() { Unit = wide };
@@ -125,6 +131,10 @@ internal sealed partial class CssCascade
             "display" => Property.Display,
             "width" => Property.Width,
             "height" => Property.Height,
+            "min-width" => Property.MinWidth, "min-height" => Property.MinHeight,
+            "max-width" => Property.MaxWidth, "max-height" => Property.MaxHeight,
+            "border-top-width" => Property.BorderTop, "border-right-width" => Property.BorderRight,
+            "border-bottom-width" => Property.BorderBottom, "border-left-width" => Property.BorderLeft,
             "padding-top" => Property.PaddingTop,
             "padding-right" => Property.PaddingRight,
             "padding-bottom" => Property.PaddingBottom,
@@ -145,7 +155,7 @@ internal sealed partial class CssCascade
             "background" or "background-color" => Property.Background,
             "opacity" => Property.Opacity,
             "transform" => Property.Transform,
-            "overflow" => Property.Clip,
+            "overflow" or "overflow-y" => Property.Clip,
             "float" => Property.Float,
             "clear" => Property.Clear,
             "position" => Property.Position,
@@ -221,6 +231,7 @@ internal sealed partial class CssCascade
                             "none" => (int)BoxDisplay.None, "inline" => (int)BoxDisplay.Inline,
                             "block" => (int)BoxDisplay.Block, "inline-block" => (int)BoxDisplay.InlineBlock,
                             "grid" => (int)BoxDisplay.Grid, "inline-grid" => (int)BoxDisplay.InlineGrid,
+                            "flex" => (int)BoxDisplay.Flex, "inline-flex" => (int)BoxDisplay.InlineFlex,
                             "table" => (int)BoxDisplay.Table, "table-caption" => (int)BoxDisplay.Caption,
                             "table-column-group" => (int)BoxDisplay.ColumnGroup, "table-column" => (int)BoxDisplay.Column,
                             "table-header-group" => (int)BoxDisplay.HeaderGroup, "table-row-group" => (int)BoxDisplay.RowGroup,
@@ -235,7 +246,8 @@ internal sealed partial class CssCascade
                         Property.Align => s switch { "start" => (int)TextAlign.Start, "end" => (int)TextAlign.End,
                             "left" => (int)TextAlign.Left, "right" => (int)TextAlign.Right, "center" => (int)TextAlign.Center,
                             "justify" => (int)TextAlign.Justify, _ => -1 },
-                        Property.Clip => s switch { "hidden" or "clip" or "scroll" or "auto" => 1, "visible" => 0, _ => -1 },
+                        Property.Clip => s switch { "clip" => (int)OverflowMode.Clip, "hidden" => (int)OverflowMode.Hidden,
+                            "scroll" or "auto" => (int)OverflowMode.Scroll, "visible" => 0, _ => -1 },
                         Property.Position => s switch { "static" => (int)BoxPosition.Static, "relative" => (int)BoxPosition.Relative,
                             "absolute" => (int)BoxPosition.Absolute, "fixed" => (int)BoxPosition.Fixed,
                             "sticky" => (int)BoxPosition.Sticky, _ => -1 },
@@ -274,11 +286,15 @@ internal sealed partial class CssCascade
         None, Columns, Rows, Areas, AutoColumns, AutoRows, Flow, RowGap, ColumnGap,
         RowStart, ColumnStart, RowEnd, ColumnEnd, AlignItems, JustifyItems, AlignSelf, JustifySelf,
         AlignContent, JustifyContent, Order, ZIndex, MinWidth, MinHeight,
-        Gap, Row, Column, Area, PlaceItems, PlaceSelf, PlaceContent, Template, Grid, Count
+        FlexDirection, FlexWrap, FlexGrow, FlexShrink, FlexBasis,
+        Gap, Row, Column, Area, PlaceItems, PlaceSelf, PlaceContent, Template, Grid, Flex, FlexFlow, Count
     }
 
     private static GridKey GridProperty(ReadOnlySpan<char> name) => name switch
     {
+        "flex" => GridKey.Flex, "flex-flow" => GridKey.FlexFlow,
+        "flex-direction" => GridKey.FlexDirection, "flex-wrap" => GridKey.FlexWrap,
+        "flex-grow" => GridKey.FlexGrow, "flex-shrink" => GridKey.FlexShrink, "flex-basis" => GridKey.FlexBasis,
         "grid" => GridKey.Grid, "grid-template" => GridKey.Template,
         "grid-template-columns" => GridKey.Columns, "grid-template-rows" => GridKey.Rows,
         "grid-template-areas" => GridKey.Areas, "grid-auto-columns" => GridKey.AutoColumns,
@@ -301,6 +317,8 @@ internal sealed partial class CssCascade
     {
         GridKey.Template => [GridKey.Rows, GridKey.Columns, GridKey.Areas],
         GridKey.Grid => [GridKey.Rows, GridKey.Columns, GridKey.Areas, GridKey.AutoRows, GridKey.AutoColumns, GridKey.Flow],
+        GridKey.Flex => [GridKey.FlexGrow, GridKey.FlexShrink, GridKey.FlexBasis],
+        GridKey.FlexFlow => [GridKey.FlexDirection, GridKey.FlexWrap],
         GridKey.Gap => [GridKey.RowGap, GridKey.ColumnGap],
         GridKey.Row => [GridKey.RowStart, GridKey.RowEnd],
         GridKey.Column => [GridKey.ColumnStart, GridKey.ColumnEnd],
@@ -392,6 +410,7 @@ internal sealed partial class CssCascade
             var flow = Read(GridKey.Flow, (parent.ColumnFlow, parent.Dense), (false, false));
             return _lastResult = new()
             {
+                Flex = ResolveFlex(parent.Flex ?? FlexStyle.Default),
                 Columns = Template(GridKey.Columns, parent.Columns), Rows = Template(GridKey.Rows, parent.Rows),
                 Areas = Read(GridKey.Areas, parent.Areas), AutoColumns = AutoTracks(GridKey.AutoColumns, parent.AutoColumns),
                 AutoRows = AutoTracks(GridKey.AutoRows, parent.AutoRows), ColumnFlow = flow.Item1, Dense = flow.Item2,
@@ -405,6 +424,16 @@ internal sealed partial class CssCascade
                 Order = Read(GridKey.Order, parent.Order), ZIndex = Read(GridKey.ZIndex, parent.ZIndex),
                 ZeroMinWidth = Read(GridKey.MinWidth, parent.ZeroMinWidth), ZeroMinHeight = Read(GridKey.MinHeight, parent.ZeroMinHeight)
             };
+        }
+
+        private FlexStyle? ResolveFlex(FlexStyle parent)
+        {
+            if (_last[(int)GridKey.FlexDirection].Text == null && _last[(int)GridKey.FlexWrap].Text == null &&
+                _last[(int)GridKey.FlexGrow].Text == null && _last[(int)GridKey.FlexShrink].Text == null &&
+                _last[(int)GridKey.FlexBasis].Text == null) return null;
+            var (basis, content) = Read(GridKey.FlexBasis, (parent.Basis.Pixels(_parentEm), parent.Content));
+            return new(Read(GridKey.FlexDirection, parent.Direction), Read(GridKey.FlexWrap, parent.Wrap),
+                Read(GridKey.FlexGrow, parent.Grow), Read(GridKey.FlexShrink, parent.Shrink, 1f), basis, content);
         }
 
         private GridTemplate? Template(GridKey key, GridTemplate? parent) =>
@@ -447,6 +476,7 @@ internal sealed partial class CssCascade
         }
         if (keys.IsEmpty) return GridLonghand(key, text, out var item) ? [item] : [];
         if (key is GridKey.Grid or GridKey.Template) return GridShorthand(key, text);
+        if (key is GridKey.Flex or GridKey.FlexFlow) return FlexShorthand(key, text);
         var values = new GridValue[keys.Length];
         var input = text.AsSpan();
         if (key is GridKey.Area or GridKey.Row or GridKey.Column)
@@ -601,6 +631,8 @@ internal sealed partial class CssCascade
         object? data;
         switch (key)
         {
+            case GridKey.FlexDirection or GridKey.FlexWrap or GridKey.FlexGrow or GridKey.FlexShrink or GridKey.FlexBasis:
+                return FlexValue(key, text, out value);
             case GridKey.Columns or GridKey.Rows or GridKey.Areas:
                 data = text.Equals("none", ignore) ? null : key == GridKey.Areas ? GridAreas.Parse(text) : GridTemplate.Parse(text);
                 if (data == null && !text.Equals("none", ignore)) return false;
@@ -635,7 +667,7 @@ internal sealed partial class CssCascade
                 break;
             case GridKey.MinWidth or GridKey.MinHeight:
                 if (text.Equals("auto", ignore)) data = false;
-                else if (GridBreadth.Parse(text, out var min) && min.Fixed && min.Value == 0) data = true;
+                else if (GridBreadth.Parse(text, out var min) && (min.Fixed || min.Unit == GridUnit.Fraction)) data = min.Value == 0;
                 else return false;
                 break;
             case GridKey.Order or GridKey.ZIndex:
@@ -648,7 +680,8 @@ internal sealed partial class CssCascade
                 GridAlign? align = text.ToLowerInvariant() switch
                 {
                     "normal" => GridAlign.Normal, "stretch" => GridAlign.Stretch, "center" => GridAlign.Center,
-                    "start" or "flex-start" => GridAlign.Start, "end" or "flex-end" => GridAlign.End,
+                    "start" => GridAlign.Start, "end" => GridAlign.End,
+                    "flex-start" => GridAlign.FlexStart, "flex-end" => GridAlign.FlexEnd,
                     "self-start" when !content => GridAlign.Start, "self-end" when !content => GridAlign.End,
                     "auto" when key is GridKey.AlignSelf or GridKey.JustifySelf => GridAlign.Auto,
                     "baseline" when key != GridKey.JustifyContent => GridAlign.Baseline,
@@ -707,7 +740,8 @@ internal sealed partial class CssCascade
     private static bool Length(ReadOnlySpan<char> s, Property key, out Declaration result)
     {
         result = default;
-        if (s is "auto" && key is Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.ColumnWidth or >= Property.MarginTop and <= Property.MarginLeft)
+        if (s is "none" && key is Property.MaxWidth or Property.MaxHeight) { result.Unit = Unit.Auto; return true; }
+        if (s is "auto" && key is Property.MinWidth or Property.MinHeight or Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.ColumnWidth or >= Property.MarginTop and <= Property.MarginLeft)
         {
             result.Unit = Unit.Auto;
             return true;
@@ -723,7 +757,7 @@ internal sealed partial class CssCascade
         else if (s.EndsWith("rem")) { scale = 16; s = s[..^3]; }
         else if (s.EndsWith("em")) { result.Unit = Unit.Em; s = s[..^2]; }
         else if (s.EndsWith("pt")) { scale = 96f / 72; s = s[..^2]; }
-        else if (s.EndsWith("%") && key is Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.FontSize or Property.LineHeight)
+        else if (s.EndsWith("%") && key is >= Property.MinWidth and <= Property.MaxHeight or >= Property.PaddingTop and <= Property.MarginLeft or Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.FontSize or Property.LineHeight)
         {
             result.Unit = Unit.Fraction;
             s = s[..^1];

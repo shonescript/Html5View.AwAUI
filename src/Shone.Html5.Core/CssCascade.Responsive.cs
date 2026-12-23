@@ -29,8 +29,9 @@ internal sealed partial class CssCascade
 
     internal bool UpdateMedia(MediaViewport viewport)
     {
-        if (_conditions == null) return false;
-        bool changed = false;
+        bool changed = _hasBorder && viewport.Dpr != _dpr;
+        _dpr = viewport.Dpr;
+        if (_conditions == null) return changed;
         foreach (var condition in _conditions)
         {
             bool active = condition.Query.Matches(viewport);

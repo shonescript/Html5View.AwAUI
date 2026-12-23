@@ -143,8 +143,8 @@ internal static class SemanticObjectChecks
               anchor.getAttribute('download') === 'offline.txt' && anchor.getAttribute('hreflang') === 'en' &&
               anchor.getAttribute('referrerpolicy') === 'NO-REFERRER' && anchor.referrerPolicy === 'no-referrer', 'anchor setters');
             anchor.setAttribute('referrerpolicy', 'bad');
-            ok(anchor.referrerPolicy === '' && anchor.getAttribute('href') === 'elsewhere.html' && !('href' in anchor),
-              'invalid policy and no pseudo-URL accessor');
+            ok(anchor.referrerPolicy === '' && anchor.getAttribute('href') === 'elsewhere.html' && anchor.href === 'elsewhere.html',
+              'invalid policy and offline href reflection');
             anchor.click();
             ok(by('anchor') === anchor, 'anchor click does not navigate');
 

@@ -175,6 +175,11 @@ internal sealed class Paragraph(TextLayout layout, int[] textIds, int[] breaks, 
     internal readonly int[] Labels = labels;
     internal readonly int[] Objects = objects;
     internal readonly InlineFragment[] Fragments = fragments;
+    internal int SourceStart;
+    internal int SourceLength;
+    internal TextRun[]? Runs; // null for a direct, single text node
+
+    internal readonly record struct TextRun(int Start, int End, int[]? DomOffsets);
 
     internal float Height
     {

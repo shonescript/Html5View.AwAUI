@@ -109,6 +109,7 @@ internal sealed partial class LayoutTree
         if (text != null && OnlyCollapsible(text, style.WhiteSpace)) return;
         float width = contentWidth ?? floats.Width;
         float cursor = y + dy;
+        int sourceStart = 0;
         do
         {
             var band = floats.Fit(ref cursor, Math.Min(width, .01f), ref _flowWork);
@@ -150,10 +151,11 @@ internal sealed partial class LayoutTree
                 {
                     int start = layout.GetLine(i).StartOffset;
                     int stop = i + 1 == line ? finish : layout.GetLine(i + 1).StartOffset;
-                    if (stop > start) AddText(owner, first, flow, Shape(text[start..stop], style, available), left, dy, ref cursor);
+                    if (stop > start) AddText(owner, first, flow, Shape(text[start..stop], style, available), left, dy, ref cursor, sourceStart + start, stop - start);
                 }
             }
-            else AddText(owner, first, flow, finish == text.Length ? layout : Shape(text[..finish], style, available), left, dy, ref cursor);
+            else AddText(owner, first, flow, finish == text.Length ? layout : Shape(text[..finish], style, available), left, dy, ref cursor, sourceStart, finish);
+            sourceStart += finish;
             if (finish == text.Length) break;
             text = text[finish..];
         } while (true);
@@ -166,9 +168,11 @@ internal sealed partial class LayoutTree
         return _text.CreateLayout(text, Formatting(style), width);
     }
 
-    private void AddText(int owner, int leaf, FragmentFlow flow, TextLayout layout, float x, float dy, ref float y)
+    private void AddText(int owner, int leaf, FragmentFlow flow, TextLayout layout, float x, float dy, ref float y, int start, int length)
     {
         var paragraph = SingleText(owner, leaf, flow.Rows.Count, layout);
+        paragraph.SourceStart = start;
+        paragraph.SourceLength = length;
         flow.Add(new() { Node = leaf, Inline = paragraph, Height = paragraph.Height }, x, y - dy, 2);
         y += paragraph.Height;
     }

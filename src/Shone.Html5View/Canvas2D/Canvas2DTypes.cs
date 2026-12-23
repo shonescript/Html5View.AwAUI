@@ -94,8 +94,15 @@ internal enum CanvasGradientKind : byte
 }
 
 /// <summary>Mutable gradient builder matching HTML5 Canvas 2D <c>CanvasGradient</c>.</summary>
-internal sealed class CanvasGradient
+internal sealed class CanvasGradient : PageGradient
 {
+    internal override bool AddStop(float offset, string color)
+    {
+        if (_stops.Count >= 128) throw new InvalidOperationException("Gradient stop budget exceeded.");
+        if (color.Length > 512 || !Canvas2DStyleParser.TryParseColor(color, out var parsed)) return false;
+        AddColorStop(offset, parsed);
+        return true;
+    }
     readonly CanvasGradientKind _kind;
     readonly Point _p0;
     readonly float _r0;
@@ -134,7 +141,10 @@ internal sealed class CanvasGradient
     {
         if (float.IsNaN(offset) || offset < 0f || offset > 1f)
             throw new ArgumentOutOfRangeException(nameof(offset), "Gradient stop offset must be in [0, 1].");
-        _stops.Add(new GradientStop(offset, color));
+        // Preserve insertion order at equal offsets (hard edges).
+        int index = _stops.Count;
+        while (index > 0 && _stops[index-1].Offset > offset) index--;
+        _stops.Insert(index, new GradientStop(offset, color));
         _cachedBrush = null;
         return this;
     }
@@ -154,7 +164,7 @@ internal sealed class CanvasGradient
 
         var ordered = new GradientStop[_stops.Count];
         _stops.CopyTo(ordered);
-        Array.Sort(ordered, static (a, b) => a.Offset.CompareTo(b.Offset));
+        if (ordered.Length == 1) return _cachedBrush = new SolidColorBrush(ordered[0].Color);
 
         _cachedBrush = _kind switch
         {

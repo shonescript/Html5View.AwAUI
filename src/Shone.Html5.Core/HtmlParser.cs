@@ -35,7 +35,7 @@ internal sealed partial class DomTree
     private static bool IsRaw(string tag) => tag is "script" or "style" or "noscript" or "iframe" or "noembed" or
         "noframes" or "xmp" or "plaintext";
 
-    private sealed class HtmlParser(DomTree tree, string html, bool document = false, int root = 0, string context = "")
+    private sealed class HtmlParser(DomTree tree, string html, bool document = false, int root = 0, string context = "", bool svgContext = false)
     {
         // The parser's open-element stack is not the live DOM parent chain. A blocking
         // script can move/remove an open element before its closing token arrives.
@@ -50,6 +50,8 @@ internal sealed partial class DomTree
         private Attr[] _attrs = [];
         private (int Start, int Length)[] _rawValues = [];
         private ReadOnlySpan<char> Remaining => html.AsSpan(_pos);
+        private bool InSvg => _parent == _root ? svgContext : tree.IsSvg(_parent);
+        private bool _selfClosing;
         private bool InTemplate => _templates is { Count: > 0 };
         private bool InDocument => document && !InTemplate;
         private string Current => _parent == _root ? context : tree.Tag(_parent);
@@ -213,6 +215,7 @@ internal sealed partial class DomTree
         private void FlushMergedText()
         {
             if (_mergedText < 0) return;
+            tree.Mutations?.Character(_mergedText, tree.At(_mergedText).Text!);
             tree.At(_mergedText).Text = _mergedValue!.ToString();
             if (tree.Connected(_mergedText)) tree.Changed?.Invoke(_mergedText, DomChange.Text, null);
             _mergedText = -1;
@@ -265,6 +268,7 @@ internal sealed partial class DomTree
         {
             int id = tree.Add(tag, null);
             ref var node = ref tree.At(id);
+            node.Svg = tag == "svg" || InSvg;
             if (count != 0)
             {
                 if (count > MaxAttributes - tree._attributeCount) throw new InvalidOperationException("DOM attribute budget exceeded.");
@@ -273,7 +277,13 @@ internal sealed partial class DomTree
                 tree.ReserveValues(chars);
                 tree._attributeCount += count;
                 node.Attributes = _attrs[..count];
-                node.PendingResource = tag is "img" or "canvas";
+                if (node.Svg)
+                {
+                    foreach (ref var attr in node.Attributes.AsSpan())
+                        if (attr.Name is "viewbox" or "preserveaspectratio")
+                            attr = new(attr.Name == "viewbox" ? "viewBox" : "preserveAspectRatio", attr.Value);
+                }
+                else node.PendingResource = tag is "img" or "canvas";
             }
             tree.AppendParsed(parent, id, before);
             return id;
@@ -334,6 +344,13 @@ internal sealed partial class DomTree
 
         private void EndTag(ReadOnlySpan<char> tag)
         {
+            if (InSvg)
+            {
+                // Unsupported HTML-looking tokens in SVG never pop a surrounding HTML scope.
+                for (int level = _depth; level > 0 && tree.IsSvg(OpenAt(level)); level--)
+                    if (tag.Equals(tree.Tag(OpenAt(level)), StringComparison.OrdinalIgnoreCase)) { PopTo(level - 1); break; }
+                return;
+            }
             if (tag.Equals("template", StringComparison.OrdinalIgnoreCase))
             {
                 if (InTemplate) PopTo(_templates!.Pop());
@@ -477,6 +494,14 @@ internal sealed partial class DomTree
             string tag = tree.Name(ReadTag());
             int count = ReadAttributes();
             if (count < 0) return;
+            if (InSvg)
+            {
+                int foreign = Insert(_parent, tag, count);
+                if (_selfClosing) return;
+                if (tag is "script" or "style") ReadRaw(foreign, tag);
+                else Push(foreign);
+                return;
+            }
             if (InDocument)
             {
                 if (DocumentTag(tag, count)) return;
@@ -485,7 +510,7 @@ internal sealed partial class DomTree
             if ((_mode != Mode.Body || tag[0] is 'c' or 't') && TableStart(tag, count)) return;
             Prepare(tag);
             int id = InsertOrdinary(tag, count);
-            if (IsVoid(tag)) return;
+            if (IsVoid(tag) || tag == "svg" && _selfClosing) return;
             if (tag == "table") { PushMode(id, Mode.Table); return; }
             if (tag == "form" && !InTemplate) _form = id;
             if (tag == "template")
@@ -504,13 +529,14 @@ internal sealed partial class DomTree
         // Reuse scratch storage. A parsed element owns exactly one right-sized attribute array.
         private int ReadAttributes()
         {
+            _selfClosing = false;
             int count = 0;
             while (_pos < html.Length)
             {
                 SkipSpace();
                 if (_pos == html.Length) break;
                 if (html[_pos] == '>') { _pos++; return count; }
-                if (html[_pos] == '/') { _pos++; continue; }
+                if (html[_pos] == '/') { _pos++; _selfClosing = _pos < html.Length && html[_pos] == '>'; continue; }
                 int start = _pos++;
                 while (_pos < html.Length && !IsSpace(html[_pos]) && html[_pos] is not ('=' or '/' or '>')) _pos++;
                 string name = tree.Name(html.AsSpan(start, _pos - start));
@@ -691,7 +717,7 @@ internal sealed partial class DomTree
             if (end == start) return;
             string text = tag is "title" or "textarea" ? Decode(start, end) : html[start..end];
             tree.AppendParsed(id, tree.CreateText(text));
-            if (_root != 0 || InTemplate || !tree.Connected(id)) return;
+            if (_root != 0 || InTemplate || tree.IsSvg(id) || !tree.Connected(id)) return;
             if (tag == "style" && tree.StyleSheetsChanged == null)
             {
                 _styles ??= new StringBuilder();

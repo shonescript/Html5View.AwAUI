@@ -19,6 +19,7 @@ internal static class Program
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (args is ["--g2"]) return G2Window.Run();
+        if (args is ["--g3-demo"]) return G3DemoWindow.Run();
         var scenario = G3ProbeCase.Select(args);
         bool grid = args is ["--g4-grid"];
         bool flow = args is ["--g4-flow"];
@@ -26,7 +27,7 @@ internal static class Program
         bool g4 = grid || flow || nesting || args is ["--g4"];
         if (!g4 && scenario == null && args.Any(arg => arg is not ("--software" or "--raw")))
         {
-            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2 | --g3-tasks | --g3-semantics | --g3-responsive | --g4 | --g4-grid | --g4-flow | --g4-nesting");
+            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2 | --g3-demo | --g3-tasks | --g3-semantics | --g3-responsive | --g4 | --g4-grid | --g4-flow | --g4-nesting");
             return 1;
         }
 

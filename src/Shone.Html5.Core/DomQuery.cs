@@ -114,13 +114,14 @@ internal sealed partial class DomTree
         if (source == 0 || depth > MaxDepth) throw new InvalidOperationException("Unsupported document or clone depth.");
         ref var original = ref At(source);
         int copy = Add(original.Tag, original.Text);
+        At(copy).Svg = original.Svg;
         if (original.Attributes is { } attrs)
         {
             if (attrs.Length > MaxAttributes - _attributeCount) throw new InvalidOperationException("DOM attribute budget exceeded.");
             foreach (var attr in attrs) ReserveValues(attr.Value.Length);
             _attributeCount += attrs.Length;
             At(copy).Attributes = (Attr[])attrs.Clone();
-            At(copy).PendingResource = original.Tag is "img" or "canvas";
+            At(copy).PendingResource = !original.Svg && original.Tag is "img" or "canvas";
         }
         if (!deep) return copy;
         CopyChildren(source, copy, depth);

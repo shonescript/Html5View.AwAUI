@@ -171,10 +171,34 @@ internal sealed class ProbeApplication : Application
     {
         try
         {
-            var result = await controller.EvaluateScriptAsync(Nesting ? "[document.getElementById('card').getBoundingClientRect().width,document.getElementById('label').getBoundingClientRect().width,document.getElementById('direct').getBoundingClientRect().width,innerWidth,innerHeight,devicePixelRatio]" : G4 ? "[document.getElementById('out').textContent,innerWidth,innerHeight,devicePixelRatio]" :
-                "document.getElementById('out').textContent").ConfigureAwait(false);
-            if (!result.Succeeded || result.JsonResult is null) Fail($"{Stage} result unavailable: {result.ErrorMessage}");
-            else if (!_messages.Writer.TryWrite(result.JsonResult)) Fail($"Could not deliver {Stage} result.");
+            string expression = Nesting
+                ? "[document.getElementById('card').getBoundingClientRect().width,document.getElementById('label').getBoundingClientRect().width,document.getElementById('direct').getBoundingClientRect().width,innerWidth,innerHeight,devicePixelRatio]"
+                : G4 ? "[document.getElementById('out').textContent,innerWidth,innerHeight,devicePixelRatio]"
+                : "document.getElementById('out').textContent";
+            for (int attempt = 0; attempt < (G4 ? 240 : 1); attempt++)
+            {
+                var result = await controller.EvaluateScriptAsync(expression).ConfigureAwait(false);
+                if (!result.Succeeded || result.JsonResult is null)
+                {
+                    Fail($"{Stage} result unavailable: {result.ErrorMessage}");
+                    return;
+                }
+                bool ready = true;
+                if (G4)
+                {
+                    using var json = System.Text.Json.JsonDocument.Parse(result.JsonResult);
+                    var data = json.RootElement;
+                    int widthIndex = Nesting ? 3 : 1, heightIndex = Nesting ? 4 : 2;
+                    ready = data[widthIndex].GetInt32() == 1280 && data[heightIndex].GetInt32() == 900;
+                }
+                if (ready)
+                {
+                    if (!_messages.Writer.TryWrite(result.JsonResult)) Fail($"Could not deliver {Stage} result.");
+                    return;
+                }
+                await Task.Delay(50).ConfigureAwait(false);
+            }
+            Fail($"{Stage} CSS viewport did not reach 1280x900 within bounded navigation window.");
         }
         catch (Exception ex) { Fail(ex.Message); }
     }

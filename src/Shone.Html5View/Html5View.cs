@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using AwAUI;
 using AwAUI.UI;
+using AwAUI.Platform;
 using Shone.Html5;
 
 namespace Shone;
@@ -13,7 +14,9 @@ public sealed partial class Html5View : Component
     private readonly long _started = Stopwatch.GetTimestamp();
     private HtmlDocument? _page;
     private Size _size;
-    private bool _queued, _inFrame;
+    private float _zoom = 1;
+    private bool _queued, _inFrame, _suppressClick;
+    private long? _dragPointer;
     private IDisposable? _fallback;
     private IDisposable? _taskTimer;
     private double _origin;
@@ -34,6 +37,30 @@ public sealed partial class Html5View : Component
         view.Html == Html && view.Document == Document && view.RecordScene == RecordScene && view.AdvanceScene == AdvanceScene;
     protected override bool CanAdoptProps(Component other) => PropsEqual(other);
 
+    private bool LocalPoint(Point position, out Point point)
+    {
+        point = default;
+        if (Root?.Pipeline is not RenderPipeline pipeline || _surface.Current is not DrawingSurfaceElement surface ||
+            !pipeline.TryMapToElement(surface, position, out var local)) return false;
+        point = new Point((local.X - surface.LastContentBox.X) / _zoom, (local.Y - surface.LastContentBox.Y) / _zoom);
+        return true;
+    }
+
+    private void EndDrag()
+    {
+        if (_dragPointer is not { } id) return;
+        _dragPointer = null;
+        _surface.Current?.ReleasePointerCapture(id);
+        _page?.CancelSelectionDrag();
+    }
+
+    private async void CopySelection(string text)
+    {
+        if (Root?.Input.Clipboard is not { } clipboard) return;
+        try { await clipboard.SetTextAsync(text); }
+        catch (Exception error) { Debug.WriteLine(error); }
+    }
+
     protected override Node Build() => new DrawingSurface
     {
         Id = "html5-viewport",
@@ -48,14 +75,37 @@ public sealed partial class Html5View : Component
             _size = box.Size;
             QueueFrame();
         },
+        TabIndex = RecordScene == null ? 0 : null,
         OnWheel = e =>
         {
-            if (_page is not { Initialized: true } page || Root?.Pipeline is not RenderPipeline pipeline ||
-                _surface.Current is not DrawingSurfaceElement surface ||
-                !pipeline.TryMapToElement(surface, e.Position, out var local)) return;
-            if (page.Wheel(new Point(local.X - surface.LastContentBox.X, local.Y - surface.LastContentBox.Y), e.DeltaY))
+            if (_page is { Initialized: true } page && LocalPoint(e.Position, out var local) && page.Wheel(local, e.DeltaY / _zoom))
                 e.PreventDefault();
         },
+        OnKeyDown = e =>
+        {
+            if (_page is { Initialized: true } page &&
+                page.KeyDown(e.Key, (e.Modifiers & KeyModifiers.Shift) != 0, e.HasPrimaryModifier, CopySelection)) e.PreventDefault();
+        },
+        OnPointerDown = e =>
+        {
+            if (!e.IsPrimary || e.Button != PointerButtons.Left || _page is not { Initialized: true } page) return;
+            EndDrag();
+            _suppressClick = false;
+            if (!LocalPoint(e.Position, out var local) || !page.PointerDown(local, (e.Modifiers & KeyModifiers.Shift) != 0)) return;
+            _dragPointer = e.PointerId;
+            _surface.Current?.SetPointerCapture(e.PointerId);
+        },
+        OnPointerMove = e =>
+        {
+            if (_dragPointer == e.PointerId && LocalPoint(e.Position, out var local)) _page?.PointerMove(local);
+        },
+        OnPointerUp = e =>
+        {
+            if (_dragPointer != e.PointerId) return;
+            _suppressClick = !LocalPoint(e.Position, out var local) || _page?.PointerUp(local) == true;
+            EndDrag();
+        },
+        OnPointerCancel = e => { if (_dragPointer == e.PointerId) EndDrag(); },
         OnClick = e =>
         {
             if (AdvanceScene != null)
@@ -63,9 +113,8 @@ public sealed partial class Html5View : Component
                 AdvanceScene();
                 (_surface.Current as DrawingSurfaceElement)?.InvalidatePaint();
             }
-            else if (_page is { Initialized: true } page && Root?.Pipeline is RenderPipeline pipeline &&
-                _surface.Current is DrawingSurfaceElement surface && pipeline.TryMapToElement(surface, e.Position, out var local))
-                page.Click(new Point(local.X - surface.LastContentBox.X, local.Y - surface.LastContentBox.Y));
+            else if (!_suppressClick && _page is { Initialized: true } page && LocalPoint(e.Position, out var local))
+                page.Click(local);
         }
     };
 
@@ -118,10 +167,15 @@ public sealed partial class Html5View : Component
         _inFrame = true;
         try
         {
-            _page.Layout(text, _size, Root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1);
+            bool zoomChanged = _zoom != _page.Zoom;
+            _zoom = _page.Zoom;
+            var viewport = new Size(_size.Width / _zoom, _size.Height / _zoom);
+            _page.Layout(text, viewport, (Root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1) * _zoom);
             _page.AdvanceFrame(PageNow());
             var damage = _page.ConsumeDamage();
-            if (!damage.IsEmpty) surface.InvalidatePaint(damage.Offset(surface.LastContentBox.X, surface.LastContentBox.Y));
+            if (zoomChanged) surface.InvalidatePaint();
+            else if (!damage.IsEmpty) surface.InvalidatePaint(new Rect(surface.LastContentBox.X + damage.X * _zoom,
+                surface.LastContentBox.Y + damage.Y * _zoom, damage.Width * _zoom, damage.Height * _zoom));
         }
         finally { _inFrame = false; }
         if (!_page.NeedsFrame || _nextHost != null || _fallback != null) return;
@@ -148,6 +202,7 @@ public sealed partial class Html5View : Component
         _fallback?.Dispose();
         _fallback = null;
         ScheduleTask(null);
+        EndDrag();
         _page?.Detach();
         if (Document == null) _page?.Dispose();
         _page = null;
@@ -162,7 +217,8 @@ public sealed partial class Html5View : Component
         try
         {
             dc.Translate(box.X, box.Y);
-            page.Paint(dc, tile.Offset(-box.X, -box.Y));
+            if (_zoom != 1) dc.Transform(System.Numerics.Matrix3x2.CreateScale(_zoom));
+            page.Paint(dc, new Rect((tile.X-box.X)/_zoom, (tile.Y-box.Y)/_zoom, tile.Width/_zoom, tile.Height/_zoom));
         }
         finally { dc.Restore(); }
     }

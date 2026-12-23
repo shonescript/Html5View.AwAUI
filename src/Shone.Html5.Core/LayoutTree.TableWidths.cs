@@ -103,6 +103,7 @@ internal sealed partial class LayoutTree
 
     private (float Min, float Max) IntrinsicChildren(int parent)
     {
+        if (IsFlex(_boxes[parent].Style.Display)) return FlexIntrinsicRange(parent);
         float min = 0, max = 0, run = 0;
         for (int n = _dom.FirstChild(parent); n >= 0; n = _dom.NextSibling(n))
         {
@@ -121,8 +122,7 @@ internal sealed partial class LayoutTree
             else
             {
                 if (s.Width.HasValue) lo = hi = s.Width.Value;
-                else if (_dom.Tag(n) is "img" or "canvas")
-                    lo = hi = Dimension(n, "width") ?? (_images.TryGetValue(n, out var bmp) ? bmp.Width : _dom.Tag(n) == "canvas" ? 300 : 0);
+                else if (_dom.Tag(n) is "img" or "canvas" or "svg") lo = hi = ReplacedWidth(n);
                 else (lo, hi) = IntrinsicChildren(n);
                 float edges = s.MarginLeft + s.MarginRight + (s.BorderBox && s.Width.HasValue ? 0 : s.PaddingLeft + s.PaddingRight);
                 lo += edges;

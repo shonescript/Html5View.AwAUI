@@ -1,0 +1,207 @@
+using Jaunt;
+
+namespace Shone.Html5;
+
+internal sealed partial class PageScript
+{
+    private JsFunction? _resizeStep, _sampleIntersections, _intersectionTask;
+    private LayoutTree? _sampling;
+
+    private void BindLayoutObservers(JsEngine engine)
+    {
+        engine.SetFunction<JsValue, JsValue, JsValue>("__page_watchLayout", (resize, intersection) =>
+        {
+            _resizeStep = resize.IsFunction ? JsFunction.FromValue(engine, resize) : null;
+            _sampleIntersections = intersection.IsFunction ? JsFunction.FromValue(engine, intersection) : null;
+            if (_resizeStep != null || _sampleIntersections != null) _requestFrame?.Invoke();
+            return default;
+        });
+        engine.SetFunction<JsValue>("__page_intersectionTask", callback =>
+        {
+            _intersectionTask = JsFunction.FromValue(engine, callback);
+            _requestFrame?.Invoke();
+        });
+        engine.SetFunction("__page_resizeSample", (ref JsCallContext c) =>
+        {
+            var r = _sampling!.ResizeContent(c.GetInt32(0), out var border);
+            return c.CreateArray([r.X, r.Y, r.Width, r.Height, border.Width, border.Height]);
+        });
+        engine.SetFunction("__page_intersectionSample", (ref JsCallContext c) =>
+        {
+            Span<float> margins = stackalloc float[8];
+            for (int i = 0; i < margins.Length; i++) margins[i] = (float)c.GetNumber(i + 2);
+            bool intersects = _sampling!.Intersection(c.GetInt32(0), c.GetInt32(1), margins, out var t, out var b, out var v);
+            return c.CreateArray([intersects, t.X, t.Y, t.Width, t.Height, b.X, b.Y, b.Width, b.Height, v.X, v.Y, v.Width, v.Height]);
+        });
+    }
+
+    internal void AfterLayout(LayoutTree tree)
+    {
+        if (_resizeStep == null && _sampleIntersections == null) return;
+        var engine = Enter();
+        _sampling = tree;
+        try
+        {
+            for (int pass = 0; _resizeStep != null; pass++)
+            {
+                // Each batch gets a real Jaunt checkpoint before the next layout.
+                // The final probe detects overflow without running another callback.
+                bool changed = engine.Invoke(_resizeStep, pass == 8).AsBoolean();
+                Checkpoint(engine);
+                if (!changed) break;
+                if (pass == 8) throw new InvalidOperationException("ResizeObserver feedback limit exceeded.");
+                tree.Ensure();
+            }
+            if (_sampleIntersections != null)
+            {
+                engine.Invoke(_sampleIntersections, _now);
+                Checkpoint(engine);
+            }
+            ReportErrors();
+        }
+        finally { _sampling = null; Exit(engine); }
+    }
+
+    private void DeliverIntersections(JsEngine engine)
+    {
+        if (_intersectionTask == null) return;
+        var deliver = _intersectionTask;
+        _intersectionTask = null;
+        engine.Invoke(deliver);
+        Checkpoint(engine);
+    }
+
+    private const string LayoutObserverBindings = """
+          const resizeObservers=new Set(), intersectionObservers=new Set(), layoutState=new WeakMap();
+          let layoutTargets=0, pendingIntersections=new Set();
+          function newObserver(observer,callback){
+            if(typeof callback!=='function')throw new TypeError('Expected an observer callback');
+            const state={observer,callback,targets:new Map(),entries:[]};
+            layoutState.set(observer,state);
+            return state;
+          }
+          function watchLayout(){
+            host.watchLayout(resizeObservers.size?resizeStep:null,intersectionObservers.size?sampleIntersections:null);
+          }
+          function observeBox(group,observer,target,box){
+            if(!(target instanceof Element))throw new TypeError('Expected an element');
+            const state=layoutState.get(observer), old=state.targets.get(target);
+            if(old && old.box===box)return;
+            if(!old && layoutTargets>=2048)throw new RangeError('Layout observer target limit exceeded');
+            state.targets.set(target,{id:idOf(target),box,width:0,height:0});
+            if(!old)layoutTargets++;
+            group.add(state);
+            watchLayout();
+          }
+          function unobserveBox(group,observer,target){
+            const state=layoutState.get(observer);
+            if(arguments.length===2){layoutTargets-=state.targets.size;state.targets.clear()}
+            else if(!(target instanceof Element))throw new TypeError('Expected an element');
+            else if(state.targets.delete(target))layoutTargets--;
+            if(!state.targets.size && group.delete(state))watchLayout();
+          }
+          function observerRect(x,y,width,height){return {x,y,width,height,left:x,top:y,right:x+width,bottom:y+height}}
+          function callObserver(state,entries){
+            try{state.callback.call(state.observer,entries,state.observer)}catch(error){host.report(error)}
+          }
+          class ResizeObserver {
+            constructor(callback){newObserver(this,callback)}
+            observe(target,{box='content-box'}={}){
+              if(box!=='content-box'&&box!=='border-box'&&box!=='device-pixel-content-box')throw new TypeError('Invalid observed box');
+              observeBox(resizeObservers,this,target,box);
+            }
+            unobserve(target){unobserveBox(resizeObservers,this,target)}
+            disconnect(){unobserveBox(resizeObservers,this)}
+          }
+          function resizeStep(probe){
+            const changed=[], dpr=host.mediaDpr();
+            for(const state of resizeObservers){
+              const entries=[];
+              for(const [target,t] of state.targets){
+                const [x,y,w,h,bw,bh]=host.resizeSample(t.id);
+                const dw=Math.round(w*dpr),dh=Math.round(h*dpr);
+                const width=t.box==='border-box'?bw:t.box==='content-box'?w:dw;
+                const height=t.box==='border-box'?bh:t.box==='content-box'?h:dh;
+                if(width===t.width && height===t.height)continue;
+                if(probe)return true;
+                t.width=width;t.height=height;
+                entries.push({target,contentRect:observerRect(x,y,w,h),contentBoxSize:[{inlineSize:w,blockSize:h}],
+                  borderBoxSize:[{inlineSize:bw,blockSize:bh}],devicePixelContentBoxSize:[{inlineSize:dw,blockSize:dh}]});
+              }
+              if(entries.length)changed.push({state,entries});
+            }
+            for(const {state,entries} of changed){
+              const active=entries.filter(e=>state.targets.has(e.target));
+              if(active.length)callObserver(state,active);
+            }
+            return changed.length!==0;
+          }
+          function parseRootMargin(value){
+            const text=String(value);
+            if(text.length>256)throw new SyntaxError('Invalid rootMargin');
+            const parts=text.trim().split(/\s+/);
+            if(parts.length>4)throw new SyntaxError('Invalid rootMargin');
+            const sides=[parts[0],parts[1]??parts[0],parts[2]??parts[0],parts[3]??parts[1]??parts[0]];
+            const margins=[0,0,0,0,0,0,0,0];
+            for(let i=0;i<4;i++){
+              const m=/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(px|%)$/i.exec(sides[i]);
+              if(!m||Math.abs(+m[1])>1000000)throw new SyntaxError('Expected a rootMargin in px or %');
+              margins[m[2]==='%'?i+4:i]=+m[1];
+            }
+            return {margins,value:sides.join(' ')};
+          }
+          class IntersectionObserver {
+            constructor(callback,{root=null,threshold=0,rootMargin='0px'}={}){
+              if(root!==null&&root!==doc&&!(root instanceof Element))throw new TypeError('Invalid intersection root');
+              const state=newObserver(this,callback), thresholds=[];
+              const sequence=threshold!=null&&typeof threshold==='object'&&threshold[Symbol.iterator]?threshold:[threshold];
+              for(const value of sequence){
+                const n=+value;
+                if(!(n>=0&&n<=1)||thresholds.length>=128)throw new RangeError('Invalid threshold');
+                thresholds.push(n);
+              }
+              if(!thresholds.length)thresholds.push(0);
+              thresholds.sort((a,b)=>a-b);
+              const parsed=parseRootMargin(rootMargin);
+              state.thresholds=Object.freeze(thresholds);state.margins=parsed.margins;state.root=root===null?0:idOf(root);
+              Object.defineProperties(this,{root:{value:root},thresholds:{value:thresholds},rootMargin:{value:parsed.value}});
+            }
+            observe(target){observeBox(intersectionObservers,this,target)}
+            unobserve(target){unobserveBox(intersectionObservers,this,target)}
+            disconnect(){
+              unobserveBox(intersectionObservers,this);
+              this.takeRecords();
+            }
+            takeRecords(){
+              const state=layoutState.get(this), records=state.entries;
+              state.entries=[];pendingIntersections.delete(state);
+              return records;
+            }
+          }
+          function deliverIntersections(){
+            const pending=pendingIntersections;
+            pendingIntersections=new Set();
+            for(const state of pending){
+              const entries=state.entries;state.entries=[];
+              if(entries.length)callObserver(state,entries);
+            }
+          }
+          function sampleIntersections(time){
+            for(const state of intersectionObservers){
+              for(const [target,t] of state.targets){
+                const [hit,x,y,w,h,rx,ry,rw,rh,ix,iy,iw,ih]=host.intersectionSample(t.id,state.root,...state.margins);
+                const ratio=w*h>0?Math.min(1,iw*ih/(w*h)):hit?1:0;
+                let bucket=0;
+                while(bucket<state.thresholds.length&&ratio>=state.thresholds[bucket])bucket++;
+                if(t.bucket===bucket&&t.hit===hit)continue;
+                t.bucket=bucket;t.hit=hit;
+                state.entries.push({target,time,isIntersecting:hit,intersectionRatio:ratio,boundingClientRect:observerRect(x,y,w,h),
+                  rootBounds:observerRect(rx,ry,rw,rh),intersectionRect:observerRect(ix,iy,iw,ih)});
+                pendingIntersections.add(state);
+              }
+            }
+            if(pendingIntersections.size)host.intersectionTask(deliverIntersections);
+          }
+          Object.assign(globalThis,{ResizeObserver,IntersectionObserver});
+        """;
+}

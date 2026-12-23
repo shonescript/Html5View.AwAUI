@@ -24,7 +24,6 @@ internal sealed partial class PageScript
         engine.SetFunction<int, string, JsValue>("__page_setHtml", (id, html) => { dom.SetInnerHtml(id, html); return default; });
         engine.SetFunction<int, double>("__page_version", dom.ChildVersion);
         engine.SetFunction<int>("__page_prepareCanvas", dom.PrepareCanvas);
-        engine.SetFunction<int>("__page_activate", dom.ActivateSummary);
         engine.SetFunction("__page_collect", (ref JsCallContext c) =>
         {
             int parent = c.GetInt32(0);
@@ -71,6 +70,11 @@ internal sealed partial class PageScript
             get readyState() { return readyState; }
             getElementById(id) { return node(host.byId(String(id))); }
             createElement(tag) { return node(host.element(String(tag).toLowerCase())); }
+            createElementNS(ns, tag) {
+              if (ns === 'http://www.w3.org/2000/svg') return node(host.svgElement(String(tag)));
+              if (ns === 'http://www.w3.org/1999/xhtml') return this.createElement(tag);
+              throw new DOMException('Unsupported namespace','NotSupportedError');
+            }
             createTextNode(text) { return node(host.textNode(String(text))); }
             createComment(text) { return node(host.comment(String(text))); }
             createDocumentFragment() { return node(host.fragment()); }
@@ -98,9 +102,9 @@ internal sealed partial class PageScript
           // Cache handles, not wrappers. Live lists refresh lazily after a structural change;
           // querySelectorAll always captures a static tree-order snapshot.
           const childLists = new WeakMap(), elementLists = new WeakMap();
-          function collection(parent, elements, selector) {
+          function collection(parent, elements, selector, snapshot) {
             const root = idOf(parent);
-            let version = -1, data = selector === null ? null : host.collect(root, selector, true);
+            let version = -1, data = snapshot ?? (selector === null ? null : host.collect(root, selector, true));
             function read() {
               if (selector === null) {
                 const current = host.version(root);

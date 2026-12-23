@@ -92,7 +92,8 @@ internal static class Canvas2DStyleParser
         if (s_colorCache.TryGetValue(trimmed, out color))
             return true;
 
-        if (!TryParseColorCore(trimmed, out color))
+        if (!TryParseColorCore(trimmed, out color) || !float.IsFinite(color.R) || !float.IsFinite(color.G) ||
+            !float.IsFinite(color.B) || !float.IsFinite(color.A))
             return false;
 
         if (s_colorCache.Count >= MaxCacheSize) s_colorCache.Clear();
@@ -313,25 +314,12 @@ internal static class Canvas2DStyleParser
             }
         }
 
-        string[] families;
-        if (familyStart >= 0 && familyStart < len)
-        {
-            var rawFamilies = raw.Substring(familyStart).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (rawFamilies.Length > 0)
-            {
-                families = new string[rawFamilies.Length];
-                for (int f = 0; f < rawFamilies.Length; f++)
-                    families[f] = rawFamilies[f].Trim().Trim('"', '\'');
-            }
-            else
-            {
-                families = new[] { "sans-serif" };
-            }
-        }
-        else
-        {
-            families = new[] { "sans-serif" };
-        }
+        // Reject incomplete shorthands before exposing a new raw value through ctx.font.
+        if (familyStart < 0 || familyStart == len || raw.AsSpan(familyStart).Trim().IsEmpty || !float.IsFinite(size))
+            return ParsedCanvasFont.Default;
+        var families = raw.Substring(familyStart).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (families.Length == 0) return ParsedCanvasFont.Default;
+        for (int f = 0; f < families.Length; f++) families[f] = families[f].Trim('"', '\'');
 
         return new ParsedCanvasFont(raw, Math.Max(1f, size), weight, style, families);
     }

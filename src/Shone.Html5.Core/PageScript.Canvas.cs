@@ -1,0 +1,281 @@
+using System.Globalization;
+using AwAUI;
+using Jaunt;
+
+namespace Shone.Html5;
+
+internal sealed partial class PageScript
+{
+    // Realm-local identities. No script-supplied numeric source handles, callbacks or resource loaders.
+    private static void BindCanvas(JsEngine engine, PageCanvas canvas)
+    {
+        var contexts = new Dictionary<JsValue, int>();
+        var images = new Dictionary<JsValue, (int Id, bool Canvas)>();
+        var gradients = new Dictionary<JsValue, PageGradient>();
+        var wrappers = new Dictionary<PageGradient, JsValue>();
+        var number = engine.GetGlobal("Number");
+        engine.SetFunction<JsValue, int, JsValue>("__page_context", (context, id) => { contexts.Add(context, id); return default; });
+        engine.SetFunction("__page_source", (ref JsCallContext c) =>
+        {
+            images.Add(c[0], (c.GetInt32(1), c.GetBoolean(2)));
+            return default;
+        });
+        int Id(ref JsCallContext c) => contexts.TryGetValue(c.This, out int id) ? id : throw c.TypeError("Expected a canvas context.");
+
+        // Keep the high frequency calls directly on the shared prototype, with no JS rest array.
+        engine.SetFunction("__page_fillRect", (ref JsCallContext c) => Rectangle(ref c, false), 4);
+        engine.SetFunction("__page_clearRect", (ref JsCallContext c) => Rectangle(ref c, true), 4);
+        JsValue Rectangle(ref JsCallContext c, bool clear)
+        {
+            int id = Id(ref c);
+            if (c.ArgumentCount < 4) throw c.TypeError("Expected rectangle coordinates.");
+            float x = Coordinate(ref c, 0, number), y = Coordinate(ref c, 1, number);
+            float w = Coordinate(ref c, 2, number), h = Coordinate(ref c, 3, number);
+            if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(w) || !float.IsFinite(h)) return default;
+            if (clear) canvas.ClearRect(id, x, y, w, h);
+            else canvas.FillRect(id, x, y, w, h);
+            return default;
+        }
+        engine.SetFunction("__page_image", (ref JsCallContext c) =>
+        {
+            int id = Id(ref c);
+            if (c.ArgumentCount is not (3 or 5 or >= 9) || !images.TryGetValue(c[0], out var source))
+                throw c.TypeError("Expected an image or canvas and 2, 4 or 8 coordinates.");
+            Span<float> args = stackalloc float[Math.Min(c.ArgumentCount - 1, 8)];
+            for (int i = 0; i < args.Length; i++)
+                if (!float.IsFinite(args[i] = Coordinate(ref c, i + 1, number))) return default;
+            canvas.DrawImage(id, source.Id, source.Canvas, args);
+            return default;
+        }, 3);
+        void Bind(string name, CanvasAction action, int count)
+        {
+            engine.SetFunction("__page_canvas_" + name, (ref JsCallContext c) =>
+            {
+                int id = Id(ref c);
+                if (c.ArgumentCount < count) throw c.TypeError("Missing canvas arguments.");
+                Span<float> args = stackalloc float[count];
+                for (int i = 0; i < count; i++)
+                    if (!float.IsFinite(args[i] = Coordinate(ref c, i, number))) return default;
+                canvas.Execute(id, action, args);
+                return default;
+            }, count);
+        }
+        Bind("save", CanvasAction.Save, 0); Bind("restore", CanvasAction.Restore, 0); Bind("reset", CanvasAction.Reset, 0);
+        Bind("translate", CanvasAction.Translate, 2); Bind("scale", CanvasAction.Scale, 2); Bind("rotate", CanvasAction.Rotate, 1);
+        Bind("transform", CanvasAction.Transform, 6); Bind("setTransform", CanvasAction.SetTransform, 6);
+        Bind("resetTransform", CanvasAction.ResetTransform, 0);
+        Bind("beginPath", CanvasAction.BeginPath, 0); Bind("closePath", CanvasAction.ClosePath, 0);
+        Bind("moveTo", CanvasAction.MoveTo, 2); Bind("lineTo", CanvasAction.LineTo, 2);
+        Bind("quadraticCurveTo", CanvasAction.QuadraticCurveTo, 4); Bind("bezierCurveTo", CanvasAction.BezierCurveTo, 6);
+        Bind("rect", CanvasAction.Rect, 4); Bind("roundRect", CanvasAction.RoundRect, 5);
+        Bind("arc", CanvasAction.Arc, 6); Bind("arcTo", CanvasAction.ArcTo, 5); Bind("ellipse", CanvasAction.Ellipse, 8);
+        Bind("fill", CanvasAction.Fill, 1); Bind("clip", CanvasAction.Clip, 1); Bind("stroke", CanvasAction.Stroke, 0);
+        Bind("strokeRect", CanvasAction.StrokeRect, 4);
+        engine.SetFunction("__page_contains", (ref JsCallContext c) =>
+            canvas.Contains(Id(ref c), (float)c.GetNumber(0), (float)c.GetNumber(1), c.GetBoolean(2)));
+        engine.SetFunction("__page_getTransform", (ref JsCallContext c) =>
+        {
+            var m = canvas.Transform(Id(ref c));
+            var result = c.CreateObject();
+            c.SetProperty(result, "a", m.M11); c.SetProperty(result, "b", m.M12);
+            c.SetProperty(result, "c", m.M21); c.SetProperty(result, "d", m.M22);
+            c.SetProperty(result, "e", m.M31); c.SetProperty(result, "f", m.M32);
+            return result;
+        });
+        engine.SetFunction("__page_canvasStyle", (ref JsCallContext c) =>
+        {
+            int id = Id(ref c);
+            string name = c.GetString(0)!;
+            if (c.ArgumentCount == 1)
+                return canvas.GetStyle(id, name) switch
+                {
+                    PageGradient gradient => wrappers[gradient], string s => s, float n => n, bool b => b,
+                    _ => throw c.TypeError("Invalid canvas property.")
+                };
+            if (gradients.TryGetValue(c[1], out var g)) canvas.SetStyle(id, name, g);
+            else if (c[1].IsNumber) canvas.SetStyle(id, name, (float)c.GetNumber(1));
+            else if (name == "imageSmoothingEnabled") canvas.SetStyle(id, name, c.GetBoolean(1));
+            else if (c.GetString(1) is { Length: <= 512 } css) canvas.SetStyle(id, name, css);
+            return default;
+        });
+        engine.SetFunction("__page_gradient", (ref JsCallContext c) =>
+        {
+            if (c.ArgumentCount is not (5 or 7)) throw c.TypeError("Invalid gradient arguments.");
+            if (gradients.Count >= 256) throw c.TypeError("Page gradient budget exceeded.");
+            Span<float> args = stackalloc float[c.ArgumentCount - 1];
+            for (int i = 0; i < args.Length; i++)
+                if (!float.IsFinite(args[i] = (float)c.GetNumber(i+1))) throw c.TypeError("Non-finite gradient.");
+            var gradient = canvas.Gradient(Id(ref c), args);
+            gradients.Add(c[0], gradient);
+            wrappers.Add(gradient, c[0]);
+            return c[0];
+        });
+        engine.SetFunction("__page_stop", (ref JsCallContext c) => gradients.TryGetValue(c.This, out var g)
+            ? g.AddStop((float)c.GetNumber(0), c.GetString(1)!) : throw c.TypeError("Expected a gradient."));
+        engine.SetFunction("__page_measure", (ref JsCallContext c) =>
+        {
+            var m = canvas.Measure(Id(ref c), c.GetString(0)!);
+            var result = c.CreateObject();
+            c.SetProperty(result, "width", m.Width);
+            c.SetProperty(result, "actualBoundingBoxLeft", m.Left); c.SetProperty(result, "actualBoundingBoxRight", m.Right);
+            c.SetProperty(result, "actualBoundingBoxAscent", m.Ascent); c.SetProperty(result, "actualBoundingBoxDescent", m.Descent);
+            return result;
+        });
+        engine.SetFunction("__page_paintText", (ref JsCallContext c) =>
+        {
+            int id = Id(ref c);
+            if (c.ArgumentCount is not (4 or 5)) throw c.TypeError("Invalid text arguments.");
+            Span<float> args = stackalloc float[c.ArgumentCount - 2];
+            for (int i = 0; i < args.Length; i++)
+                if (!float.IsFinite(args[i] = (float)c.GetNumber(i+2))) return default;
+            canvas.Execute(id, c.GetBoolean(0) ? CanvasAction.StrokeText : CanvasAction.FillText, args, c.GetString(1));
+            return default;
+        });
+        engine.SetFunction("__page_getLineDash", (ref JsCallContext c) =>
+        {
+            var dash = canvas.Dash(Id(ref c));
+            var values = new JsValue[dash.Length];
+            for (int i = 0; i < dash.Length; i++) values[i] = dash[i];
+            return c.CreateArray(values);
+        });
+        engine.SetFunction("__page_setDash", (ref JsCallContext c) =>
+        {
+            if (c.ArgumentCount > 128) throw c.TypeError("Dash budget exceeded.");
+            Span<float> args = stackalloc float[c.ArgumentCount];
+            for (int i = 0; i < args.Length; i++) args[i] = Coordinate(ref c, i, number);
+            canvas.Execute(Id(ref c), CanvasAction.SetLineDash, args);
+            return default;
+        });
+        engine.SetFunction("__page_readPixels", (ref JsCallContext c) =>
+        {
+            byte[]? rgba = canvas.Read(Id(ref c), c.GetInt32(0), c.GetInt32(1), c.GetInt32(2), c.GetInt32(3));
+            if (rgba == null) return default;
+            var values = new JsValue[rgba.Length];
+            for (int i = 0; i < rgba.Length; i++) values[i] = (int)rgba[i];
+            return c.CreateArray(values);
+        });
+        engine.SetFunction("__page_putPixels", (ref JsCallContext c) =>
+        {
+            int id = Id(ref c), w = c.GetInt32(2), h = c.GetInt32(3);
+            if (w <= 0 || h <= 0 || (long)w*h > PageCanvas.MaxPixelsPerCall) throw c.TypeError("Invalid pixel buffer.");
+            byte[] data = new byte[w*h*4];
+            for (int i = 0; i < data.Length; i++)
+            {
+                var value = c.GetOwnDataProperty(c[8], i.ToString(CultureInfo.InvariantCulture));
+                if (!value.IsNumber) throw c.TypeError("Expected pixel data.");
+                data[i] = (byte)value.AsNumber();
+            }
+            canvas.Put(id, c.GetInt32(0), c.GetInt32(1), w, h, data, new PixelRect(c.GetInt32(4), c.GetInt32(5), c.GetInt32(6), c.GetInt32(7)));
+            return default;
+        });
+    }
+
+    private const string CanvasBindings = """
+          function radius(r) {
+            r=+r;
+            if (r < 0 && Number.isFinite(r)) throw new DOMException('Negative radius','IndexSizeError');
+            return r;
+          }
+          function winding(rule) {
+            if (rule===undefined || rule==='nonzero') return false;
+            if (rule==='evenodd') return true;
+            throw new TypeError('Expected a winding rule');
+          }
+          class CanvasGradient {
+            addColorStop(offset,color) {
+              offset=+offset;
+              if (!(offset>=0 && offset<=1)) throw new DOMException('Invalid offset','IndexSizeError');
+              if (!host.stop.call(this,offset,String(color))) throw new DOMException('Invalid color','SyntaxError');
+            }
+          }
+          function pixelSize(w,h) {
+            if (!w || !h) throw new DOMException('Empty image','IndexSizeError');
+            if (w*h>4096) throw new RangeError('Canvas pixel budget exceeded');
+          }
+          class ImageData {
+            constructor(w,h,rows) {
+              let data;
+              if(w instanceof Uint8ClampedArray){
+                data=w; w=h>>>0;
+                if(!data.length || data.length%4) throw new DOMException('Invalid length','InvalidStateError');
+                h=rows===undefined ? data.length/(4*w) : rows>>>0;
+                if(!Number.isInteger(h) || w*h*4!==data.length) throw new DOMException('Invalid size','IndexSizeError');
+              } else { w=w>>>0; h=h>>>0; }
+              pixelSize(w,h);
+              Object.defineProperties(this,{width:{value:w},height:{value:h},data:{value:data ?? new Uint8ClampedArray(w*h*4)}});
+            }
+          }
+          class CanvasRenderingContext2D {
+            constructor(canvas) { Object.defineProperty(this, 'canvas', { value: canvas }); }
+            setLineDash(values) { host.setDash.call(this,...values); }
+            setTransform(a,b,c,d,e,f) {
+              if (arguments.length<=1) {
+                if (a!=null && typeof a!=='object') throw new TypeError('Expected a transform matrix');
+                const m=a??{};
+                host.canvas_setTransform.call(this,m.a??m.m11??1,m.b??m.m12??0,m.c??m.m21??0,
+                  m.d??m.m22??1,m.e??m.m41??0,m.f??m.m42??0);
+              } else {
+                if (arguments.length<6) throw new TypeError('Expected six transform coordinates');
+                host.canvas_setTransform.call(this,a,b,c,d,e,f);
+              }
+            }
+            fill(rule) { host.canvas_fill.call(this,+winding(rule)); }
+            clip(rule) { host.canvas_clip.call(this,+winding(rule)); }
+            isPointInPath(x,y,rule) { return host.contains.call(this,+x,+y,winding(rule)); }
+            arc(x,y,r,start,end,ccw) { host.canvas_arc.call(this,x,y,radius(r),start,end,+!!ccw); }
+            arcTo(x1,y1,x2,y2,r) { host.canvas_arcTo.call(this,x1,y1,x2,y2,radius(r)); }
+            ellipse(x,y,rx,ry,a,start,end,ccw) { host.canvas_ellipse.call(this,x,y,radius(rx),radius(ry),a,start,end,+!!ccw); }
+            roundRect(x,y,w,h,r=0) { if (+r<0) throw new RangeError('Negative radius'); host.canvas_roundRect.call(this,x,y,w,h,+r); }
+            createLinearGradient(x,y,x1,y1) { return host.gradient.call(this,new CanvasGradient(),+x,+y,+x1,+y1); }
+            createRadialGradient(x,y,r,x1,y1,r1) { return host.gradient.call(this,new CanvasGradient(),+x,+y,radius(r),+x1,+y1,radius(r1)); }
+            measureText(text) { return host.measure.call(this,String(text)); }
+            fillText(text,x,y,w) {
+              if(w===undefined) host.paintText.call(this,false,String(text),+x,+y);
+              else host.paintText.call(this,false,String(text),+x,+y,+w);
+            }
+            strokeText(text,x,y,w) {
+              if(w===undefined) host.paintText.call(this,true,String(text),+x,+y);
+              else host.paintText.call(this,true,String(text),+x,+y,+w);
+            }
+            createImageData(w,h) { return w instanceof ImageData ? new ImageData(w.width,w.height) : new ImageData(Math.abs(w|0),Math.abs(h|0)); }
+            getImageData(x,y,w,h) {
+              x|=0; y|=0; w|=0; h|=0;
+              if(w<0){x+=w;w=-w;} if(h<0){y+=h;h=-h;}
+              const result=new ImageData(w,h);
+              const values=host.readPixels.call(this,x,y,w,h);
+              if (!values) throw new DOMException('Only integral solid rectangle content can be read','NotSupportedError');
+              result.data.set(values); return result;
+            }
+            putImageData(image,x,y,sx,sy,w,h) {
+              if (!(image instanceof ImageData)) throw new TypeError('Expected ImageData');
+              if (arguments.length===3) {sx=sy=0;w=image.width;h=image.height;}
+              else if (arguments.length<7) throw new TypeError('Missing image coordinates');
+              sx|=0; sy|=0; w|=0; h|=0;
+              if(w<0){sx+=w;w=-w;} if(h<0){sy+=h;h=-h;}
+              const right=Math.min(image.width,sx+w), bottom=Math.min(image.height,sy+h);
+              sx=Math.max(0,sx); sy=Math.max(0,sy);
+              if (right>sx && bottom>sy) host.putPixels.call(this,x|0,y|0,image.width,image.height,sx,sy,right-sx,bottom-sy,image.data);
+            }
+          }
+          for (const method of ['save','restore','reset','translate','scale','rotate','transform','resetTransform','beginPath',
+            'closePath','moveTo','lineTo','quadraticCurveTo','bezierCurveTo','rect','stroke','strokeRect'])
+            CanvasRenderingContext2D.prototype[method]=host['canvas_'+method];
+          Object.assign(CanvasRenderingContext2D.prototype, {
+            fillRect:host.fillRect, clearRect:host.clearRect, drawImage:host.image,
+            getTransform:host.getTransform, getLineDash:host.getLineDash
+          });
+          for (const key of ['fillStyle','strokeStyle','lineWidth','lineCap','lineJoin','miterLimit','lineDashOffset','globalAlpha',
+            'globalCompositeOperation','font','textAlign','textBaseline','imageSmoothingEnabled']) {
+            Object.defineProperty(CanvasRenderingContext2D.prototype,key,{
+              enumerable:true,configurable:true,
+              get(){return host.canvasStyle.call(this,key);},
+              set(value){
+                if (key==='lineWidth'||key==='miterLimit'||key==='lineDashOffset'||key==='globalAlpha') value=+value;
+                else if (key==='imageSmoothingEnabled') value=!!value;
+                else if (!((key==='fillStyle'||key==='strokeStyle') && value instanceof CanvasGradient)) value=String(value);
+                host.canvasStyle.call(this,key,value);
+              }
+            });
+          }
+        """;
+}
