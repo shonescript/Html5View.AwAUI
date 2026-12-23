@@ -162,11 +162,14 @@ internal sealed class GridAxis
             if (!Fixed(t.Max)) limits++;
         }
         float minExtra = minima == 0 || zeroMin || flex > 0 ? 0 : Math.Max(0, minimum - taken) / minima;
-        float maxExtra = limits == 0 ? 0 : Math.Max(0, maximum - preferred) / limits;
+        // With an indefinite axis, distribute a spanning item's remaining
+        // max-content contribution in proportion to the flexible tracks.
+        bool fractional = flex > 0 && !_available.HasValue;
+        float maxExtra = limits == 0 ? 0 : Math.Max(0, maximum - preferred) / (fractional ? flex : limits);
         foreach (ref var track in area)
         {
             if (!Fixed(track.Min)) track.Base += minExtra;
-            if (!Fixed(track.Max)) track.Limit += maxExtra;
+            if (!Fixed(track.Max)) track.Limit += fractional ? maxExtra * track.Flex : maxExtra;
             track.Limit = Math.Max(track.Base, Math.Min(track.Cap, track.Limit));
         }
     }

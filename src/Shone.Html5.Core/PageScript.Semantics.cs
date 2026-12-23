@@ -29,7 +29,15 @@ internal sealed partial class PageScript
           class HTMLQuoteElement extends HTMLElement {}
           class HTMLModElement extends HTMLElement {}
           class HTMLDetailsElement extends HTMLElement {}
-          class HTMLFormElement extends HTMLElement { reset() { host.resetForm(idOf(this)); } }
+          class HTMLFormElement extends HTMLElement {
+            reset(){
+              if(resetting.has(this))return;
+              resetting.add(this);
+              try{
+                if(this.dispatchEvent(new Event('reset',{bubbles:true,cancelable:true})))host.resetForm(idOf(this));
+              }finally{resetting.delete(this)}
+            }
+          }
           class HTMLAnchorElement extends HTMLElement {}
           class SVGElement extends Element {}
           class SVGSVGElement extends SVGElement {}
@@ -46,6 +54,8 @@ internal sealed partial class PageScript
           class HTMLMetaElement extends HTMLElement {}
           class HTMLStyleElement extends HTMLElement {}
           class HTMLInputElement extends HTMLElement {}
+          class HTMLButtonElement extends HTMLElement {}
+          class HTMLSelectElement extends HTMLElement {}
           class HTMLTextAreaElement extends HTMLElement {}
           class HTMLOptionElement extends HTMLElement {}
 
@@ -59,7 +69,8 @@ internal sealed partial class PageScript
             time: HTMLTimeElement, data: HTMLDataElement, q: HTMLQuoteElement, blockquote: HTMLQuoteElement,
             ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement, form: HTMLFormElement,
             a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement,
-            input: HTMLInputElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement
+            input: HTMLInputElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement,
+            select: HTMLSelectElement, button: HTMLButtonElement
           });
           function elementPrototype(tag, id) {
             if (host.svg(id)) return tag === 'svg' ? SVGSVGElement.prototype : SVGElement.prototype;
@@ -210,7 +221,8 @@ internal sealed partial class PageScript
             HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement, HTMLBRElement, HTMLHRElement,
             HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
             HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement, HTMLFormElement,
-            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLInputElement, HTMLTextAreaElement, HTMLOptionElement]) {
+            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLInputElement, HTMLTextAreaElement,
+            HTMLSelectElement, HTMLButtonElement, HTMLOptionElement]) {
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           }
         """;

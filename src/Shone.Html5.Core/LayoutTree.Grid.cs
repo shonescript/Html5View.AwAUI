@@ -22,11 +22,11 @@ internal sealed partial class LayoutTree
     {
         if (!_hasGrids || id <= 0) return false;
         ref var b = ref _boxes[id];
-        int first = _dom.FirstChild(id);
+        int first = _dom.FlatFirst(id);
         return b.Measured && b.GridConstraint == GridConstraint.Stretch && b.Style.Display == BoxDisplay.Block &&
-            b.Owner == _dom.Parent(id) && _boxes[b.Owner].Flow is GridFlow { Independent: true } &&
+            b.Owner == _dom.FlatParent(id) && _boxes[b.Owner].Flow is GridFlow { Independent: true } &&
             ItemAlignment(b.Style, _boxes[b.Owner].Style.Grid ?? GridStyle.Default, true) is GridAlign.Normal or GridAlign.Stretch &&
-            first >= 0 && _dom.NextSibling(first) < 0 && _dom.Tag(first) == "#text";
+            first >= 0 && _dom.FlatNext(first) < 0 && _dom.Tag(first) == "#text";
     }
 
     // With fixed tracks and stretched items content cannot change either the occupied
@@ -163,7 +163,7 @@ internal sealed partial class LayoutTree
         int ordinal = ordered ? FirstOrdinal(id, reversed) : 1;
         bool sortOrder = false;
         int lastOrder = 0;
-        for (int n = _dom.FirstChild(id); n >= 0; n = _dom.NextSibling(n))
+        for (int n = _dom.FlatFirst(id); n >= 0; n = _dom.FlatNext(n))
         {
             ref var b = ref _boxes[n];
             if (b.Style.Display == BoxDisplay.None) continue;
@@ -198,7 +198,7 @@ internal sealed partial class LayoutTree
             if (list.Count == 256 && list.Capacity == 256)
             {
                 int capacity = list.Count;
-                for (int c = n; c >= 0; c = _dom.NextSibling(c))
+                for (int c = n; c >= 0; c = _dom.FlatNext(c))
                     if (_boxes[c].Style.Display != BoxDisplay.None && !_boxes[c].Style.Fixed) capacity++;
                 list.Capacity = capacity;
             }
@@ -259,14 +259,14 @@ internal sealed partial class LayoutTree
             item.MinContent = item.MaxContent = px + edges - (s.BorderBox ? s.PaddingLeft + s.PaddingRight : 0);
             return;
         }
-        if (tag is "canvas" or "img" or "svg")
+        if (tag is "canvas" or "img" or "svg" or "iframe" or "video")
         {
             item.MinContent = item.MaxContent = edges + ReplacedWidth(n);
             return;
         }
         float min = 0, max = 0;
-        int leaf = item.Anonymous ? n : _dom.FirstChild(n);
-        if (leaf >= 0 && (item.Anonymous || _dom.Tag(leaf) == "#text" && _dom.NextSibling(leaf) < 0 && s.Display == BoxDisplay.Block))
+        int leaf = item.Anonymous ? n : _dom.FlatFirst(n);
+        if (leaf >= 0 && (item.Anonymous || _dom.Tag(leaf) == "#text" && _dom.FlatNext(leaf) < 0 && s.Display == BoxDisplay.Block))
         {
             ref var b = ref _boxes[n];
             if (!_all && !b.Dirty && !item.Anonymous && b.Flow is { Rows.Count: 1 } flow && flow.Rows[0].Inline is { } text)
@@ -354,7 +354,7 @@ internal sealed partial class LayoutTree
         var horizontal = ItemAlignment(s, style, true);
         var vertical = ItemAlignment(s, style, false);
         bool stretch = vertical is GridAlign.Normal or GridAlign.Stretch && s.HeightSize.Unit == SizeUnit.Auto &&
-            _dom.Tag(item.Id) is not ("img" or "canvas" or "svg") && s.Display != BoxDisplay.Table;
+            _dom.Tag(item.Id) is not ("img" or "canvas" or "svg" or "iframe" or "video") && s.Display != BoxDisplay.Table;
         bool provisional = y.NeedsContent || vertical == GridAlign.Baseline;
         if (!provisional || s.HeightFraction.HasValue || stretch && OuterHeight(b) != height)
             MeasureGridChild(ref item, height, stretch ? GridConstraint.Stretch : GridConstraint.Area);

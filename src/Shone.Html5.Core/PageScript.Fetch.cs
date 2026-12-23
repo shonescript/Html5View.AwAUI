@@ -10,36 +10,42 @@ internal sealed partial class PageScript
     private readonly Queue<(FetchSettlement State, HtmlHostResponse? Response, Exception? Error)> _fetchCompletions = [];
     private readonly Func<string, string, string, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? _startFetch;
 
-    private void QueueFetchRequest(string method, string target, string body, JsFunction resolve, JsFunction reject)
+    private long QueueFetchRequest(string method, string target, string body, JsFunction resolve, JsFunction reject)
     {
         if (_fetches.Count >= 64) throw new InvalidOperationException("Fetch request limit exceeded.");
-        var state = new FetchSettlement(resolve, reject, null!);
+        FetchSettlement? state = null;
         HtmlHostRequestToken? token = _startFetch?.Invoke(method, target, body, (response, error) =>
         {
-            var pending = _fetches.FirstOrDefault(pair => ReferenceEquals(pair.Value, state));
-            if (pending.Value == null || _engine == null) return;
+            if (state == null || _engine == null || !_fetches.ContainsKey(state.Token.Request.Generation)) return;
             _fetchCompletions.Enqueue((state, response, error));
             _requestFrame?.Invoke();
         });
         if (token == null) throw new InvalidOperationException("No explicit fetch request handler is configured.");
-        state = state with { Token = token };
+        state = new(resolve, reject, token);
         _fetches.Add(token.Request.Generation, state);
+        // The provider may cancel synchronously before returning the token.
+        if (token.Cancellation.IsCancellationRequested)
+        {
+            _fetchCompletions.Enqueue((state, null, new OperationCanceledException()));
+            _requestFrame?.Invoke();
+        }
+        return token.Request.Generation;
     }
 
     internal void DeliverFetchCompletions()
     {
         if (_fetchCompletions.Count == 0 || _engine == null) return;
-        var batch = _fetchCompletions.ToArray();
-        _fetchCompletions.Clear();
+        int count = _fetchCompletions.Count;
         _start = Stopwatch.GetTimestamp();
         _work = 0;
-        foreach (var (state, response, error) in batch)
+        while (count-- > 0 && _fetchCompletions.TryDequeue(out var item))
         {
+            var (state, response, error) = item;
             var engine = _engine;
             if (engine == null) return;
             if (!_fetches.TryGetValue(state.Token.Request.Generation, out var current) || current != state) continue;
             _fetches.Remove(state.Token.Request.Generation);
-            if (error != null) engine.Invoke(state.Reject, error.Message);
+            if (error != null) engine.Invoke(state.Reject, error.Message, error is OperationCanceledException);
             else engine.Invoke(state.Resolve, response!.StatusCode, System.Text.Encoding.UTF8.GetString(response.Body.Span));
             Checkpoint(engine);
         }
@@ -47,6 +53,37 @@ internal sealed partial class PageScript
     }
 
     private const string FetchBindings = """
+          const signals=new WeakMap(), controllers=new WeakMap();
+          class AbortSignal extends EventTarget {
+            constructor(key){
+              super();
+              if(key!==signals)throw new TypeError('Illegal constructor');
+              signals.set(this,{aborted:false,reason:undefined,actions:new Set()});
+            }
+            get aborted(){return signals.get(this).aborted}
+            get reason(){return signals.get(this).reason}
+            throwIfAborted(){if(this.aborted)throw this.reason}
+            static abort(reason){const c=new AbortController();c.abort(reason);return c.signal}
+            static timeout(milliseconds){
+              const ms=Number(milliseconds);
+              if(!Number.isFinite(ms)||ms<0||ms>2147483647)throw new RangeError('Invalid timeout');
+              const c=new AbortController();
+              setTimeout(()=>c.abort(new DOMException('Request timed out','TimeoutError')),ms);
+              return c.signal;
+            }
+          }
+          class AbortController {
+            constructor(){controllers.set(this,new AbortSignal(signals))}
+            get signal(){return controllers.get(this)}
+            abort(reason=new DOMException('Request aborted','AbortError')){
+              const signal=this.signal,s=signals.get(signal);
+              if(s.aborted)return;
+              s.aborted=true;s.reason=reason;
+              for(const cancel of s.actions)cancel();
+              s.actions.clear();
+              signal.dispatchEvent(new Event('abort'));
+            }
+          }
           class Response {
             constructor(text, status) { this._text=String(text); this.status=status|0; this.ok=this.status>=200&&this.status<300; this.headers=Object.freeze({get(){return null},has(){return false},entries(){return [][Symbol.iterator]()}}); this.bodyUsed=false; }
             text(){if(this.bodyUsed)return Promise.reject(new TypeError('Body already consumed'));this.bodyUsed=true;return Promise.resolve(this._text)}
@@ -59,36 +96,83 @@ internal sealed partial class PageScript
             catch(error) { return Promise.reject(error); }
             const method=String(init.method??'GET').toUpperCase();
             if(!/^[A-Z][A-Z0-9!#$%&'*+.^_`|~-]{0,31}$/.test(method))return Promise.reject(new TypeError('Invalid fetch method'));
-            if(init.signal!==undefined)return Promise.reject(new TypeError('AbortSignal-backed fetch is not supported in this slice'));
+            const signal=init.signal,s=signal==null?null:signals.get(signal);
+            if(signal!=null&&!s)return Promise.reject(new TypeError('Expected AbortSignal'));
+            if(s?.aborted)return Promise.reject(s.reason);
             let body='';
             if(init.body!==undefined&&init.body!==null){if(typeof init.body==='string')body=init.body;else if(blobData.has(init.body))body=asBlob(init.body).text;else return Promise.reject(new TypeError('Fetch body supports strings and same-realm Blob only'));}
             if(init.headers!==undefined&&init.headers!==null)return Promise.reject(new TypeError('Request headers are unsupported in this slice'));
             if((method==='GET'||method==='HEAD')&&body.length)return Promise.reject(new TypeError('GET and HEAD requests cannot have a body'));
             return new Promise((resolve,reject)=>{
-              let settled=false;
-              const ok=(status,text)=>{if(!settled){settled=true;resolve(new Response(text,status))}};
-              const fail=message=>{if(!settled){settled=true;reject(new TypeError(String(message)))}};
-              try { host.fetch(method,url,body,ok,fail); } catch(error) { fail(error?.message??error); }
+              let generation;
+              const cancel=()=>{host.abortFetch(generation);reject(s.reason)};
+              const ok=(status,text)=>{s?.actions.delete(cancel);resolve(new Response(text,status))};
+              const fail=(message,aborted)=>{
+                s?.actions.delete(cancel);
+                reject(aborted?new DOMException(message,'AbortError'):new TypeError(String(message)));
+              };
+              if(s?.aborted){reject(s.reason);return}
+              try { generation=host.fetch(method,url,body,ok,fail);s?.actions.add(cancel); }
+              catch(error) { fail(error?.message??error); }
             });
           }
           class XMLHttpRequest extends EventTarget {
             constructor(){super();this.readyState=0;this.status=0;this.responseText='';this.response=null;this._responseType='';this._method='';this._url='';this._sent=false;}
             get responseType(){return this._responseType}
             set responseType(value){value=String(value);if(value!==''&&value!=='text')throw new TypeError('Only text XHR responses are supported');this._responseType=value}
-            get timeout(){return 0}
-            set timeout(value){if(Number(value)!==0)throw new TypeError('XHR timeout is unsupported')}
+            get timeout(){return this._timeout??0}
+            set timeout(value){
+              const ms=Number(value);
+              if(!Number.isFinite(ms)||ms<0||ms>2147483647)throw new RangeError('Invalid timeout');
+              this._timeout=Math.floor(ms);
+              if(this._sent)this._armTimeout();
+            }
+            _armTimeout(){
+              clearTimeout(this._timer);
+              const c=this._controller;
+              if(this.timeout)this._timer=setTimeout(()=>{
+                if(c!==this._controller||!this._sent)return;
+                c.abort();this._finish(c,'timeout');
+              },Math.max(0,this.timeout-(host.now()-this._started)));
+            }
             get withCredentials(){return false}
             set withCredentials(value){if(Boolean(value))throw new TypeError('XHR credentials are unsupported')}
-            open(method,url,async=true){if(async===false)throw new TypeError('Synchronous XHR is unsupported');if(this._sent)throw new TypeError('XHR instance already sent');this._method=String(method).toUpperCase();this._url=new URL(String(url)).href;this.readyState=1;this.dispatchEvent(new Event('readystatechange'));}
+            open(method,url,async=true){
+              if(async===false)throw new TypeError('Synchronous XHR is unsupported');
+              const target=new URL(String(url)).href;
+              clearTimeout(this._timer);
+              if(this._sent)this._controller.abort();
+              this._controller=null;this._sent=false;this.status=0;this.responseText='';this.response=null;
+              this._method=String(method).toUpperCase();this._url=target;this.readyState=1;
+              this.dispatchEvent(new Event('readystatechange'));
+            }
             setRequestHeader(){throw new TypeError('XHR request headers are unsupported in this slice')}
             getResponseHeader(){return null}
             getAllResponseHeaders(){return ''}
             send(body){if(this.readyState!==1||this._sent)throw new TypeError('XHR is not opened or already sent');this._sent=true;
-              fetch(this._url,{method:this._method,body}).then(response=>response.text().then(text=>{this.status=response.status;this.responseText=text;this.response=text;this.readyState=4;this.dispatchEvent(new Event('readystatechange'));this.dispatchEvent(new Event('load'));this.dispatchEvent(new Event('loadend'));}))
-                .catch(error=>{this.readyState=4;this.dispatchEvent(new Event('readystatechange'));this.dispatchEvent(new Event('error'));this.dispatchEvent(new Event('loadend'));});
+              const c=this._controller=new AbortController();
+              this._started=host.now();this._armTimeout();
+              fetch(this._url,{method:this._method,body,signal:c.signal}).then(
+                response=>this._finish(c,'load',response),
+                error=>this._finish(c,error?.name==='AbortError'?'abort':'error'));
             }
-            abort(){throw new TypeError('XHR cancellation is unsupported in this slice')}
+            _finish(c,type,response){
+              if(this._controller!==c||!this._sent)return;
+              clearTimeout(this._timer);
+              this._sent=false;this.status=response?.status??0;
+              this.responseText=response?._text??'';this.response=this.responseText;
+              this.readyState=4;
+              for(const name of ['readystatechange',type,'loadend']){
+                if(this._controller!==c)return;
+                this.dispatchEvent(new Event(name));
+              }
+            }
+            abort(){
+              const c=this._controller;
+              if(this._sent){c.abort();this._finish(c,'abort')}
+              if(this._controller===c){this.readyState=0;this.status=0;this.responseText='';this.response=null}
+            }
           }
-          Object.assign(globalThis,{fetch,Response,XMLHttpRequest});
+          Object.assign(globalThis,{fetch,Response,XMLHttpRequest,AbortController,AbortSignal});
         """;
 }

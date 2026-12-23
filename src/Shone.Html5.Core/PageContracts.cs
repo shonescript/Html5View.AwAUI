@@ -103,6 +103,10 @@ internal readonly record struct BoxStyle
     internal float TranslateY { get; init; }
     internal byte TransitionProperties { get; init; }
     internal float TransitionDuration { get; init; }
+    internal CssGradient? Image { get; init; }
+    internal CssGradient? Mask { get; init; }
+    internal Filter? Filter { get; init; }
+    internal CssAnimation? Animation { get; init; }
     internal OverflowMode Overflow { get; init; }
     internal bool Clip => Overflow != OverflowMode.Visible;
     internal FlowStyle? Flow { get; init; }

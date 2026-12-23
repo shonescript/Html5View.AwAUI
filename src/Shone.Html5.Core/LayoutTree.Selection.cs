@@ -36,8 +36,8 @@ internal sealed partial class LayoutTree
                 pendingSpace = false;
                 return;
             }
-            int parent = _dom.Parent(id);
-            while (parent > 0 && _boxes[parent].Style.Display == BoxDisplay.Inline) parent = _dom.Parent(parent);
+            int parent = _dom.FlatParent(id);
+            while (parent > 0 && _boxes[parent].Style.Display == BoxDisplay.Inline) parent = _dom.FlatParent(parent);
             var space = _boxes[id].Style.WhiteSpace;
             bool collapses = space is WhiteSpace.Normal or WhiteSpace.NoWrap or WhiteSpace.PreLine;
             foreach (char c in _dom.TextContent(id).AsSpan(start, end - start))
@@ -203,7 +203,7 @@ internal sealed partial class LayoutTree
     {
         Ensure(true);
         int current = Focused;
-        int first = current < 0 ? _dom.FirstChild(0) : _dom.Traverse(current, reverse);
+        int first = current < 0 ? _dom.FlatFirst(0) : _dom.Traverse(current, reverse);
         int candidate = -1;
         for (int id = first; id > 0; id = _dom.Traverse(id, reverse && current >= 0))
         {

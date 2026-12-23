@@ -34,7 +34,7 @@ internal sealed partial class LayoutTree
     internal float ScrollMetric(int id, int metric)
     {
         Ensure(true);
-        if (!_dom.Connected(id)) return 0;
+        if (!_dom.ComposedConnected(id)) return 0;
         if (id == _html) return metric switch
         {
             0 => ScrollY, 1 => _viewport.Height, _ => Math.Max(_viewport.Height, ContentHeight)
@@ -47,8 +47,8 @@ internal sealed partial class LayoutTree
 
     private bool HasBox(int id)
     {
-        if (!_dom.Connected(id)) return false;
-        for (int n = id; n > 0; n = _dom.Parent(n))
+        if (!_dom.ComposedConnected(id)) return false;
+        for (int n = id; n > 0; n = _dom.FlatParent(n))
             if (_boxes[n].Style.Display == BoxDisplay.None) return false;
         return true;
     }
@@ -82,7 +82,7 @@ internal sealed partial class LayoutTree
             Scroll(y);
             return old != ScrollY;
         }
-        if (!_dom.Connected(id)) return false;
+        if (!_dom.ComposedConnected(id)) return false;
         float current = ScrollOffset(id), next = ClampScroll(id, y);
         if (next == current) return false;
         _scrolled ??= [];
@@ -97,8 +97,8 @@ internal sealed partial class LayoutTree
     internal bool ScrollChain(int hit, float delta)
     {
         Ensure(true);
-        if (!_dom.Connected(hit)) return false;
-        for (int id = hit; id > 0 && id != _html; id = _dom.Parent(id))
+        if (!_dom.ComposedConnected(hit)) return false;
+        for (int id = hit; id > 0 && id != _html; id = _dom.FlatParent(id))
             if (_boxes[id].Style.Overflow == OverflowMode.Scroll && ScrollElement(id, ScrollOffset(id) + delta)) return true;
         return ScrollElement(0, ScrollY + delta);
     }

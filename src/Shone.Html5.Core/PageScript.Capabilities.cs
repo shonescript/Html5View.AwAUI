@@ -107,8 +107,15 @@ internal sealed partial class PageScript
           }
           class FormData {
             #entries = [];
-            constructor(form) {
-              if (form !== undefined) throw new TypeError('FormData(form) is not supported');
+            constructor(form,submitter=null) {
+              if(form===undefined)return;
+              if(!(form instanceof HTMLFormElement))throw new TypeError('Expected a form');
+              if(submitter!==null){
+                if(!(submitter instanceof Element)||!['input','button'].includes(submitter.localName)||controlType(submitter)!=='submit')
+                  throw new TypeError('Expected submit button');
+                if(ownerForm(submitter)!==form)throw new DOMException('Wrong form','NotFoundError');
+              }
+              for(const [name,value] of formEntries(form,submitter))this.append(name,value);
             }
             append(name, value, filename) {
               if (arguments.length < 2) throw new TypeError('FormData.append requires name and value');

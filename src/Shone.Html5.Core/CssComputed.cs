@@ -19,7 +19,8 @@ internal sealed partial class CssCascade
             "html" or "body" or "div" or "section" or "article" or "aside" or "header" or "footer" or "nav" or "main" or
             "p" or "ul" or "ol" or "li" or "dl" or "dt" or "dd" or "blockquote" or "pre" or "form" or "hr" or "address" or
             "menu" or "summary" or "details" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
-            "canvas" or "img" or "svg" or "input" or "textarea" or "button" => BoxDisplay.InlineBlock,
+            "canvas" or "img" or "svg" or "iframe" or "video" or "input" or "textarea" or "button" => BoxDisplay.InlineBlock,
+            "audio" or "source" => BoxDisplay.None,
             "table" => BoxDisplay.Table, "caption" => BoxDisplay.Caption,
             "colgroup" => BoxDisplay.ColumnGroup, "col" => BoxDisplay.Column,
             "thead" => BoxDisplay.HeaderGroup, "tbody" => BoxDisplay.RowGroup, "tfoot" => BoxDisplay.FooterGroup,
@@ -136,6 +137,13 @@ internal sealed partial class CssCascade
             TranslateY = transform.Unit == Unit.Inherit ? parent.TranslateY : transform.Y,
             TransitionProperties = (byte)Scalar(values, Property.TransitionProperty, 0, 0),
             TransitionDuration = Scalar(values, Property.TransitionDuration, 0, 0),
+            Animation = Animation(values),
+            Mask = values[(int)Property.Mask].Unit == Unit.Inherit ? parent.Mask :
+                values[(int)Property.Mask].Number > 0 ? _gradients[(int)values[(int)Property.Mask].Number-1] : null,
+            Filter = values[(int)Property.Filter].Unit == Unit.Inherit ? parent.Filter :
+                values[(int)Property.Filter].Number > 0 ? _filters[(int)values[(int)Property.Filter].Number-1] : null,
+            Image = values[(int)Property.Image].Unit == Unit.Inherit ? parent.Image :
+                values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
             Overflow = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.Overflow), Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table"),
             ContainerInline = Scalar(values, Property.ContainerType, 0, 0) != 0

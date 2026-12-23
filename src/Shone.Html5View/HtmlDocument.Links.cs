@@ -2,10 +2,55 @@ using AwAUI;
 
 namespace Shone.Html5;
 
+/// <summary>Single-use host navigation request. The response is matched by reference.</summary>
+public sealed record HtmlNavigationRequest(Uri Address, string Method, string Body, bool Replace);
+
 public sealed partial class HtmlDocument
 {
     /// <summary>Notification only. The document never fetches or opens the address.</summary>
     public event Action<string>? LinkRequested;
+    /// <summary>Host opt-in for absolute HTTP(S) navigation. The host owns policy and transport.
+    /// Return approved HTML using CompleteNavigation on the document thread.</summary>
+    public event Action<HtmlNavigationRequest>? NavigationRequested;
+    private HtmlNavigationRequest? _navigation;
+    private string? _nextHtml;
+
+    /// <summary>Queue inert HTML for the next viewport commit. Stale requests return false.</summary>
+    public bool CompleteNavigation(HtmlNavigationRequest request, string html)
+    {
+        if (_disposed) return false;
+        Check();
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(html);
+        if (!ReferenceEquals(request, _navigation)) return false;
+        if (html.Length > 8_000_000) throw new ArgumentOutOfRangeException(nameof(html));
+        _navigation = null;
+        _nextHtml = html;
+        Request();
+        return true;
+    }
+
+    internal HtmlDocument? TakeNavigation()
+    {
+        Check();
+        if (_nextHtml is not { } html) return null;
+        _nextHtml = null;
+        var next = Parse(html);
+        next.Zoom = Zoom;
+        return next;
+    }
+
+    private void RequestNavigation(string target, string method, string data, bool replace)
+    {
+        if (replace && target.StartsWith('#')) { SetFragment(target, true); return; }
+        if (NavigationRequested == null || method is not ("GET" or "POST") ||
+            target.Length is 0 or > 8192 || target.Any(char.IsControl) || data.Length > 1_048_576 ||
+            !Uri.TryCreate(target, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+            uri.Host.Length == 0 || uri.UserInfo.Length != 0) return;
+        _nextHtml = null;
+        _navigation = new(uri, method, data, replace);
+        NavigationRequested(_navigation);
+    }
     public string SelectedText { get { Check(); return Initialized ? Tree.SelectedText() : ""; } }
 
     private int LinkAncestor(int target)
@@ -30,7 +75,7 @@ public sealed partial class HtmlDocument
             NavigateFragment(href);
             return;
         }
-        // There is no base URL, filesystem resolver, or navigation permission.
+        if (NavigationRequested != null) { RequestNavigation(href, "GET", "", false); return; }
         if (Uri.TryCreate(href, UriKind.Absolute, out var address) && address.Scheme is "http" or "https" &&
             address.Host.Length != 0 && address.UserInfo.Length == 0) LinkRequested?.Invoke(address.AbsoluteUri);
     }

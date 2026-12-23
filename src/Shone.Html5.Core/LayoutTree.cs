@@ -30,6 +30,8 @@ internal sealed partial class LayoutTree
     private readonly Dictionary<int, ControlText> _controlText = [];
     private readonly HashSet<int> _style = [], _subtrees = [], _layout = [], _fixed = [];
     private CssCascade _css;
+    private readonly Dictionary<int,CssCascade> _scopes = [];
+    private bool _usesFilters;
     private Box[] _boxes;
     private bool _all = true, _newSheet, _hasDeferred, _refreshVisible, _hasResolved;
     private int _body, _html;
@@ -59,6 +61,7 @@ internal sealed partial class LayoutTree
         _css.UpdateMedia(Media);
         dom.Attached += id =>
         {
+            if (dom.HasShadow) dom.InvalidateSlots();
             if (_all || !dom.Connected(id)) return;
             _subtrees.Add(id);
             _style.Add(id);
@@ -76,7 +79,7 @@ internal sealed partial class LayoutTree
     {
         if (id >= _boxes.Length) return;
         _boxes[id].Dirty = true;
-        for (int child = _dom.FirstChild(id); child >= 0; child = _dom.NextSibling(child)) MarkMoved(child);
+        for (int child = _dom.FlatFirst(id); child >= 0; child = _dom.FlatNext(child)) MarkMoved(child);
     }
 
     internal void Resize(Size size, float dpr = 1)
@@ -95,7 +98,7 @@ internal sealed partial class LayoutTree
 
     private void FormValueChanged(int id)
     {
-        if (!_dom.Connected(id) || _dom.Tag(id) is not ("input" or "textarea")) return;
+        if (!_dom.ComposedConnected(id) || _dom.Tag(id) is not ("input" or "textarea")) return;
         _controlText.Remove(id);
         Invalidate(id);
         ChangedPixels(id);
@@ -147,12 +150,23 @@ internal sealed partial class LayoutTree
 
     private void Changed(int id, DomChange kind, string? name)
     {
-        if (!_dom.Connected(id)) return;
+        if (kind == DomChange.Children && _animations.Count > 0)
+            foreach (int animated in _animations.Keys)
+                if (!_dom.ComposedConnected(animated)) _animations.Remove(animated);
+        if (_dom.HasShadow && (kind == DomChange.Children || name is "slot" or "name" || _dom.ShadowScope(id) >= 0))
+        {
+            if(kind==DomChange.Children || name is "slot" or "name") _dom.InvalidateSlots();
+            int root = _dom.ShadowScope(id);
+            if(root>=0 && (kind==DomChange.Children || _dom.Tag(_dom.Parent(id))=="style")) _scopes.Remove(root);
+            if(root>=0 || _dom.IsShadowHost(id) || name=="slot" && _dom.IsShadowHost(_dom.Parent(id)))
+                _all = _fullDamage = true;
+        }
+        if (!_dom.ComposedConnected(id)) return;
         if (_boxes.Length < _dom.Count) Array.Resize(ref _boxes, Math.Max(_boxes.Length * 2, _dom.Count));
         if (_dom.IsSvg(id))
         {
             SvgChanged(id, name);
-            if (_dom.Tag(id) != "svg" || _dom.IsSvg(_dom.Parent(id))) return;
+            if (_dom.Tag(id) != "svg" || _dom.IsSvg(_dom.FlatParent(id))) return;
         }
         if (kind == DomChange.Attribute)
         {
@@ -166,7 +180,7 @@ internal sealed partial class LayoutTree
                 Invalidate(id);
             }
             if (name is "start" or "reversed" && _dom.Tag(id) == "ol") Invalidate(id);
-            if (name == "value" && _dom.Tag(id) == "li") Invalidate(_dom.Parent(id));
+            if (name == "value" && _dom.Tag(id) == "li") Invalidate(_dom.FlatParent(id));
             if (name == "cellpadding" && _dom.Tag(id) == "table") _subtrees.Add(id);
             if (name is "rowspan" or "colspan" or "span" && _dom.Tag(id) is "td" or "th" or "col" or "colgroup") Invalidate(id);
             if (_css.AffectsDescendants(name!))
@@ -174,12 +188,12 @@ internal sealed partial class LayoutTree
                 _subtrees.Add(id);
                 InvalidateFollowing(id);
             }
-            if (name is "width" or "height" && _dom.Tag(id) is "canvas" or "img") Invalidate(id);
-            if (_css.HasPseudoRules) Invalidate(_dom.Parent(id));
+            if (name is "width" or "height" && _dom.Tag(id) is "canvas" or "img" or "iframe" or "video") Invalidate(id);
+            if (_css.HasPseudoRules) Invalidate(_dom.FlatParent(id));
         }
         else
         {
-            int parent = kind == DomChange.Text ? _dom.Parent(id) : id;
+            int parent = kind == DomChange.Text ? _dom.FlatParent(id) : id;
             if (_dom.Tag(parent) == "style") _newSheet = _all = true;
             if (_dom.Tag(parent) == "textarea") FormValueChanged(parent);
             if (!_all && (_css.Structural || _css.AdjacentDepth > 0 && kind == DomChange.Children))
@@ -209,7 +223,7 @@ internal sealed partial class LayoutTree
     private void InvalidateFollowing(int id)
     {
         int remaining = _css.AdjacentDepth;
-        while (remaining > 0 && (id = _dom.NextSibling(id)) >= 0)
+        while (remaining > 0 && (id = _dom.FlatNext(id)) >= 0)
         {
             if (!_dom.IsElement(id)) continue;
             _style.Add(id);
@@ -230,6 +244,8 @@ internal sealed partial class LayoutTree
                 var bounds = Bounds(id);
                 var shadow = _boxes[id].Style.Shadow;
                 if (shadow.Enabled) bounds = bounds.Union(new Rect(bounds.X + shadow.X, bounds.Y + shadow.Y, bounds.Width, bounds.Height));
+                for(int i=_usesFilters ? id : 0; i>0 && _boxes[i].Measured; i=_boxes[i].Owner)
+                    if (_boxes[i].Style.Filter is { } filter) bounds=filter.Inflate(bounds);
                 Damage(bounds.Inflate(1));
             }
         }
@@ -262,7 +278,7 @@ internal sealed partial class LayoutTree
     private int FormattingDependency(int id)
     {
         int owner = id;
-        for (int p = id; p >= 0; p = _dom.Parent(p))
+        for (int p = id; p >= 0; p = _dom.FlatParent(p))
         {
             ref readonly var style = ref _boxes[p].Style;
             if (IsGrid(style.Display) || IsFlex(style.Display) || style.Display == BoxDisplay.Table || _boxes[p].Complex ||
@@ -270,8 +286,8 @@ internal sealed partial class LayoutTree
             if (style.Fixed) break;
         }
         while (owner > 0 && _boxes[owner].Style.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex && !_boxes[owner].Style.Fixed)
-            owner = _dom.Parent(owner);
-        for (int p = id; p != owner; p = _dom.Parent(p)) _boxes[p].Dirty = true;
+            owner = _dom.FlatParent(owner);
+        for (int p = id; p != owner; p = _dom.FlatParent(p)) _boxes[p].Dirty = true;
         return owner;
     }
 
@@ -280,7 +296,7 @@ internal sealed partial class LayoutTree
         while (id > 0 && _boxes[id].Style.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex && !_boxes[id].Style.Fixed)
         {
             _boxes[id].Dirty = true;
-            id = _dom.Parent(id);
+            id = _dom.FlatParent(id);
         }
         if (id < 0) return;
         if (_hasTables || _hasGrids || _hasFragments) id = FormattingDependency(id);
@@ -295,17 +311,26 @@ internal sealed partial class LayoutTree
 
     private static BoxStyle GeometryKey(BoxStyle style) => style with
     {
-        Foreground = default, Background = default, Decoration = default, Shadow = default, Opacity = 1,
+        Foreground = default, Background = default, Image = null, Mask = null, Filter = null, Animation = null, Decoration = default, Shadow = default, Opacity = 1,
         TranslateX = 0, TranslateY = 0, TransitionProperties = 0, TransitionDuration = 0, Overflow = default
     };
 
     private void Resolve(int id, bool descend)
     {
-        int parent = _dom.Parent(id);
+        int parent = _dom.FlatParent(id);
         ref var box = ref _boxes[id];
         var before = box.Style;
-        var after = _css.Compute(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle(), out bool variablesChanged);
+        var cascadeForNode = _css;
+        if (_dom.ShadowScope(id) is >= 0 and var scope)
+        {
+            if (!_scopes.TryGetValue(scope,out cascadeForNode))
+                _scopes[scope] = cascadeForNode = new(_dom, ContainerStyleAt, _dom.ShadowStyles(scope));
+            cascadeForNode.UpdateMedia(Media);
+        }
+        var after = cascadeForNode.Compute(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle(), out bool variablesChanged);
         after = TransitionStyle(id, before, after);
+        after = ApplyWebEffect(id, after);
+        _usesFilters |= after.Filter != null;
         descend |= variablesChanged;
         if (box.Measured && after.Flow?.Edges is { } edges)
         {
@@ -365,6 +390,11 @@ internal sealed partial class LayoutTree
         if (after.Fixed) _fixed.Add(id); else _fixed.Remove(id);
         if (!_all && before != after)
         {
+            if (before.Filter != after.Filter)
+            {
+                _fullDamage = _refreshVisible = true;
+                PropagateOverflow(id);
+            }
             if (before.TranslateX != after.TranslateX || before.TranslateY != after.TranslateY || before.Clip != after.Clip)
             {
                 PropagateOverflow(id);
@@ -385,7 +415,7 @@ internal sealed partial class LayoutTree
             before.Align != after.Align || before.Vertical != after.Vertical || before.CaptionBelow != after.CaptionBelow ||
             before.Collapse != after.Collapse || before.SpacingX != after.SpacingX || before.SpacingY != after.SpacingY;
         if (cascade && !_dom.IsSvg(id))
-            for (int child = _dom.FirstChild(id); child >= 0; child = _dom.NextSibling(child)) Resolve(child, descend || reanchor);
+            for (int child = _dom.FlatFirst(id); child >= 0; child = _dom.FlatNext(child)) Resolve(child, descend || reanchor);
         if (reanchor) Invalidate(parent); // also invalidate a newly discovered outer containing block
     }
 
@@ -408,6 +438,7 @@ internal sealed partial class LayoutTree
         {
             if (_newSheet) { _dom.CollectStyleSheets(); _css = new(_dom, ContainerStyleAt); _css.UpdateMedia(Media); _newSheet = false; }
             _fixed.Clear();
+            _usesFilters = false;
             _refreshVisible = true;
             Resolve(0, true);
             Measure(0, _viewport.Width, _viewport.Height);
@@ -418,11 +449,11 @@ internal sealed partial class LayoutTree
         else
         {
             foreach (int id in _style)
-                if (_dom.Connected(id)) Resolve(id, _subtrees.Contains(id));
+                if (_dom.ComposedConnected(id)) Resolve(id, _subtrees.Contains(id));
             foreach (int id in _layout)
             {
                 ref var box = ref _boxes[id];
-                if (!box.Dirty || !_dom.Connected(id)) continue;
+                if (!box.Dirty || !_dom.ComposedConnected(id)) continue;
                 if (CanUpdateGridText(id)) UpdateGridText(id);
                 else if (box.Style.Display == BoxDisplay.Cell && CanUpdateCell(id)) UpdateCell(id);
                 else if (box.Style.Fixed) MeasureFixed(id);
@@ -464,7 +495,8 @@ internal sealed partial class LayoutTree
 
     private static float OuterHeight(in Box b) => Math.Max(0, b.Local.Height + b.Style.MarginTop + b.Style.MarginBottom +
         (b.Flow is TableFlow table ? table.CaptionHeight : 0));
-    private static float Overflow(in Box b) => Math.Abs(b.Style.TranslateY) + Math.Abs(Math.Min(0, b.Style.MarginTop)) +
+    private static float Overflow(in Box b) => (b.Style.Filter is { } filter ? Math.Max(0,filter.Inflate(b.Local).Height-b.Local.Height) : 0) +
+        Math.Abs(b.Style.TranslateY) + Math.Abs(Math.Min(0, b.Style.MarginTop)) +
         Math.Abs(Math.Min(0, b.Style.MarginBottom)) + (b.Style.Clip ? 0 : b.Flow is null ? b.DeferredExtent :
             b.Flow.Overhang + Math.Max(0, b.Flow.Total - b.Local.Height + b.Style.PaddingTop));
 
@@ -538,7 +570,7 @@ internal sealed partial class LayoutTree
             box.Flow is FragmentFlow && !box.Complex && s.Flow?.Columns != true) box.Flow = null;
         box.Wrapped = false;
         string tag = _dom.Tag(id);
-        bool replaced = tag is "canvas" or "img" or "svg";
+        bool replaced = tag is "canvas" or "img" or "svg" or "iframe" or "video";
         bool formControl = tag is "input" or "textarea";
         if (replaced)
         {
@@ -577,7 +609,7 @@ internal sealed partial class LayoutTree
                 inner + px, height.HasValue ? childHeight + py : UsedHeight(s, content, availableHeight));
             return;
         }
-        int leaf = _dom.FirstChild(id);
+        int leaf = _dom.FlatFirst(id);
         // A definite-height block with exactly one text node has no element descendants
         // whose geometry depends on shaping. Account for potential overflow even when offscreen.
         if (!replaced && leaf >= 0 && (box.Complex || s.Flow?.Columns == true))
@@ -591,7 +623,7 @@ internal sealed partial class LayoutTree
             flow.Rows.Add(new() { Node = leaf, Inline = paragraph, Height = paragraph.Height });
             flow.Seal();
         }
-        else if (!replaced && !_forceEager && height.HasValue && leaf >= 0 && _dom.NextSibling(leaf) < 0 &&
+        else if (!replaced && !_forceEager && height.HasValue && leaf >= 0 && _dom.FlatNext(leaf) < 0 &&
             _dom.Tag(leaf) == "#text" && _dom.TextContent(leaf).Length <= 128)
         {
             _hasDeferred = _refreshVisible = true;
@@ -622,7 +654,7 @@ internal sealed partial class LayoutTree
             foreach (int id in _realized)
             {
                 ref var box = ref _boxes[id];
-                if (box.DeferredExtent <= 0 || !_dom.Connected(id)) { _evicted.Add(id); continue; }
+                if (box.DeferredExtent <= 0 || !_dom.ComposedConnected(id)) { _evicted.Add(id); continue; }
                 var bounds = Bounds(id);
                 if (bounds.Y < _viewport.Height * 3 && bounds.Bottom + box.DeferredExtent > -2 * _viewport.Height) continue;
                 box.Flow = null;
@@ -632,7 +664,7 @@ internal sealed partial class LayoutTree
         }
         Reveal(0, -ScrollY);
         foreach (int id in _fixed)
-            if (_dom.Connected(id)) Reveal(id, 0);
+            if (_dom.ComposedConnected(id)) Reveal(id, 0);
     }
 
     private void Reveal(int id, float y)
@@ -675,10 +707,10 @@ internal sealed partial class LayoutTree
         bool ordered = _dom.Tag(id) == "ol";
         bool reversed = ordered && _dom.Attribute(id, "reversed") != null;
         int ordinal = ordered ? FirstOrdinal(id, reversed) : 1;
-        for (int child = _dom.FirstChild(id); child >= 0;)
+        for (int child = _dom.FlatFirst(id); child >= 0;)
         {
             ref var b = ref _boxes[child];
-            var next = _dom.NextSibling(child);
+            var next = _dom.FlatNext(child);
             if (b.Style.Display == BoxDisplay.None) { child = next; continue; }
             b.Owner = id;
             b.Slot = flow.Rows.Count;
@@ -706,7 +738,7 @@ internal sealed partial class LayoutTree
                 // Comments, scripts and display:none do not interrupt an inline formatting context.
                 while (end >= 0 && (_boxes[end].Style.Display == BoxDisplay.None ||
                     (!_boxes[end].Style.Fixed && _boxes[end].Style.Display < BoxDisplay.Block)))
-                    end = _dom.NextSibling(end);
+                    end = _dom.FlatNext(end);
                 var paragraph = BuildInline(id, child, end, width, height, flow.Rows.Count);
                 if (paragraph != null) flow.Rows.Add(new() { Node = child, Height = paragraph.Height, Inline = paragraph });
                 next = end;
@@ -760,7 +792,7 @@ internal sealed partial class LayoutTree
     private Paragraph? BuildInline(int owner, int first, int end, float width, float height, int slot)
     {
         ref readonly var root = ref _boxes[owner].Style;
-        if (_dom.NextSibling(first) == end && _dom.Tag(first) == "#text")
+        if (_dom.FlatNext(first) == end && _dom.Tag(first) == "#text")
         {
             string text = _dom.TextContent(first);
             if (OnlyCollapsible(text, root.WhiteSpace)) return null;
@@ -804,7 +836,7 @@ internal sealed partial class LayoutTree
         var root = _boxes[owner].Style;
         WhiteSpace? mode = null;
         bool mixed = false, afterSpace = true;
-        for (int i = first; i != end && !mixed; i = _dom.NextSibling(i)) CollectMode(i);
+        for (int i = first; i != end && !mixed; i = _dom.FlatNext(i)) CollectMode(i);
         // AwAUI has a paragraph-wide white-space setting. Hand it the original, unmodified runs
         // for uniform paragraphs; only mixed paragraphs need local collapse before shaping.
         var space = !mixed ? mode ?? root.WhiteSpace :
@@ -824,7 +856,7 @@ internal sealed partial class LayoutTree
         var ranges = scratch.Ranges;
         int offset = 0;
         bool content = false;
-        for (int i = first; i != end; i = _dom.NextSibling(i)) AppendInline(i);
+        for (int i = first; i != end; i = _dom.FlatNext(i)) AppendInline(i);
         if (!content && objects.Count == 0)
         {
             ReleaseScratch();
@@ -883,7 +915,7 @@ internal sealed partial class LayoutTree
                 mixed = mode != style.WhiteSpace;
             }
             else if (style.Display is not (BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex))
-                for (int c = _dom.FirstChild(node); c >= 0 && !mixed; c = _dom.NextSibling(c)) CollectMode(c);
+                for (int c = _dom.FlatFirst(node); c >= 0 && !mixed; c = _dom.FlatNext(c)) CollectMode(c);
         }
 
         void AppendInline(int node)
@@ -895,7 +927,7 @@ internal sealed partial class LayoutTree
             b.Inline = true;
             int start = offset;
             var tag = _dom.Tag(node);
-            if (tag is "img" or "canvas" or "svg" || b.Style.Display is BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex)
+            if (tag is "img" or "canvas" or "svg" or "iframe" or "video" || b.Style.Display is BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex)
             {
                 Measure(node, width, height);
                 builder.AddPlaceholder(new PlaceholderStyle(b.Local.Width, b.Local.Height));
@@ -930,7 +962,7 @@ internal sealed partial class LayoutTree
                     }
                 }
             }
-            else for (int c = _dom.FirstChild(node); c >= 0; c = _dom.NextSibling(c)) AppendInline(c);
+            else for (int c = _dom.FlatFirst(node); c >= 0; c = _dom.FlatNext(c)) AppendInline(c);
             AppendGenerated(node, false);
             ranges[range] = (node, start, offset);
         }

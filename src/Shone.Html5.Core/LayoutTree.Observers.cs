@@ -10,7 +10,7 @@ internal sealed partial class LayoutTree
         border = default;
         if (id >= _boxes.Length || !FixedVisible(id)) return default;
         ref var box = ref _boxes[id];
-        if (box.Style.Display == BoxDisplay.Inline && _dom.Tag(id) is not ("img" or "canvas" or "svg")) return default;
+        if (box.Style.Display == BoxDisplay.Inline && _dom.Tag(id) is not ("img" or "canvas" or "svg" or "iframe" or "video")) return default;
         var style = box.Style;
         border = box.Local.Size;
         var edges = style.Flow?.Edges;
@@ -29,16 +29,29 @@ internal sealed partial class LayoutTree
         return true;
     }
 
+    private static Rect ExpandIntersection(Rect bounds, ReadOnlySpan<float> margins)
+    {
+        float w = bounds.Width * .01f;
+        float top = margins[0] + margins[4] * w, right = margins[1] + margins[5] * w;
+        float bottom = margins[2] + margins[6] * w, left = margins[3] + margins[7] * w;
+        return new(bounds.X - left, bounds.Y - top, Math.Max(0, bounds.Width + left + right), Math.Max(0, bounds.Height + top + bottom));
+    }
+
     internal bool Intersection(int id, int root, ReadOnlySpan<float> margins, out Rect target, out Rect bounds, out Rect visible)
     {
         target = Geometry(id);
         visible = bounds = default;
         if (root != 0 && (root >= _boxes.Length || !FixedVisible(root))) return false;
         bounds = root == 0 ? Screen : ScrollPort(root);
-        float w = bounds.Width * .01f;
-        float top = margins[0] + margins[4] * w, right = margins[1] + margins[5] * w;
-        float bottom = margins[2] + margins[6] * w, left = margins[3] + margins[7] * w;
-        bounds = new(bounds.X - left, bounds.Y - top, Math.Max(0, bounds.Width + left + right), Math.Max(0, bounds.Height + top + bottom));
+        var scroll = margins[8..];
+        Rect original = bounds;
+        bounds = ExpandIntersection(original, margins);
+        if (!scroll.IsEmpty && (root == 0 || _boxes[root].Style.Clip))
+        {
+            var expanded = ExpandIntersection(original, scroll);
+            bounds = new(bounds.X + expanded.X - original.X, bounds.Y + expanded.Y - original.Y,
+                Math.Max(0,bounds.Width + expanded.Width - original.Width), Math.Max(0,bounds.Height + expanded.Height - original.Height));
+        }
         if (id >= _boxes.Length || !FixedVisible(id) || id == root) return false;
         // Follow the same containing boxes as Bounds and painting, not the DOM
         // parent chain: viewport-fixed content escapes ancestor overflow clips.
@@ -47,7 +60,11 @@ internal sealed partial class LayoutTree
         {
             if (i == 0) return false;
             i = _boxes[i].Style.Fixed ? 0 : _boxes[i].Owner;
-            if (i != root && i != 0 && _boxes[i].Style.Clip && !ClipIntersection(ref clipped, ScrollPort(i))) return false;
+            if (i != root && i != 0 && _boxes[i].Style.Clip)
+            {
+                var port = ScrollPort(i);
+                if (!ClipIntersection(ref clipped, scroll.IsEmpty ? port : ExpandIntersection(port, scroll))) return false;
+            }
         }
         if (!ClipIntersection(ref clipped, bounds)) return false;
         visible = clipped;

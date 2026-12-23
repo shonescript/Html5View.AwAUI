@@ -28,6 +28,8 @@ public sealed partial class Html5View : Component
     public Html5View() => _commit = Commit;
     public string? Html { get; init; }
     public HtmlDocument? Document { get; init; }
+    /// <summary>The mounted document, including an inert navigation result owned by this view.</summary>
+    public HtmlDocument? CurrentDocument => _page;
 
     // G1 fixture only. Never call the script engine from a paint callback.
     internal Action<Canvas2DCommandBuffer, Size>? RecordScene { get; init; }
@@ -174,7 +176,19 @@ public sealed partial class Html5View : Component
         _inFrame = true;
         try
         {
-            bool zoomChanged = _zoom != _page.Zoom;
+            bool replaced = false;
+            if (_page.TakeNavigation() is { } next)
+            {
+                EndDrag();
+                surface.CustomTextInputClient = null;
+                _page.Detach();
+                if (!ReferenceEquals(_page, Document)) _page.Dispose();
+                _page = next;
+                _origin = ClockMilliseconds;
+                next.Attach(QueueFrame, ScheduleTask, PageNow);
+                replaced = true;
+            }
+            bool zoomChanged = replaced || _zoom != _page.Zoom;
             _zoom = _page.Zoom;
             var viewport = new Size(_size.Width / _zoom, _size.Height / _zoom);
             _page.Layout(text, viewport, (Root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1) * _zoom);
@@ -212,7 +226,7 @@ public sealed partial class Html5View : Component
         EndDrag();
         if (_surface.Current is { } element) element.CustomTextInputClient = null;
         _page?.Detach();
-        if (Document == null) _page?.Dispose();
+        if (!ReferenceEquals(_page, Document)) _page?.Dispose();
         _page = null;
     }
 

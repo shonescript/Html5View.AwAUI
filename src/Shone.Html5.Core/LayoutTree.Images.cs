@@ -14,6 +14,7 @@ internal abstract class PageSvg
 internal sealed partial class LayoutTree
 {
     internal Func<int, PageSvg?>? BuildSvg { get; init; }
+    internal Action<int,DrawingContext,Rect>? PaintEmbedded { get; init; }
     internal Action<Bitmap>? Published { get; init; }
     private readonly Dictionary<int, PageSvg?> _vectors = [];
     private readonly Dictionary<int, (string Value, BoxStyle Style, TextLayout Layout)> _alt = [];
@@ -42,10 +43,16 @@ internal sealed partial class LayoutTree
         _vectors.Remove(id);
     }
 
+    internal void RefreshVector(int root)
+    {
+        _vectors.Remove(root);
+        ChangedPixels(root);
+    }
+
     private void SvgChanged(int id, string? name)
     {
         int root = id;
-        while (_dom.IsSvg(_dom.Parent(root))) root = _dom.Parent(root);
+        while (_dom.IsSvg(_dom.FlatParent(root))) root = _dom.FlatParent(root);
         if (_dom.Tag(root) != "svg") return;
         _vectors.Remove(root);
         if (root == id && name is "viewBox" or "width" or "height") Invalidate(root);
@@ -67,7 +74,7 @@ internal sealed partial class LayoutTree
     private Size Natural(int id) => _dom.Tag(id) switch
     {
         "svg" => Vector(id)?.IntrinsicSize ?? new Size(300, 150),
-        "canvas" => new Size(300, 150),
+        "canvas" or "iframe" or "video" => new Size(300, 150),
         _ => _dom.ImageInfo(id)?.Natural ?? default
     };
 
@@ -77,7 +84,7 @@ internal sealed partial class LayoutTree
     private void MeasureImage(int id, ref float? width, ref float? height)
     {
         var size = Natural(id);
-        if (_dom.Tag(id) == "canvas") { width ??= 300; height ??= 150; }
+        if (_dom.Tag(id) is "canvas" or "iframe" or "video") { width ??= 300; height ??= 150; }
         else if (!size.IsEmpty)
         {
             width ??= height * size.Width / size.Height ?? size.Width;
@@ -94,7 +101,8 @@ internal sealed partial class LayoutTree
     private void PaintImage(int id, DrawingContext dc, Rect inner, Color ink)
     {
         if (inner.IsEmpty) return;
-        if (_dom.Tag(id) == "svg") Vector(id)?.Draw(dc, inner, ink);
+        if (_dom.Tag(id) is "iframe" or "video") PaintEmbedded?.Invoke(id,dc,inner);
+        else if (_dom.Tag(id) == "svg") Vector(id)?.Draw(dc, inner, ink);
         else if (_images.TryGetValue(id, out var image))
         {
             Published?.Invoke(image);

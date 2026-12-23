@@ -69,7 +69,13 @@ public sealed class HtmlHostRequestToken
 
     public HtmlHostRequest Request { get; }
     public CancellationToken Cancellation { get; }
-    internal Action<HtmlHostResponse?, Exception?>? Completion { get; }
+    internal Action<HtmlHostResponse?, Exception?>? Completion { get; private set; }
+    internal void Deliver(HtmlHostResponse? response, Exception? error)
+    {
+        var callback = Completion;
+        Completion = null;
+        callback?.Invoke(response, error);
+    }
     internal void Finish(bool cancel)
     {
         if (cancel) _ = CancelAsync();

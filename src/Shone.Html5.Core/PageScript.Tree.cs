@@ -24,6 +24,13 @@ internal sealed partial class PageScript
         engine.SetFunction<int, string, JsValue>("__page_setHtml", (id, html) => { dom.SetInnerHtml(id, html); return default; });
         engine.SetFunction<int, double>("__page_version", dom.ChildVersion);
         engine.SetFunction<int>("__page_prepareCanvas", dom.PrepareCanvas);
+        engine.SetFunction<int,int>("__page_formOwner",dom.FormOwner);
+        engine.SetFunction("__page_formControls", (ref JsCallContext c) =>
+        {
+            List<JsValue> controls=[];
+            foreach(int id in dom.FormControls(c.GetInt32(0))) controls.Add(id);
+            return c.CreateArray(CollectionsMarshal.AsSpan(controls));
+        });
         engine.SetFunction("__page_collect", (ref JsCallContext c) =>
         {
             int parent = c.GetInt32(0);

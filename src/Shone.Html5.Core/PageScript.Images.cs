@@ -6,7 +6,15 @@ internal sealed partial class PageScript
 {
     private readonly DomTree _imageDom;
     private bool _windowLoadPending;
-    private bool ImagesReady => _imageDom.ImageEvents.Count != 0 || _windowLoadPending && _imageDom.PendingImages == 0;
+    private Dictionary<int,bool>? _frameEvents;
+    private bool ImagesReady => _frameEvents?.Count>0 || _imageDom.ImageEvents.Count != 0 || _windowLoadPending && _imageDom.PendingImages == 0;
+
+    internal void FrameEvent(int id,bool? loaded)
+    {
+        if (loaded==null) { _frameEvents?.Remove(id); return; }
+        (_frameEvents??=[])[id]=loaded.Value;
+        _requestFrame?.Invoke();
+    }
 
     private static void BindImages(JsEngine engine, DomTree dom)
     {
@@ -20,6 +28,12 @@ internal sealed partial class PageScript
 
     private void DeliverImages(JsEngine engine)
     {
+        if(_frameEvents is {Count:>0} events)
+        {
+            foreach(int id in events.Keys.ToArray())
+                if(events.Remove(id,out bool loaded)&&_imageDom.ComposedConnected(id))
+                    DispatchEvent(engine,loaded?"load":"error",id);
+        }
         if (_imageDom.ImageEvents is { Count: > 0 } batch)
         {
             _imageDom.ImageEvents = [];

@@ -347,7 +347,25 @@ internal sealed partial class CssCascade
                 if (gridKey is not (GridKey.MinWidth or GridKey.MinHeight)) continue;
             }
             if (value.Length > valueBuffer.Length) continue;
+            if (key.StartsWith("animation"))
+            {
+                ParseAnimation(key, value, rank, buffer);
+                continue;
+            }
             int nv = value.ToLowerInvariant(valueBuffer);
+            if (nv > 0 && key is "filter") { ParseFilter(valueBuffer[..nv],rank,buffer); continue; }
+            if (nv > 0 && key is "mask" or "mask-image") { ParseImage(valueBuffer[..nv],rank,buffer,Property.Mask); continue; }
+            if (nv > 0 && key is "background" or "background-image")
+            {
+                var text = valueBuffer[..nv];
+                if (ParseImage(text, rank, buffer))
+                {
+                    if (key is "background") ParseDeclaration(key, text is "inherit" ? text : "transparent", rank, buffer);
+                    continue;
+                }
+                if (key is "background-image") continue;
+                if (text is "currentcolor" || TryColor(text, out _)) Put(buffer, Property.Image, rank, default);
+            }
             if (nv >= 0) ParseDeclaration(key, valueBuffer[..nv], rank, buffer);
         }
         if (hasGrid)

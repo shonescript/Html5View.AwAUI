@@ -71,8 +71,8 @@ internal sealed partial class LayoutTree
 
     private bool CanWrap(int id)
     {
-        if (_boxes[id].Complex || _dom.FirstChild(id) < 0) return false;
-        for (int n = _dom.FirstChild(id); n >= 0; n = _dom.NextSibling(n))
+        if (_boxes[id].Complex || _dom.FlatFirst(id) < 0) return false;
+        for (int n = _dom.FlatFirst(id); n >= 0; n = _dom.FlatNext(n))
             if (_boxes[n].Style.Display >= BoxDisplay.Block) return false;
         return true;
     }
@@ -93,7 +93,7 @@ internal sealed partial class LayoutTree
         float inner = Math.Max(0, s.WidthSize.Resolve(width) is float w ? w - (s.BorderBox ? px : 0) : width - px - s.MarginLeft - s.MarginRight);
         var flow = StartFragments(id);
         float y = 0;
-        InlineAroundFloats(id, _dom.FirstChild(id), -1, flow, ref floats, ref y, height, false,
+        InlineAroundFloats(id, _dom.FlatFirst(id), -1, flow, ref floats, ref y, height, false,
             s.MarginLeft + s.PaddingLeft, top + s.MarginTop + s.PaddingTop, inner);
         float used = s.HeightSize.Resolve(height) is float h ? Math.Max(0, h - (s.BorderBox ? py : 0)) : y;
         FinishFragments(flow, y, used);
@@ -104,7 +104,7 @@ internal sealed partial class LayoutTree
         ref float y, float height, bool columns, float dx = 0, float dy = 0, float? contentWidth = null)
     {
         ref readonly var style = ref _boxes[owner].Style;
-        bool plain = _dom.NextSibling(first) == end && _dom.Tag(first) == "#text";
+        bool plain = _dom.FlatNext(first) == end && _dom.Tag(first) == "#text";
         string? text = plain ? _dom.TextContent(first) : null;
         if (text != null && OnlyCollapsible(text, style.WhiteSpace)) return;
         float width = contentWidth ?? floats.Width;

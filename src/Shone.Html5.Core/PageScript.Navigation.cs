@@ -21,6 +21,14 @@ internal sealed partial class PageScript
 
     private const string NavigationBindings = """
           class Location {
+            get href(){return this.hash}
+            set href(value){this.assign(value)}
+            assign(value){
+              const url=String(value);
+              if(url.startsWith('#'))this.hash=url;
+              else host.navigate(url,'GET','',false);
+            }
+            replace(value){host.navigate(String(value),'GET','',true)}
             get hash() { return host.locationHash(); }
             set hash(value) { host.navigateFragment(String(value)); }
             toString() { return this.hash; }

@@ -75,7 +75,7 @@ internal sealed partial class LayoutTree
         if (row.Style.Display != BoxDisplay.Row || row.Style.Height != row.Local.Height || cell.Local.Height != row.Local.Height) return false;
         int table = row.Owner;
         if (_boxes[table].Style.Display != BoxDisplay.Table) table = _boxes[table].Owner;
-        return _boxes[table].Flow is TableFlow { IndependentCells: true } && _dom.Parent(id) == cell.Owner;
+        return _boxes[table].Flow is TableFlow { IndependentCells: true } && _dom.FlatParent(id) == cell.Owner;
     }
 
     private void UpdateCell(int id)
@@ -159,7 +159,7 @@ internal sealed partial class LayoutTree
     private void CollectTable(int id, TableScratch data)
     {
         int head = -1, foot = -1;
-        for (int n = _dom.FirstChild(id); n >= 0; n = _dom.NextSibling(n))
+        for (int n = _dom.FlatFirst(id); n >= 0; n = _dom.FlatNext(n))
         {
             switch (_boxes[n].Style.Display)
             {
@@ -170,7 +170,7 @@ internal sealed partial class LayoutTree
                 case BoxDisplay.ColumnGroup:
                     int start = data.Tracks.Count, slot = data.Columns.Count;
                     data.Columns.Add(default);
-                    for (int c = _dom.FirstChild(n); c >= 0; c = _dom.NextSibling(c))
+                    for (int c = _dom.FlatFirst(n); c >= 0; c = _dom.FlatNext(c))
                         if (_boxes[c].Style.Display == BoxDisplay.Column) AddColumn(c, n, data);
                     if (data.Tracks.Count == start)
                     {
@@ -183,7 +183,7 @@ internal sealed partial class LayoutTree
         }
         if (head >= 0) AddGroup(head, data);
         int first = data.Rows.Count;
-        for (int n = _dom.FirstChild(id); n >= 0; n = _dom.NextSibling(n))
+        for (int n = _dom.FlatFirst(id); n >= 0; n = _dom.FlatNext(n))
         {
             var role = _boxes[n].Style.Display;
             if (role == BoxDisplay.Row) data.Rows.Add(new(n));
@@ -199,7 +199,7 @@ internal sealed partial class LayoutTree
     private void AddGroup(int id, TableScratch data)
     {
         int first = data.Rows.Count;
-        for (int n = _dom.FirstChild(id); n >= 0; n = _dom.NextSibling(n))
+        for (int n = _dom.FlatFirst(id); n >= 0; n = _dom.FlatNext(n))
             if (_boxes[n].Style.Display == BoxDisplay.Row) data.Rows.Add(new(n));
         if (data.Rows.Count != first) data.Groups.Add(new(id, first, data.Rows.Count));
         else { _boxes[id].Local = default; _boxes[id].Measured = false; _boxes[id].Flow = null; }
@@ -231,7 +231,7 @@ internal sealed partial class LayoutTree
             ref var row = ref rows[i];
             row.First = data.Cells.Count;
             int x = 0;
-            for (int n = _dom.FirstChild(row.Id); n >= 0; n = _dom.NextSibling(n))
+            for (int n = _dom.FlatFirst(row.Id); n >= 0; n = _dom.FlatNext(n))
             {
                 if (_boxes[n].Style.Display != BoxDisplay.Cell) continue;
                 int span = TableAttributes.ColSpan(_dom.Attribute(n, "colspan"));
@@ -314,7 +314,7 @@ internal sealed partial class LayoutTree
             b.Available = width;
             b.AvailableHeight = availableHeight;
             b.DeferredExtent = 0;
-            int first = _dom.FirstChild(id);
+            int first = _dom.FlatFirst(id);
             if (b.Flow is TableFlow or IndexedFlow) b.Flow = null;
             if (first < 0) b.Flow = null;
             else if (text == null) BuildRows(id, inner, availableHeight);

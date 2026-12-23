@@ -91,11 +91,11 @@ internal sealed partial class LayoutTree
             int ordinal = ordered ? FirstOrdinal(id, reversed) : 1;
             var floats = new Exclusions(tracks.Width);
             float y = 0;
-            for (int n = _dom.FirstChild(id); n >= 0;)
+            for (int n = _dom.FlatFirst(id); n >= 0;)
             {
                 ChargeFlow();
                 int child = n;
-                n = _dom.NextSibling(n);
+                n = _dom.FlatNext(n);
                 ref var b = ref _boxes[child];
                 ref readonly var s = ref b.Style;
                 if (s.Display == BoxDisplay.None) continue;
@@ -114,7 +114,7 @@ internal sealed partial class LayoutTree
                 if (s.Display < BoxDisplay.Block)
                 {
                     while (n >= 0 && (_boxes[n].Style.Display == BoxDisplay.None || _boxes[n].Style.Display < BoxDisplay.Block))
-                        n = _dom.NextSibling(n);
+                        n = _dom.FlatNext(n);
                     int before = flow.Rows.Count;
                     InlineAroundFloats(id, child, n, flow, ref floats, ref y, height, columns);
                     if (flow.Rows.Count != before) flow.AtomicColumns = false;
@@ -124,7 +124,7 @@ internal sealed partial class LayoutTree
                 {
                     // Pay for one count pass only when a large list first grows.
                     int capacity = 257;
-                    for (int c = n; c >= 0; c = _dom.NextSibling(c))
+                    for (int c = n; c >= 0; c = _dom.FlatNext(c))
                         if (_boxes[c].Style.Display >= BoxDisplay.Block) capacity++;
                     flow.Rows.EnsureCapacity(capacity);
                     flow.Offsets.EnsureCapacity(capacity);

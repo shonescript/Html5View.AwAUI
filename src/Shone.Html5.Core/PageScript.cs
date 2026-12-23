@@ -39,7 +39,9 @@ internal sealed partial class PageScript : IDisposable
         LayoutTree layout, Action<int> activate,
         Func<string, string, string, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? fetchRequest = null,
         Func<string, bool>? navigateFragment = null, Func<bool>? historyBack = null,
-        Func<bool>? historyForward = null, Func<string>? locationHash = null, Func<int>? historyLength = null)
+        Func<bool>? historyForward = null, Func<string>? locationHash = null, Func<int>? historyLength = null,
+        Func<HtmlHostRequestToken, bool>? cancelFetch = null,
+        Action<string, string, string, bool>? navigate = null, PageChannels? channels = null)
     {
         _imageDom = dom;
         _startFetch = fetchRequest;
@@ -59,7 +61,27 @@ internal sealed partial class PageScript : IDisposable
         {
             engine.SetFunction<string, int>("__page_byId", dom.ById);
             BindTree(engine, dom);
+            BindChannels(engine, channels);
             BindInteraction(engine, dom, layout, activate);
+            engine.SetFunction<double>("__page_now", () => _now);
+            engine.SetFunction<string,float,float>("__page_ease", (name,t)=>CssAnimation.Ease(name switch
+            {
+                "ease-in"=>CssTiming.EaseIn, "ease-out"=>CssTiming.EaseOut, "ease-in-out"=>CssTiming.EaseInOut,
+                "step-start"=>CssTiming.StepStart, "step-end"=>CssTiming.StepEnd, _=>CssTiming.Ease
+            },t));
+            engine.SetFunction<int,int>("__page_attachShadow",dom.AttachShadow);
+            engine.SetFunction<int,int>("__page_assignedSlot",dom.AssignedSlot);
+            engine.SetFunction("__page_webEffect", (ref JsCallContext c) =>
+            {
+                layout.WebEffect(c.GetInt32(0),(float)c.GetNumber(1),(float)c.GetNumber(2),(float)c.GetNumber(3));
+                requestFrame();
+                return default;
+            });
+            engine.SetFunction("__page_navigate", (ref JsCallContext c) =>
+            {
+                navigate?.Invoke(c.GetString(0)!, c.GetString(1)!, c.GetString(2)!, c[3].AsBoolean());
+                return default;
+            });
             BindImages(engine, dom);
             BindTables(engine, dom);
             engine.SetFunction<string, bool>("__page_navigateFragment", fragment => navigateFragment?.Invoke(fragment) == true);
@@ -69,13 +91,16 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<int>("__page_historyLength", () => historyLength?.Invoke() ?? 1);
             engine.SetFunction<string>("__page_hashOld", () => _hashOld);
             engine.SetFunction<string>("__page_hashNew", () => _hashNew);
+            engine.SetFunction<double>("__page_abortFetch", generation =>
+            {
+                if (_fetches.Remove((long)generation, out var state)) cancelFetch?.Invoke(state.Token);
+            });
             engine.SetFunction("__page_fetch", (ref JsCallContext c) =>
             {
                 if (c.ArgumentCount != 5 || !c[3].IsFunction || !c[4].IsFunction)
                     throw c.TypeError("Invalid fetch request.");
-                QueueFetchRequest(c.GetString(0)!, c.GetString(1)!, c.GetString(2)!,
+                return (double)QueueFetchRequest(c.GetString(0)!, c.GetString(1)!, c.GetString(2)!,
                     JsFunction.FromValue(engine, c[3]), JsFunction.FromValue(engine, c[4]));
-                return default;
             });
             engine.SetFunction<string, int>("__page_element", dom.CreateElement);
             engine.SetFunction<string, int>("__page_textNode", dom.CreateText);
@@ -84,9 +109,12 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<int, int>("__page_next", dom.NextSibling);
             engine.SetFunction<int, int>("__page_previous", dom.PreviousSibling);
             engine.SetFunction<int, string>("__page_tag", dom.Tag);
-            engine.SetFunction<int, bool>("__page_connected", dom.Connected);
+            engine.SetFunction<int, bool>("__page_connected", dom.ComposedConnected);
             engine.SetFunction<int, string>("__page_text", dom.TextContent);
             engine.SetFunction<int, string>("__page_formValue", dom.FormValue);
+            engine.SetFunction<int, bool>("__page_checked", dom.Checked);
+            engine.SetFunction<int, bool>("__page_selectionDirty", dom.SelectionDirty);
+            engine.SetFunction<int, bool, JsValue>("__page_setChecked", (id, value) => { dom.SetChecked(id, value); return default; });
             engine.SetFunction<int, string, JsValue>("__page_setFormValue", (id, value) => { dom.SetFormValue(id, value); return default; });
             engine.SetFunction<int, string>("__page_formDefaultValue", dom.FormDefaultValue);
             engine.SetFunction<int, string, JsValue>("__page_setFormDefaultValue", (id, value) => { dom.SetFormDefaultValue(id, value); return default; });
@@ -184,7 +212,7 @@ internal sealed partial class PageScript : IDisposable
         finally { Exit(engine); }
     }
 
-    internal bool HasFrameWork => _pending.Count != 0 || _lifecyclePending || ImagesReady || _scrollPending || _hashChangePending ||
+    internal bool HasFrameWork => _channels?.Pending == true || _pending.Count != 0 || _lifecyclePending || ImagesReady || _scrollPending || _hashChangePending ||
         _elementScroll is { Count: > 0 } || _toggles is { Count: > 0 } || MutationsPending || _intersectionTask != null;
     internal double? NextTaskDue => _tasks.NextDue;
     internal void SetTime(double now) => _now = now;
@@ -219,6 +247,7 @@ internal sealed partial class PageScript : IDisposable
                 _windowLoadPending = true;
             }
             DeliverImages(engine);
+            if (_channels?.Pending == true) _channels.Drain(DeliverChannel);
             DeliverToggles(engine);
             long through = _tasks.LastOrder;
             DeliverIntersections(engine);
@@ -313,6 +342,9 @@ internal sealed partial class PageScript : IDisposable
         _lastSource = null;
         _lastScript = null;
         _dispatch = null;
+        _channels = null;
+        _channelEvent = null;
+        _frameEvents?.Clear();
         _notifyMedia = null;
         ReleaseObservers();
         _window = default;
@@ -357,23 +389,34 @@ internal sealed partial class PageScript : IDisposable
           let readyState = 'loading';
           const listeners = new WeakMap(), clicking = new Set();
           let count = 0;
-          function add(target, callback, type, capture, once, handler) {
+          function add(target, callback, type, capture, once, handler, signal) {
+            const state=signal==null?null:signals.get(signal);
+            if(signal!=null&&!state)throw new TypeError('Expected AbortSignal');
+            if(state?.aborted)return;
             let list = listeners.get(target);
             if (!list) listeners.set(target, list = []);
             if (!handler && list.some(r => !r.handler && r.type === type && r.callback === callback && r.capture === capture)) return;
             if (count >= 16384) throw new RangeError('Event listener limit exceeded');
-            list.push({ callback, type, capture, once, handler, removed: false });
+            const record={ callback, type, capture, once, handler, removed: false };
+            if(state){
+              record.state=state;
+              record.cancel=()=>drop(list,record);
+              state.actions.add(record.cancel);
+            }
+            list.push(record);
             count++;
           }
           function drop(list, r) {
             if (!r || r.removed) return;
             r.removed = true;
+            r.state?.actions.delete(r.cancel);
             list.splice(list.indexOf(r), 1);
             count--;
           }
           class Event {
             constructor(type, options = {}) {
               this.type = String(type); this.bubbles = !!options.bubbles; this.cancelable = !!options.cancelable;
+              this.composed=!!options.composed;
               this.defaultPrevented = false; this.target = null; this.currentTarget = null; this.eventPhase = 0;
               this.cancelBubble = false;
             }
@@ -385,7 +428,7 @@ internal sealed partial class PageScript : IDisposable
           class EventTarget {
             addEventListener(type, callback, options) {
               if (callback == null) return;
-              add(this, callback, String(type), typeof options === 'boolean' ? options : !!options?.capture, !!options?.once, false);
+              add(this, callback, String(type), typeof options === 'boolean' ? options : !!options?.capture, !!options?.once, false, options?.signal);
             }
             removeEventListener(type, callback, options) {
               const list = listeners.get(this), capture = typeof options === 'boolean' ? options : !!options?.capture;
@@ -405,14 +448,26 @@ internal sealed partial class PageScript : IDisposable
           // iterator synchronously while the outer script still occupies the JS stack.
           function* dispatch(type, id, bubbles = true, cancelable = true, supplied = null, self = null, deltaY = 0, inputType = null, data = null) {
             const path = [];
+            let boundaries;
             if (id === undefined) path.push(self);
             else if (id < 0) path.push(globalThis);
+            else if(!hasShadow){
+              for(let i=id;i>=0;i=host.parent(i))path.push(node(i));
+              if(path[path.length-1]===doc&&type!=='load')path.push(globalThis);
+            }
             else {
-              for (let i = id; i >= 0; i = host.parent(i)) path.push(node(i));
+              for(let n=node(id);n;){
+                path.push(n);
+                if(n instanceof ShadowRoot){
+                  if(supplied&&!supplied.composed&&path[0].getRootNode()===n)break;
+                  (boundaries??=[]).push(path.length-1);
+                  n=n.host;
+                }else n=node(host.assignedSlot(idOf(n)))??n.parentNode;
+              }
               if (path[path.length - 1] === doc && type !== 'load') path.push(globalThis);
             }
             let stopped = false, immediate = false;
-            const event = supplied || new Event(type, {bubbles, cancelable});
+            const event = supplied || new Event(type, {bubbles, cancelable,composed:true});
             if (!supplied && type === 'wheel') event.deltaY = deltaY;
             if (!supplied && (type === 'beforeinput' || type === 'input')) {
               event.inputType=inputType||''; event.data=data===''?null:data; event.isComposing=inputType==='insertCompositionText';
@@ -431,6 +486,14 @@ internal sealed partial class PageScript : IDisposable
               const capture = k < path.length;
               const index = capture ? path.length - 1 - k : k - path.length;
               const current = path[index];
+              if(boundaries){
+                event.target=path[0];event._path=path;
+                for(const p of boundaries){
+                  if(p>=index)break;
+                  if(event.target.getRootNode()===path[p])event.target=path[p].host;
+                  if(path[p].mode==='closed')event._path=path.slice(p+1);
+                }
+              }
               const list = listeners.get(current);
               if (!list?.length) continue;
               event.currentTarget = current;
@@ -457,7 +520,7 @@ internal sealed partial class PageScript : IDisposable
             event.eventPhase = 0;
             event._path = null;
             event.cancelBubble = event._immediate = false;
-            if (type === 'click' && !supplied && !event.defaultPrevented) host.activate(id);
+            if (type === 'click' && !supplied && !event.defaultPrevented && !activateForm(node(id))) host.activate(id);
             return !event.defaultPrevented;
           }
           class Node extends EventTarget {
@@ -482,10 +545,11 @@ internal sealed partial class PageScript : IDisposable
               for (let i = idOf(value); i >= 0; i = host.parent(i)) if (i === self) return true;
               return false;
             }
-            getRootNode() {
+            getRootNode(options={}) {
               let i = idOf(this), p;
               while ((p = host.parent(i)) >= 0) i = p;
-              return node(i);
+              const root=node(i);
+              return options.composed&&root instanceof ShadowRoot?root.host.getRootNode(options):root;
             }
             cloneNode(deep = false) { return node(host.clone(idOf(this), !!deep)); }
             get firstChild() { return node(host.first(idOf(this))); }
@@ -562,7 +626,7 @@ internal sealed partial class PageScript : IDisposable
               finally { clicking.delete(this); }
             }
           }
-        """ + SemanticBindings + TreeBindings + TableBindings + """
+        """ + SemanticBindings + TreeBindings + TableBindings + FormBindings + """
           class CSSStyleDeclaration {
             #id;
             constructor(element) { this.#id = idOf(element); }
@@ -585,6 +649,9 @@ internal sealed partial class PageScript : IDisposable
             }
           }
           for (const name of ['width','height','color','backgroundColor','background','opacity','transform',
+            'backgroundImage','animation','animationName','animationDuration','animationIterationCount','animationFillMode',
+            'animationDelay','animationDirection','animationTimingFunction',
+            'filter','mask','maskImage',
             'display','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
             'textDecorationLine','listStyleType','overflow','overflowY','position','top','left','boxSizing',
             'tableLayout','borderSpacing','borderCollapse','verticalAlign','textAlign','captionSide',
@@ -646,7 +713,8 @@ internal sealed partial class PageScript : IDisposable
             removeEventListener: EventTarget.prototype.removeEventListener.bind(globalThis),
             dispatchEvent: EventTarget.prototype.dispatchEvent.bind(globalThis)
           });
-        """ + HandlerBindings + MediaBindings + ObserverBindings + URLBlobBindings + FetchBindings + NavigationBindings + """
+        """ + HandlerBindings + MediaBindings + ObserverBindings + URLBlobBindings + FetchBindings + NavigationBindings +
+            ShadowBindings + WebAnimationBindings + ChannelBindings + """
           Object.defineProperty(globalThis, 'scrollY', { get: host.scrollY });
           return (type, id, deltaY, inputType=null, data=null) => {
             if (type === 'DOMContentLoaded') readyState = 'interactive';

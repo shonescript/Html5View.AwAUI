@@ -18,7 +18,7 @@ internal sealed class SvgImage(SvgDocument drawing) : PageSvg
     };
     private static readonly string[] Attributes =
     [
-        "width", "height", "viewBox", "preserveAspectRatio", "transform", "fill", "fill-opacity", "fill-rule",
+        "width", "height", "viewBox", "preserveAspectRatio", "transform", "opacity", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
         "x", "y", "rx", "ry", "cx", "cy", "r", "x1", "x2", "y1", "y2", "points", "d"
     ];
@@ -31,7 +31,7 @@ internal sealed class SvgImage(SvgDocument drawing) : PageSvg
         drawing.Draw(dc, bounds, _options);
     }
 
-    internal static PageSvg? Build(DomTree dom, int root)
+    internal static PageSvg? Build(DomTree dom, int root, Dictionary<(int,string),string>? animated = null)
     {
         var xml = new StringBuilder();
         int nodes = 0;
@@ -48,7 +48,7 @@ internal sealed class SvgImage(SvgDocument drawing) : PageSvg
             xml.Append('<').Append(tag);
             foreach (string name in Attributes)
             {
-                if (dom.Attribute(id, name) is not { } value) continue;
+                if ((animated?.GetValueOrDefault((id,name)) ?? dom.Attribute(id, name)) is not { } value) continue;
                 if (value.Length > MaxChars - xml.Length || value.AsSpan().ContainsAny("\"<&\\") ||
                     value.Contains("url", StringComparison.OrdinalIgnoreCase)) return false;
                 xml.Append(' ').Append(name).Append("=\"").Append(value).Append('"');

@@ -23,6 +23,7 @@ internal sealed partial class DomTree
         internal int Depth;
         internal bool Connected, Exposed, PendingResource, Svg;
         internal string? FormValue;
+        internal bool? Checked;
         internal int FormSelectionStart = -1, FormSelectionEnd = -1;
     }
 
@@ -73,6 +74,8 @@ internal sealed partial class DomTree
         StyleText = result.ToString();
     }
     internal int Count { get; private set; }
+    internal bool HasFrames { get; private set; }
+    internal bool HasSvgAnimations { get; private set; }
     internal IReadOnlyList<string> Scripts { get; private set; } = [];
     internal string StyleText { get; private set; } = string.Empty;
 
@@ -91,6 +94,8 @@ internal sealed partial class DomTree
         ReserveValues(text?.Length ?? 0);
         if ((Count & (PageSize - 1)) == 0) _pages.Add(new Node[PageSize]);
         At(Count) = new Node(tag, text);
+        if (tag=="iframe") HasFrames=true;
+        if (tag is "animate" or "animatetransform") HasSvgAnimations=true;
         return Count++;
     }
 
@@ -348,6 +353,7 @@ internal sealed partial class DomTree
         if (!Exists(parent) || At(parent).Text != null || Tag(parent) == "#doctype" || !Exists(child) || child == 0)
             throw new ArgumentException("Invalid parent or child.");
         if (before != -1 && Parent(before) != parent) throw new ArgumentException("Invalid reference child.");
+        if (HasShadow) ValidateShadowInsertion(parent,child);
         if (Tag(child) == "#document-fragment")
         {
             Transfer(parent, child, replace: false, before);

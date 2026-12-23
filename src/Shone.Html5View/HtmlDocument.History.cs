@@ -14,7 +14,9 @@ public sealed partial class HtmlDocument
     public bool CanGoForward { get { Check(); return _historyIndex + 1 < _fragmentHistory.Count; } }
 
     /// <summary>Navigate to a same-document fragment and append one bounded history entry.</summary>
-    public bool NavigateFragment(string fragment)
+    public bool NavigateFragment(string fragment) => SetFragment(fragment, false);
+
+    private bool SetFragment(string fragment, bool replace)
     {
         Check();
         ArgumentNullException.ThrowIfNull(fragment);
@@ -24,8 +26,17 @@ public sealed partial class HtmlDocument
         try { decoded = Uri.UnescapeDataString(fragment); }
         catch (UriFormatException) { return false; }
         if (decoded.Length > MaxFragmentChars || decoded.Any(char.IsControl)) return false;
+        _navigation = null;
+        _nextHtml = null;
         if (decoded == _fragmentHistory[_historyIndex]) return true;
         string old = _fragmentHistory[_historyIndex];
+        if (replace)
+        {
+            _fragmentHistory[_historyIndex] = decoded;
+            RevealFragment(decoded);
+            _script?.QueueHashChange(Hash(old), Hash(decoded));
+            return true;
+        }
         if (_historyIndex + 1 < _fragmentHistory.Count) _fragmentHistory.RemoveRange(_historyIndex + 1, _fragmentHistory.Count - _historyIndex - 1);
         if (_fragmentHistory.Count == MaxHistoryEntries)
         {
@@ -43,6 +54,8 @@ public sealed partial class HtmlDocument
     {
         Check();
         if (_historyIndex == 0) return false;
+        _navigation = null;
+        _nextHtml = null;
         string old = _fragmentHistory[_historyIndex];
         string value = _fragmentHistory[--_historyIndex];
         RevealFragment(value);
@@ -54,6 +67,8 @@ public sealed partial class HtmlDocument
     {
         Check();
         if (_historyIndex + 1 >= _fragmentHistory.Count) return false;
+        _navigation = null;
+        _nextHtml = null;
         string old = _fragmentHistory[_historyIndex];
         string value = _fragmentHistory[++_historyIndex];
         RevealFragment(value);

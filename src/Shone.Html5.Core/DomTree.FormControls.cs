@@ -56,25 +56,61 @@ internal sealed partial class DomTree
         node.FormSelectionEnd = Math.Clamp(end, node.FormSelectionStart, length);
     }
 
-    internal void ResetForm(int form)
+    internal bool Checked(int id) => At(id).Checked ?? Attribute(id, Tag(id) == "option" ? "selected" : "checked") != null;
+    internal bool SelectionDirty(int id) => At(id).Checked.HasValue;
+
+    internal void SetChecked(int id, bool value)
+    {
+        if (Tag(id) is not ("input" or "option")) throw new ArgumentException("Expected input or option.", nameof(id));
+        At(id).Checked = value;
+    }
+
+    internal int FormOwner(int id)
+    {
+        if (Attribute(id,"form") is { } key)
+        {
+            if (key.Length==0) return -1;
+            int root=id;
+            while (Parent(root)>=0) root=Parent(root);
+            int candidate=root==0 ? ById(key) : ScopedId(root,key);
+            return Tag(candidate)=="form" ? candidate : -1;
+        }
+        for(int i=Parent(id); i>=0; i=Parent(i)) if(Tag(i)=="form") return i;
+        return -1;
+    }
+
+    internal IEnumerable<int> FormControls(int form)
     {
         if (!Exists(form) || Tag(form) != "form") throw new ArgumentException("Expected a form element.", nameof(form));
-        var pending = new Stack<int>();
-        for (int child = FirstChild(form); child >= 0; child = NextSibling(child)) pending.Push(child);
-        while (pending.TryPop(out int id))
+        int root=form;
+        if(Attribute(form,"id") is {Length:>0})
+            while(Parent(root)>=0) root=Parent(root);
+        for(int id=FirstChild(root); id>=0; id=NextWithin(root,id))
+            if(Tag(id) is "input" or "textarea" or "button" or "select" && !IsSvg(id) && FormOwner(id)==form)
+                yield return id;
+    }
+
+    internal void ResetForm(int form)
+    {
+        foreach(int id in FormControls(form))
         {
-            if (Tag(id) is "input" or "textarea")
+            if(Tag(id)=="select")
+            {
+                for(int option=FirstChild(id);option>=0;option=NextWithin(id,option))
+                    if(Tag(option)=="option")At(option).Checked=null;
+            }
+            else if (Tag(id) is "input" or "textarea")
             {
                 ref var node = ref At(id);
+                node.Checked = null;
+                node.FormSelectionStart = node.FormSelectionEnd = -1;
                 if (node.FormValue is { } value)
                 {
                     _formValueChars -= value.Length;
                     node.FormValue = null;
-                    node.FormSelectionStart = node.FormSelectionEnd = -1;
                     FormValueChanged?.Invoke(id);
                 }
             }
-            for (int child = FirstChild(id); child >= 0; child = NextSibling(child)) pending.Push(child);
         }
     }
 

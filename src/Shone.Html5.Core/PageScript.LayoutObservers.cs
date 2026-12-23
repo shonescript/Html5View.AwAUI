@@ -28,7 +28,7 @@ internal sealed partial class PageScript
         });
         engine.SetFunction("__page_intersectionSample", (ref JsCallContext c) =>
         {
-            Span<float> margins = stackalloc float[8];
+            Span<float> margins = stackalloc float[16];
             for (int i = 0; i < margins.Length; i++) margins[i] = (float)c.GetNumber(i + 2);
             bool intersects = _sampling!.Intersection(c.GetInt32(0), c.GetInt32(1), margins, out var t, out var b, out var v);
             return c.CreateArray([intersects, t.X, t.Y, t.Width, t.Height, b.X, b.Y, b.Width, b.Height, v.X, v.Y, v.Width, v.Height]);
@@ -151,7 +151,7 @@ internal sealed partial class PageScript
             return {margins,value:sides.join(' ')};
           }
           class IntersectionObserver {
-            constructor(callback,{root=null,threshold=0,rootMargin='0px'}={}){
+            constructor(callback,{root=null,threshold=0,rootMargin='0px',scrollMargin='0px'}={}){
               if(root!==null&&root!==doc&&!(root instanceof Element))throw new TypeError('Invalid intersection root');
               const state=newObserver(this,callback), thresholds=[];
               const sequence=threshold!=null&&typeof threshold==='object'&&threshold[Symbol.iterator]?threshold:[threshold];
@@ -162,8 +162,9 @@ internal sealed partial class PageScript
               }
               if(!thresholds.length)thresholds.push(0);
               thresholds.sort((a,b)=>a-b);
-              const parsed=parseRootMargin(rootMargin);
-              state.thresholds=Object.freeze(thresholds);state.margins=parsed.margins;state.root=root===null?0:idOf(root);
+              const parsed=parseRootMargin(rootMargin),scroll=parseRootMargin(scrollMargin);
+              state.thresholds=Object.freeze(thresholds);state.margins=parsed.margins.concat(scroll.margins);state.root=root===null?0:idOf(root);
+              Object.defineProperty(this,'scrollMargin',{value:scroll.value});
               Object.defineProperties(this,{root:{value:root},thresholds:{value:thresholds},rootMargin:{value:parsed.value}});
             }
             observe(target){observeBox(intersectionObservers,this,target)}

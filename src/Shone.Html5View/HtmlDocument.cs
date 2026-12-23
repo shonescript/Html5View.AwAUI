@@ -51,7 +51,8 @@ public sealed partial class HtmlDocument : IDisposable
     public DocumentMetrics Metrics => _layout?.Metrics(_frames) ?? default;
     public float ScrollY => _layout?.ScrollY ?? 0;
     public float ContentHeight { get { Check(); Tree.Ensure(true); return Tree.ContentHeight; } }
-    public bool NeedsFrame => !_disposed && (_pending || _unsent.Count != 0 || _script?.HasFrameWork == true || _layout?.HasTransitions == true);
+    public bool NeedsFrame => !_disposed && (_pending || _svgPlaying || _nextHtml != null || _unsent.Count != 0 ||
+        _script?.HasFrameWork == true || _layout?.HasTransitions == true || ChildrenNeedFrame());
     private void UpdateTime(double timestamp)
     {
         if (!double.IsFinite(timestamp)) throw new ArgumentOutOfRangeException(nameof(timestamp));
@@ -79,6 +80,9 @@ public sealed partial class HtmlDocument : IDisposable
 
     internal void Detach()
     {
+        _navigation = null;
+        _nextHtml = null;
+        ReleaseEmbedded();
         _taskNotify?.Invoke(null);
         _notify = null;
         _taskNotify = null;
@@ -119,6 +123,7 @@ public sealed partial class HtmlDocument : IDisposable
                 _script?.DispatchInput("resize", -1);
             }
             _layout.Ensure();
+            UpdateEmbedded(text);
             return;
         }
         try
@@ -128,7 +133,8 @@ public sealed partial class HtmlDocument : IDisposable
             _canvas.Published = image => _published.Add(image);
             _layout = new LayoutTree(_dom, text, _canvas, viewport, devicePixelRatio)
             {
-                BuildSvg = id => SvgImage.Build(_dom, id),
+                BuildSvg = id => SvgImage.Build(_dom, id, _animatedAttributes),
+                PaintEmbedded = PaintEmbedded,
                 Published = _canvas.Published
             };
             _dom.ImageDisconnected += DisconnectImage;
@@ -143,7 +149,8 @@ public sealed partial class HtmlDocument : IDisposable
             if (_trusted)
             {
                 _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, ScrollTo, () => ScrollY, RequestTask, Tree.Media, Tree,
-                    Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength);
+                    Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength,
+                    CancelHostRequest, RequestNavigation, Channels);
                 _dom.DisclosureChanged += _script.QueueToggle;
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 for (int i = 0; i < _dom.Scripts.Count; i++)
@@ -153,7 +160,9 @@ public sealed partial class HtmlDocument : IDisposable
                 }
             }
             SendImageRequests();
+            SampleSvg();
             Tree.Ensure();
+            UpdateEmbedded(text);
             _canvas.Commit();
             CollectImages();
             _script?.QueueLifecycleEvents();
@@ -170,6 +179,13 @@ public sealed partial class HtmlDocument : IDisposable
 
     private void OnChange(int id, DomChange change, string? name)
     {
+        if(_dom.HasSvgAnimations && (change==DomChange.Children || _dom.IsSvg(id))) _svgDirty=true;
+        if(change==DomChange.Children || name is "src" or "srcdoc")
+        {
+            InvalidateFrames(id,name);
+            _channels?.RemoveDisconnected(name=="src"?id:-1);
+        }
+        if (_dom.HasShadow && _dom.ShadowScope(id)>=0) { Request(); return; }
         if (_dom.IsSvg(id)) { if (_dom.Connected(id)) Request(); return; }
         if (!_dom.Connected(id))
         {
@@ -281,6 +297,7 @@ public sealed partial class HtmlDocument : IDisposable
         SendImageRequests();
         DrainHostCompletions();
         _script?.DeliverFetchCompletions();
+        if (SampleSvg() || ChildrenNeedFrame()) _pending=true;
         if (Tree.AdvanceTransitions(PageTime)) _pending = true;
         bool runScript = _script is { } script &&
             (script.HasFrameWork || script.NextTaskDue is { } due && due <= PageTime);
@@ -292,6 +309,7 @@ public sealed partial class HtmlDocument : IDisposable
         {
             if (runScript) _script!.RunFrame(PageTime);
             Tree.Ensure();
+            if (_embeddedText!=null) UpdateEmbedded(_embeddedText);
             _script?.AfterLayout(Tree);
             _commitDrained = true;
             _canvas!.Commit();
@@ -324,6 +342,7 @@ public sealed partial class HtmlDocument : IDisposable
             _layout.FocusChanged -= Request;
         }
         LinkRequested = null;
+        NavigationRequested = null;
         HostRequestCompleted = null;
         HostRequestFailed = null;
         _requestHandler = null;

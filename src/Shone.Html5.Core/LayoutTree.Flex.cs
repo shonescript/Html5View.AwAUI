@@ -167,7 +167,7 @@ internal sealed partial class LayoutTree
         {
             foreach (ref var item in items) Contribute(ref item);
         }
-        else for (int n = _dom.FirstChild(id); n >= 0; n = _dom.NextSibling(n))
+        else for (int n = _dom.FlatFirst(id); n >= 0; n = _dom.FlatNext(n))
         {
             ref readonly var s = ref _boxes[n].Style;
             if (s.Display == BoxDisplay.None || Position(s) is BoxPosition.Absolute or BoxPosition.Fixed) continue;
@@ -282,7 +282,7 @@ internal sealed partial class LayoutTree
             }
             item.Width = FlexClampCross(s, true, cross ?? width - margins, width);
             m.Cross = item.Width;
-            if ((automatic || !declared.HasValue) && (item.Anonymous || _dom.FirstChild(item.Id) >= 0 || _dom.Tag(item.Id) is "canvas" or "img" or "svg"))
+            if ((automatic || !declared.HasValue) && (item.Anonymous || _dom.FlatFirst(item.Id) >= 0 || _dom.Tag(item.Id) is "canvas" or "img" or "svg" or "iframe" or "video"))
             {
                 MeasureGridChild(ref item, height ?? availableHeight, GridConstraint.FlexNatural);
                 m.Natural = true;

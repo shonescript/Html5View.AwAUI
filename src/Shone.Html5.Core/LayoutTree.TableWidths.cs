@@ -53,11 +53,19 @@ internal sealed partial class LayoutTree
                 range[0].Specified |= hint.HasValue;
                 continue;
             }
-            foreach (ref var t in range) { min -= t.Min; max -= t.Max; }
+            int unconstrained = 0;
             foreach (ref var t in range)
             {
-                t.Min += Math.Max(0, min) / range.Length;
-                t.Max = Math.Max(t.Min, t.Max + Math.Max(0, max) / range.Length);
+                min -= t.Min;
+                max -= t.Max;
+                if (!t.Specified) unconstrained++;
+            }
+            int recipients = unconstrained == 0 ? range.Length : unconstrained;
+            foreach (ref var t in range)
+            {
+                if (unconstrained != 0 && t.Specified) continue;
+                t.Min += Math.Max(0, min) / recipients;
+                t.Max = Math.Max(t.Min, t.Max + Math.Max(0, max) / recipients);
             }
         }
         float minimum = 0, preferred = 0, flexible = 0;
@@ -85,9 +93,9 @@ internal sealed partial class LayoutTree
 
     private (float Min, float Max) CellIntrinsic(ref TableCell cell)
     {
-        int id = cell.Id, child = _dom.FirstChild(id);
+        int id = cell.Id, child = _dom.FlatFirst(id);
         if (child < 0) return default;
-        if (_dom.Tag(child) != "#text" || _dom.NextSibling(child) >= 0) return IntrinsicChildren(id);
+        if (_dom.Tag(child) != "#text" || _dom.FlatNext(child) >= 0) return IntrinsicChildren(id);
         ref var box = ref _boxes[id];
         if (!_all && box.Measured && !box.Dirty && box.Flow is { Rows.Count: 1 } flow && flow.Rows[0].Inline is { } line)
             cell.Text = line.Layout;
@@ -105,7 +113,7 @@ internal sealed partial class LayoutTree
     {
         if (IsFlex(_boxes[parent].Style.Display)) return FlexIntrinsicRange(parent);
         float min = 0, max = 0, run = 0;
-        for (int n = _dom.FirstChild(parent); n >= 0; n = _dom.NextSibling(n))
+        for (int n = _dom.FlatFirst(parent); n >= 0; n = _dom.FlatNext(n))
         {
             ref readonly var s = ref _boxes[n].Style;
             if (Position(s) is BoxPosition.Absolute or BoxPosition.Fixed || s.Display == BoxDisplay.None) continue;
@@ -122,7 +130,7 @@ internal sealed partial class LayoutTree
             else
             {
                 if (s.Width.HasValue) lo = hi = s.Width.Value;
-                else if (_dom.Tag(n) is "img" or "canvas" or "svg") lo = hi = ReplacedWidth(n);
+                else if (_dom.Tag(n) is "img" or "canvas" or "svg" or "iframe" or "video") lo = hi = ReplacedWidth(n);
                 else (lo, hi) = IntrinsicChildren(n);
                 float edges = s.MarginLeft + s.MarginRight + (s.BorderBox && s.Width.HasValue ? 0 : s.PaddingLeft + s.PaddingRight);
                 lo += edges;

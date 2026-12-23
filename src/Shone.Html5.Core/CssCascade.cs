@@ -35,11 +35,11 @@ internal sealed partial class CssCascade
 
     internal CssCascade(DomTree dom) : this(dom, static _ => default) { }
 
-    internal CssCascade(DomTree dom, Func<int, BoxStyle> containerStyleAt)
+    internal CssCascade(DomTree dom, Func<int, BoxStyle> containerStyleAt, string? scopedSheet = null)
     {
         _dom = dom;
         _containerStyleAt = containerStyleAt;
-        string sheet = dom.StyleText;
+        string sheet = scopedSheet ?? dom.StyleText;
         Require(sheet.Length <= 2_097_152);
         ReadOnlySpan<char> css = WithoutComments(sheet);
         int order = 0;
@@ -68,6 +68,8 @@ internal sealed partial class CssCascade
                 {
                     if (selectors.StartsWith("@media", StringComparison.OrdinalIgnoreCase)) ParseMedia(selectors, body, block, ref order);
                     else if (selectors.StartsWith("@container", StringComparison.OrdinalIgnoreCase)) ParseContainer(selectors, body, block, ref order);
+                    else if (selectors.StartsWith("@keyframes", StringComparison.OrdinalIgnoreCase) &&
+                        selectors.Length > 10 && char.IsWhiteSpace(selectors[10])) ParseKeyframes(selectors, body);
                 }
                 continue;
             }

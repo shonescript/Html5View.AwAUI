@@ -52,7 +52,7 @@ internal sealed partial class LayoutTree
         if (Integer(_dom.Attribute(list, "start")) is int start) return start;
         if (!reversed) return 1;
         int count = 0;
-        for (int i = _dom.FirstChild(list); i >= 0; i = _dom.NextSibling(i))
+        for (int i = _dom.FlatFirst(list); i >= 0; i = _dom.FlatNext(i))
             if (_dom.Tag(i) == "li") count++;
         return count;
     }

@@ -11,8 +11,21 @@ internal sealed partial class LayoutTree
         float FromOpacity, float ToOpacity,
         float FromX, float ToX, float FromY, float ToY);
 
-    internal bool HasTransitions => _transitions.Count != 0;
-    internal void ClearTransitions() => _transitions.Clear();
+    private sealed class Playback(double start)
+    {
+        internal readonly double Start = start;
+        internal BoxStyle Basis;
+        internal bool Done;
+    }
+    private readonly Dictionary<int,Playback> _animations = [];
+    private bool _playing;
+    internal bool HasTransitions => _transitions.Count != 0 || _playing;
+    internal void ClearTransitions()
+    {
+        _transitions.Clear();
+        _animations.Clear();
+        _playing = false;
+    }
 
     // Called by the document owner at each controlled AdvanceFrame; no independent timer is armed.
     internal void SetTransitionTime(double timestamp) => _transitionTime = timestamp;
@@ -21,6 +34,20 @@ internal sealed partial class LayoutTree
     // If the bounded table is full, the style change is applied immediately.
     private BoxStyle TransitionStyle(int id, BoxStyle before, BoxStyle target)
     {
+        if (target.Animation is { } animation && target.Display != BoxDisplay.None)
+        {
+            _transitions.Remove(id);
+            if (!_animations.TryGetValue(id, out var playback) || playback.Basis.Animation?.Name != animation.Name)
+            {
+                if (playback == null && _animations.Count >= MaxTransitions) return target;
+                _animations[id] = playback = new(_transitionTime);
+            }
+            playback.Basis = target;
+            var result = animation.Sample(target, _transitionTime - playback.Start, out playback.Done);
+            _playing |= !playback.Done;
+            return result;
+        }
+        _animations.Remove(id);
         if (_transitions.TryGetValue(id, out var active))
         {
             if (active.ToOpacity == target.Opacity && active.ToX == target.TranslateX && active.ToY == target.TranslateY &&
@@ -45,23 +72,37 @@ internal sealed partial class LayoutTree
     internal bool AdvanceTransitions(double timestamp)
     {
         _transitionTime = timestamp;
-        if (_transitions.Count == 0) return false;
+        if (!HasTransitions) return false;
         bool changed = false;
+        _playing = false;
+        foreach (var (id, playback) in _animations)
+        {
+            if (!_dom.ComposedConnected(id)) { _animations.Remove(id); continue; }
+            if (playback.Done) continue;
+            ref var style = ref _boxes[id].Style;
+            var next = ApplyWebEffect(id, playback.Basis.Animation!.Sample(playback.Basis, timestamp - playback.Start, out playback.Done));
+            _playing |= !playback.Done;
+            if (next.Opacity == style.Opacity && next.TranslateX == style.TranslateX && next.TranslateY == style.TranslateY) continue;
+            style = style with { Opacity = next.Opacity, TranslateX = next.TranslateX, TranslateY = next.TranslateY };
+            PropagateOverflow(id);
+            changed = true;
+        }
         List<int>? completed = null;
         foreach (var pair in _transitions)
         {
             int id = pair.Key;
-            if ((uint)id >= (uint)_boxes.Length || !_dom.Connected(id))
+            if ((uint)id >= (uint)_boxes.Length || !_dom.ComposedConnected(id))
             {
                 (completed ??= []).Add(id);
                 continue;
             }
             var box = _boxes[id];
-            var style = Sample(box.Style, pair.Value, timestamp, out bool done);
+            var style = ApplyWebEffect(id, Sample(box.Style, pair.Value, timestamp, out bool done));
             if (style.Opacity != box.Style.Opacity || style.TranslateX != box.Style.TranslateX || style.TranslateY != box.Style.TranslateY)
             {
                 box.Style = style;
                 _boxes[id] = box;
+                PropagateOverflow(id);
                 changed = true;
             }
             if (done) (completed ??= []).Add(id);

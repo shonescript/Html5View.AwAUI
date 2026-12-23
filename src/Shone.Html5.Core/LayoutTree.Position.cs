@@ -19,7 +19,7 @@ internal sealed partial class LayoutTree
             while (parent > 0 && Position(_boxes[parent].Style) == BoxPosition.Static)
             {
                 _boxes[parent].AbsolutePath = true;
-                parent = _dom.Parent(parent);
+                parent = _dom.FlatParent(parent);
             }
             _boxes[parent].AbsolutePath = true;
         }
@@ -33,7 +33,7 @@ internal sealed partial class LayoutTree
     private float ShrinkToFit(int id, float available)
     {
         ref readonly var s = ref _boxes[id].Style;
-        if (s.WidthSize.Unit != SizeUnit.Auto || _dom.Tag(id) is "img" or "canvas" or "svg" || s.Display == BoxDisplay.Table)
+        if (s.WidthSize.Unit != SizeUnit.Auto || _dom.Tag(id) is "img" or "canvas" or "svg" or "iframe" or "video" || s.Display == BoxDisplay.Table)
             return available;
         var (min, max) = IntrinsicChildren(id);
         float edges = s.PaddingLeft + s.PaddingRight + s.MarginLeft + s.MarginRight;
@@ -57,7 +57,7 @@ internal sealed partial class LayoutTree
         var p = s.Flow!;
         float? left = p.Left.Resolve(width), right = p.Right.Resolve(width);
         float? top = p.Top.Resolve(height), bottom = p.Bottom.Resolve(height);
-        bool replaced = _dom.Tag(id) is "canvas" or "img" or "svg";
+        bool replaced = _dom.Tag(id) is "canvas" or "img" or "svg" or "iframe" or "video";
         float available = width;
         if (s.WidthSize.Unit == SizeUnit.Auto && !replaced)
         {
@@ -89,7 +89,7 @@ internal sealed partial class LayoutTree
         y += wrapper.Local.Y + wrapper.Style.PaddingTop;
         var source = wrapper.Flow;
         float cursor = 0;
-        for (int n = _dom.FirstChild(parent); n >= 0; n = _dom.NextSibling(n))
+        for (int n = _dom.FlatFirst(parent); n >= 0; n = _dom.FlatNext(n))
         {
             ChargeFlow();
             ref var b = ref _boxes[n];

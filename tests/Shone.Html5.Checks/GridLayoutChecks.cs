@@ -53,7 +53,7 @@ internal static class GridLayoutChecks
         Console.WriteLine("Grid PASS: geometry, paint order, input, resize, nesting, 16 incremental/full pixel comparisons, 40000-item culling and budgets");
     }
 
-    private static byte[] Snapshot(HtmlDocument page, RenderTarget target, int width, int height)
+    internal static byte[] Snapshot(HtmlDocument page, RenderTarget target, int width, int height)
     {
         using var dc = new DrawingContext();
         page.Paint(dc, new Rect(0, 0, width, height));

@@ -82,8 +82,8 @@ internal sealed partial class DomTree
         return content;
     }
 
-    private int ParentIncludingHost(int id) => Tag(id) == "#document-fragment" && _templates != null &&
-        _templates.TryGetValue(id, out int host) ? host : Parent(id);
+    private int ParentIncludingHost(int id) => Tag(id) != "#document-fragment" ? Parent(id) :
+        _templates != null && _templates.TryGetValue(id, out int host) ? host : ShadowHost(id);
 
     private void CheckAncestry(int parent, int child)
     {
@@ -138,7 +138,7 @@ internal sealed partial class DomTree
 
     internal void SetInnerHtml(int context, string markup)
     {
-        if (!IsElement(context)) throw new ArgumentException("Expected element.");
+        if (!IsElement(context) && ShadowHost(context)<0) throw new ArgumentException("Expected element.");
         string tag = Tag(context);
         int parent = tag == "template" ? TemplateContent(context) : context;
         markup = NormalizeInput(markup);

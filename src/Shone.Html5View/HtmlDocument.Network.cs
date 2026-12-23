@@ -55,6 +55,7 @@ public sealed partial class HtmlDocument
         {
             _hostRequests.Remove(request.Generation);
             token.Finish(cancel: true);
+            token.Deliver(null, new OperationCanceledException());
             throw;
         }
         return token;
@@ -70,6 +71,7 @@ public sealed partial class HtmlDocument
         if (_hostRequests.GetValueOrDefault(generation) != token) return false;
         _hostRequests.Remove(generation);
         token.Finish(cancel: true);
+        if (token.Completion != null) token.Deliver(null, new OperationCanceledException());
         return true;
     }
 
@@ -125,7 +127,7 @@ public sealed partial class HtmlDocument
     {
         int count = _hostCompletions.Count;
         while (count-- > 0 && _hostCompletions.TryDequeue(out var item))
-            item.Token.Completion?.Invoke(item.Response, item.Error);
+            item.Token.Deliver(item.Response, item.Error);
     }
 
     private static void ValidateNetworkHeaders(HtmlHostHeader[] headers)
@@ -161,11 +163,11 @@ public sealed partial class HtmlDocument
     {
         foreach (var token in _hostRequests.Values)
         {
-            token.Completion?.Invoke(null, new OperationCanceledException("Document detached or disposed."));
+            if (token.Completion != null) token.Deliver(null, new OperationCanceledException("Document detached or disposed."));
             token.Finish(cancel: true);
         }
         _hostRequests.Clear();
         while (_hostCompletions.TryDequeue(out var item))
-            item.Token.Completion?.Invoke(null, new OperationCanceledException("Document detached or disposed."));
+            item.Token.Deliver(null, new OperationCanceledException("Document detached or disposed."));
     }
 }

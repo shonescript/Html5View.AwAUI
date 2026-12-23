@@ -16,7 +16,9 @@ internal sealed partial class CssCascade
         FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid, ContainerType,
         Float, Clear, Position, Top, Right, Bottom, Left, ColumnCount, ColumnWidth, ColumnFill, ColumnSpan,
         BreakBefore, BreakAfter, BreakInside, MinWidth, MinHeight, MaxWidth, MaxHeight,
-        TransitionProperty, TransitionDuration, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, BoxShadow, Count
+        TransitionProperty, TransitionDuration, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, BoxShadow,
+        Image, AnimationName, AnimationDuration, AnimationIterations, AnimationFill,
+        AnimationDelay, AnimationDirection, AnimationTiming, Filter, Mask, Count
     }
 
     private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor }
@@ -1052,7 +1054,7 @@ internal sealed partial class CssCascade
         return mask != 0;
     }
 
-    private static bool TransitionDuration(ReadOnlySpan<char> s, out float milliseconds)
+    private static bool TransitionDuration(ReadOnlySpan<char> s, out float milliseconds, float maximum = 2000)
     {
         milliseconds = 0;
         if (s.EndsWith("ms"))
@@ -1065,7 +1067,7 @@ internal sealed partial class CssCascade
             milliseconds = seconds * 1000;
         }
         else return false;
-        if (!float.IsFinite(milliseconds) || milliseconds < 0 || milliseconds > 2000) return false;
+        if (!float.IsFinite(milliseconds) || milliseconds < 0 || milliseconds > maximum) return false;
         return true;
     }
 
