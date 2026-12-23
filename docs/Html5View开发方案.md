@@ -257,6 +257,13 @@ Intel Iris Xe、D3D11 离屏 1280×900、10,000 个同状态矩形，5 次预热
 - CPU 诊断（`flow-bench.log`，Windows Release，关闭分层编译，预热 30、采样 200）：40,000 个 20px 禁止分割卡片组成 4 栏，视口 400×200、40px 右浮动、顶端粘滞项目。最后一次 `flow-bench.log`：滚动+CPU 绘制录制每轮 0 B、0 布局、81 个可见/索引候选访问，p50 2.70 µs、p95 3.30 µs、p99 14.10 µs；单卡高度动态修改每轮 176 B、3 个几何测量、0 可见项访问，p50 714.00 µs、p95 795.40 µs、p99 889.90 µs。与早期同口径试次单项更新 p99 2.07 ms 相比，复用受限范围的原子列槽降低更新耗时；分层共享常见 float/relative/avoid 样式后，40,000 项首次布局分配为 9,783,840 B，早期 flow 路径试次为 13,406,584 B。不同进程运行间尾值波动，单次诊断不作稳定 SLA；比较 WebView 结果只作同步行为/像素对照，不作性能胜负结论。三端截图匹配不替代规范全部边缘规则、内存长期曲线或屏显丢帧验收。
 - 隔离 `win-x64` NativeAOT 发布运行 `--g2`、`--g3`、`--g4`、`--g4-grid`、`--g4-flow` 均通过，见最终快照 `artifacts/flow-aot-final.AZfrvN/`；JIT `Restore/Build` 的第三方 Jaunt XML 文档有既有警告。linux/macOS/Android/iOS/HarmonyOS/WASM、纵向书写、完整 floats/BFC 建树算法、复杂跨页 break、screen present latency 与 G5 仍未验证。出现任何差分、错误包含块或栏沟命中错误、长浮动下滚动遍历全流、性能达不到已批准门槛时必须停扩面，修订方案并补测后再继续。
 
+**G4 第四批：有界 CSS Nesting Level 1（2026-12-23，实施中；不表示 G4 验收或放行）。** 仅在现有 `CssCascade` 之前增加一层有界解析/展开，复用已有选择器匹配、层叠、DOM、失效与绘制，不引入第二套样式引擎。候选行为为单一简单父选择器的一层嵌套规则、多个子选择器、隐式后代、显式 `&` 后代/子组合符，以及与子规则交错的声明串；各声明串按源码顺序发出，保留现有 `!important` 与已支持选择器 specificity。父选择器列表、递归/更深层嵌套、伪元素、条件 at-rule、新属性语义明确排除；不支持/语法错误不得扩大匹配。长度受当前样式表 2 MiB 上限、展开规则 32,768 项及选择器既有结构限制约束。
+
+- 新增 `tests/Shared/G4NestingFixture.cs` 和三端 `--g4-nesting`：无头动态类别/子树重置/样式文本替换、选择器正反匹配、像素与几何，以及增量/全量逐字节对照；GPU 探针报告离屏 D3D11 实际实例、draw 与 pass；WebView2 独立检查同一静态 fixture 的选择器几何和 CapturePreview 像素，记录视口/DPR/截图尺寸。`--bench-nesting` 以预热 30、采样 200 对比相同 DOM 下嵌套与等价扁平 CSS 的解析+布局分配和 p50/p95/p99。
+- 本次实测：锁定还原、Release 全解决方案构建、无头 `--g4-nesting` 通过（0 warning/error）；NVIDIA GeForce RTX 4070 Ti D3D11 离屏 1280×900 scale 1 检查通过，4 实例、1 draw、1 pass，屏显未验证；独立 WebView2 159.0.4402.78 使用 force scale 1.25，CSS viewport 1280×900、DPR 1.25、CapturePreview 1600×1125，几何与像素通过（不是呈现证据）。嵌套/扁平配对基准各 30 轮预热、200 轮：首次试次 p50/p95/p99 分别 1621.0/2159.8/2758.2 µs 与 1654.2/2380.2/2856.2 µs；最终重跑为 1283.8/1899.5/2661.7 µs 与 1800.3/2368.2/2947.8 µs，平均线程分配 686,848 B 与 686,760 B，每轮 changedStyles/layouts 均为 806/403。配对差值仅描述本机该输入与解析+布局路径，不是 WebView、屏显 SLA 或广泛性能结论。
+- 全套 `Verify-G4.cmd` 和 NativeAOT 尚未通过/未验证：完整脚本在前置 `Verify-G3.cmd` 因工作区 `external/Jaunt.X` 非 clean pinned checkout 而停止（`artifacts/g4-26169-5694/g3.log`）；该既有子模块改动未触碰。需隔离干净 pinned Jaunt.X 快照后再运行 G1–G4 全流程及 NativeAOT `--g2/--g3/--g4/--g4-grid/--g4-flow/--g4-nesting`。本批不代表 G4 发布验收，其他平台仍未验证。
+- 本切片停止/回退条件：任一语义、恢复、动态命中、像素/几何差分失败，超出预算，cascade 扩面或性能风险未测清；不能把构建、离屏 GPU 或 WebView2 CapturePreview 描述为真实屏显结论。隔离 NativeAOT 检查器还需运行 `--g4-nesting`。
+
 每批只交付一个可验证的行为切片，含规范依据、正确性差分、性能前后数据和回退条件。只支持部分语义时公开范围，不用恒真查询或空壳 API 冒充兼容。未通过的特性不标为支持；已批准必测内容不得靠改名或延后绕过验收。
 
 ## 9. 建项时写入根目录 AGENTS.md 的强制条款

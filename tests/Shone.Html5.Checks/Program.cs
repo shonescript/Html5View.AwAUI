@@ -27,6 +27,16 @@ internal static class Program
                 G2Compare.Run(directory);
                 return 0;
             }
+            if (args is ["--g4-nesting"])
+            {
+                G4NestingChecks.Run();
+                return 0;
+            }
+            if (args is ["--bench-nesting"])
+            {
+                G4NestingBench.Run();
+                return 0;
+            }
             if (args is ["--g4-flow"])
             {
                 using var doc = HtmlDocument.ParseTrusted(G4FlowFixture.Html);
@@ -97,7 +107,7 @@ internal static class Program
                 G2Checks.Run();
                 return 0;
             }
-            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g4 | --g4-grid | --g4-flow | --bench-grid | --bench-table | --bench-flow | --bench-parse | --compare-g2 directory | --audit report-directory]");
+            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g4 | --g4-grid | --g4-flow | --g4-nesting | --bench-grid | --bench-table | --bench-flow | --bench-nesting | --bench-parse | --compare-g2 directory | --audit report-directory]");
             JauntChecks.Run();
             CheckCanvas();
             CheckViewport();

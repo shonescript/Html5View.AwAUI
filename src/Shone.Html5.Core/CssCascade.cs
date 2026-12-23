@@ -31,27 +31,142 @@ internal sealed partial class CssCascade
         Span<Declaration> block = stackalloc Declaration[(int)Property.Count];
         while (!css.IsEmpty)
         {
-            int open = Boundary(css, "{;}", ruleBoundary: true);
+            int open = FindTopLevel(css, "{;");
             if (open == css.Length) break;
             var selectors = css[..open].Trim();
-            bool rule = css[open] == '{';
+            char boundary = css[open];
             css = css[(open + 1)..];
-            if (!rule) continue;
-            int end = Boundary(css, "}", ruleBoundary: true);
+            if (boundary != '{') continue;
+            int end = MatchingBrace(css);
+            if (end < 0) break;
             var body = css[..end];
-            css = end == css.Length ? default : css[(end + 1)..];
+            css = css[(end + 1)..];
             if (selectors.IsEmpty || selectors[0] == '@') continue;
-            int count = Compile(body, block);
-            if (count == 0) continue;
-            var values = block[..count].ToArray();
-            while (!selectors.IsEmpty)
-            {
-                int comma = Boundary(selectors, ",");
-                Require(++order <= 32_768);
-                Index(selectors[..comma].Trim(), (ulong)order, values);
-                selectors = comma == selectors.Length ? default : selectors[(comma + 1)..];
-            }
+            if (HasTopLevelBrace(body))
+                ParseNested(selectors, body, block, ref order);
+            else
+                Emit(selectors, body, block, ref order);
         }
+    }
+
+    private void ParseNested(ReadOnlySpan<char> parents, ReadOnlySpan<char> body,
+        Span<Declaration> buffer, ref int order)
+    {
+        // A nested rule with a parent selector list has non-trivial max-specificity
+        // semantics; reject it instead of silently flattening it incorrectly.
+        int parentComma = FindTopLevel(parents, ",");
+        if (parentComma != parents.Length || parents.IsEmpty || parents[0] == '@') return;
+        int runStart = 0;
+        int cursor = 0;
+        while (cursor < body.Length)
+        {
+            int boundary = FindTopLevel(body[cursor..], ";{}");
+            int at = cursor + boundary;
+            if (boundary == body.Length - cursor)
+            {
+                var tail = body[runStart..].Trim();
+                if (!tail.IsEmpty) Emit(parents, tail, buffer, ref order);
+                break;
+            }
+            char token = body[at];
+            if (token == ';')
+            {
+                cursor = at + 1;
+                continue;
+            }
+            if (token == '}') break;
+
+            var declarations = body[runStart..at].Trim();
+            if (!declarations.IsEmpty) Emit(parents, declarations, buffer, ref order);
+            var nested = body[cursor..at].Trim();
+            int close = MatchingBrace(body[(at + 1)..]);
+            if (close < 0) return; // malformed child: do not consume following top-level rules
+            var childBody = body.Slice(at + 1, close);
+            if (!nested.IsEmpty && nested[0] != '@' && !HasTopLevelBrace(childBody))
+            {
+                int childStart = 0;
+                while (childStart <= nested.Length)
+                {
+                    int comma = FindTopLevel(nested[childStart..], ",");
+                    var child = nested.Slice(childStart, comma).Trim();
+                    if (!child.IsEmpty && ExpandSelector(parents, child) is { } expanded)
+                        Emit(expanded, childBody, buffer, ref order);
+                    if (comma == nested.Length - childStart) break;
+                    childStart += comma + 1;
+                }
+            }
+            cursor = at + close + 2;
+            runStart = cursor;
+        }
+    }
+
+    private string? ExpandSelector(ReadOnlySpan<char> parent, ReadOnlySpan<char> child)
+    {
+        int amp = child.IndexOf('&');
+        if (amp < 0) return parent.ToString() + " " + child.ToString();
+        if (child[(amp + 1)..].Contains('&')) return null;
+        // The supported subset is a single parent reference followed by a supported
+        // descendant or child selector; unsupported pseudo/compound syntax is rejected
+        // later by ParseSelector rather than broadening the match.
+        return child[..amp].ToString() + parent.ToString() + child[(amp + 1)..].ToString();
+    }
+
+    private void Emit(ReadOnlySpan<char> selectors, ReadOnlySpan<char> declarations,
+        Span<Declaration> buffer, ref int order)
+    {
+        int count = Compile(declarations, buffer);
+        if (count == 0) return;
+        var values = buffer[..count].ToArray();
+        while (!selectors.IsEmpty)
+        {
+            int comma = FindTopLevel(selectors, ",");
+            Require(++order <= 32_768);
+            Index(selectors[..comma].Trim(), (ulong)order, values);
+            selectors = comma == selectors.Length ? default : selectors[(comma + 1)..];
+        }
+    }
+
+    private static bool HasTopLevelBrace(ReadOnlySpan<char> css) => FindTopLevel(css, "{") != css.Length;
+
+    // Bracket/function-aware scanner shared by the bounded nesting pass. Quotes and
+    // escapes protect punctuation in strings (including braces and commas).
+    private static int FindTopLevel(ReadOnlySpan<char> css, ReadOnlySpan<char> separators)
+    {
+        int round = 0, square = 0;
+        char quote = '\0';
+        for (int i = 0; i < css.Length; i++)
+        {
+            char c = css[i];
+            if (c == '\\') { i++; continue; }
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (c is '\'' or '"') { quote = c; continue; }
+            if (round == 0 && square == 0 && separators.Contains(c)) return i;
+            if (c == '(') round++;
+            else if (c == ')' && round > 0) round--;
+            else if (c == '[') square++;
+            else if (c == ']' && square > 0) square--;
+        }
+        return css.Length;
+    }
+
+    private static int MatchingBrace(ReadOnlySpan<char> css)
+    {
+        int depth = 1, round = 0, square = 0;
+        char quote = '\0';
+        for (int i = 0; i < css.Length; i++)
+        {
+            char c = css[i];
+            if (c == '\\') { i++; continue; }
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (c is '\'' or '"') { quote = c; continue; }
+            if (c == '(') round++;
+            else if (c == ')' && round > 0) round--;
+            else if (c == '[') square++;
+            else if (c == ']' && square > 0) square--;
+            else if (round == 0 && square == 0 && c == '{') depth++;
+            else if (round == 0 && square == 0 && c == '}' && --depth == 0) return i;
+        }
+        return -1;
     }
 
     internal bool AffectsDescendants(string attributeName) => _ancestorAttributes.Contains(attributeName);

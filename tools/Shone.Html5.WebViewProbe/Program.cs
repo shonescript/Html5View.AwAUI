@@ -20,12 +20,13 @@ internal static class Program
         ProbeApplication.Tables = args is ["--g4"];
         ProbeApplication.Grid = args is ["--g4-grid"];
         ProbeApplication.Flow = args is ["--g4-flow"];
+        ProbeApplication.Nesting = args is ["--g4-nesting"];
         try
         {
             if (args is ["--self-test"]) return FrameCheck.SelfTest();
-            if (args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"] or ["--g4-flow"]))
+            if (args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"] or ["--g4-flow"] or ["--g4-nesting"]))
             {
-                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g4 | --g4-grid | --g4-flow]");
+                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g4 | --g4-grid | --g4-flow | --g4-nesting]");
                 return 2;
             }
 
@@ -68,9 +69,10 @@ internal sealed class ProbeApplication : Application
     internal static bool Tables { get; set; }
     internal static bool Grid { get; set; }
     internal static bool Flow { get; set; }
-    internal static bool G4 => Tables || Grid || Flow;
-    internal static string G4Feature => Grid ? "Grid" : Flow ? "flow" : "table";
-    private static string Stage => Grid ? "G4 Grid" : Flow ? "G4 flow" : Tables ? "G4" : "G3";
+    internal static bool Nesting { get; set; }
+    internal static bool G4 => Tables || Grid || Flow || Nesting;
+    internal static string G4Feature => Grid ? "Grid" : Flow ? "flow" : Nesting ? "nesting" : "table";
+    private static string Stage => Grid ? "G4 Grid" : Flow ? "G4 flow" : Nesting ? "G4 nesting" : Tables ? "G4" : "G3";
     internal static bool InjectFaults { get; set; }
 
     internal static void ReportError(string message)
@@ -91,6 +93,7 @@ internal sealed class ProbeApplication : Application
         {
             _ when Grid => (G4GridFixture.Html, "G4 · WebView2 Grid"),
             _ when Flow => (G4FlowFixture.Html, "G4 · WebView2 flow"),
+            _ when Nesting => (G4NestingFixture.Html, "G4 · WebView2 nesting"),
             _ when Tables => (G4Fixture.Html, "G4 · WebView2 tables"),
             (true, _) => (G3Fixture.Html, "G3 · WebView2 semantics"),
             (_, not null) => (G2Fixture.Html, "G2 · WebView2 preflight"),
@@ -155,7 +158,7 @@ internal sealed class ProbeApplication : Application
     {
         try
         {
-            var result = await controller.EvaluateScriptAsync(G4 ? "[document.getElementById('out').textContent,innerWidth,innerHeight,devicePixelRatio]" :
+            var result = await controller.EvaluateScriptAsync(Nesting ? "[document.getElementById('card').getBoundingClientRect().width,document.getElementById('label').getBoundingClientRect().width,document.getElementById('direct').getBoundingClientRect().width,innerWidth,innerHeight,devicePixelRatio]" : G4 ? "[document.getElementById('out').textContent,innerWidth,innerHeight,devicePixelRatio]" :
                 "document.getElementById('out').textContent").ConfigureAwait(false);
             if (!result.Succeeded || result.JsonResult is null) Fail($"{Stage} result unavailable: {result.ErrorMessage}");
             else if (!_messages.Writer.TryWrite(result.JsonResult)) Fail($"Could not deliver {Stage} result.");
@@ -191,17 +194,25 @@ internal sealed class ProbeApplication : Application
                 {
                     using var message = System.Text.Json.JsonDocument.Parse(observed);
                     var data = message.RootElement;
-                    if (data[0].GetString() != "PASS") throw new InvalidDataException($"{Stage} #out: expected PASS, observed {observed}.");
-                    double dpr = data[3].GetDouble();
+                    if (Nesting)
+                    {
+                        if (data[0].GetDouble() != 100 || data[1].GetDouble() != 50 || data[2].GetDouble() != 40)
+                            throw new InvalidDataException($"{Stage} nested geometry mismatch: {observed}");
+                    }
+                    else if (data[0].GetString() != "PASS") throw new InvalidDataException($"{Stage} #out: expected PASS, observed {observed}.");
+                    int dprIndex = Nesting ? 5 : 3;
+                    double dpr = data[dprIndex].GetDouble();
                     using var bitmap = await controller.CaptureSnapshotAsync(ct).ConfigureAwait(false)
                         ?? throw new InvalidDataException($"Missing WebView2 {G4Feature} snapshot.");
-                    Console.WriteLine($"{Stage} viewport={data[1]}x{data[2]} DPR={dpr} snapshot={bitmap.Width}x{bitmap.Height}");
-                    if (data[1].GetInt32() != 1280 || data[2].GetInt32() != 900 || !(dpr > 0) ||
+                    int widthIndex = Nesting ? 3 : 1, heightIndex = Nesting ? 4 : 2;
+                    Console.WriteLine($"{Stage} viewport={data[widthIndex]}x{data[heightIndex]} DPR={dpr} snapshot={bitmap.Width}x{bitmap.Height}");
+                    if (data[widthIndex].GetInt32() != 1280 || data[heightIndex].GetInt32() != 900 || !(dpr > 0) ||
                         Math.Abs(bitmap.Width - 1280 * dpr) > 1 || Math.Abs(bitmap.Height - 900 * dpr) > 1)
                         throw new InvalidDataException($"{Stage} snapshot and CSS viewport must match at the observed DPR.");
                     Color Sample(int x, int y) => bitmap.GetPixel(x * bitmap.Width / 1280, y * bitmap.Height / 900);
                     if (Grid) G4GridFixture.CheckPixels(Sample);
                     else if (Flow) G4FlowFixture.CheckPixels(Sample);
+                    else if (Nesting) G4NestingFixture.CheckPixels(Sample);
                     else G4Fixture.CheckPixels(Sample);
                     Console.WriteLine($"G4 WebView2 {G4Feature} pixels PASS ({bitmap.Width}x{bitmap.Height}, not presentation).");
                 }

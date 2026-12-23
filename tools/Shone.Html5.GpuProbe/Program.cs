@@ -21,14 +21,15 @@ internal static class Program
         if (args is ["--g2"]) return G2Window.Run();
         bool grid = args is ["--g4-grid"];
         bool flow = args is ["--g4-flow"];
-        bool g4 = grid || flow || args is ["--g4"];
+        bool nesting = args is ["--g4-nesting"];
+        bool g4 = grid || flow || nesting || args is ["--g4"];
         if (!g4 && args.Any(arg => arg is not ("--software" or "--raw")))
         {
-            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2 | --g4 | --g4-grid | --g4-flow");
+            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2 | --g4 | --g4-grid | --g4-flow | --g4-nesting");
             return 1;
         }
 
-        string title = grid ? "G4 Grid" : flow ? "G4 flow" : g4 ? "G4 tables" : "G1 B8 Canvas2D direct vs command buffer (encode + replay)";
+        string title = grid ? "G4 Grid" : flow ? "G4 flow" : nesting ? "G4 nesting" : g4 ? "G4 tables" : "G1 B8 Canvas2D direct vs command buffer (encode + replay)";
         Console.WriteLine($"{title}; offscreen={Width}x{Height} scale=1; no screen presentation or WebView comparison");
         Console.WriteLine($"OS={RuntimeInformation.OSDescription} arch={RuntimeInformation.ProcessArchitecture} runtime={Environment.Version}");
         try
@@ -54,7 +55,7 @@ internal static class Program
             {
                 if (d3d is null || driver != "hardware" || batch is not GpuRenderTarget gpu)
                     throw new InvalidOperationException("G4 requires a hardware D3D11 target.");
-                ProbeG4(gpu, grid, flow);
+                if (nesting) ProbeNesting(gpu); else ProbeG4(gpu, grid, flow);
                 if (d3d.IsSoftwareFallback) throw new InvalidOperationException(d3d.FallbackReason);
                 Console.WriteLine($"{title} PASS pixels=verified screen=unverified");
                 return 0;
@@ -212,6 +213,24 @@ internal static class Program
             target.ReadPixels(new PixelRect(0, 0, Width, Height), MemoryMarshal.AsBytes(pixels.AsSpan()), PixelFormat.Rgba8888);
             return pixels;
         }
+    }
+
+    private static void ProbeNesting(GpuRenderTarget target)
+    {
+        using var doc = HtmlDocument.ParseTrusted(G4NestingFixture.Html);
+        doc.Layout(new TestTextEngine(), new Size(Width, Height));
+        using var dc = new DrawingContext();
+        doc.Paint(dc, new Rect(0, 0, Width, Height));
+        var list = dc.Finish();
+        target.Render(list, new RenderOptions(Color.White));
+        var stats = CheckStats(target)!;
+        var bytes = ReadFrame(target);
+        G4NestingFixture.CheckPixels((x, y) =>
+        {
+            int i = (y * Width + x) * 4;
+            return Color.FromRgb(bytes[i], bytes[i + 1], bytes[i + 2]);
+        });
+        Console.WriteLine($"G4 nesting pixels=verified commands={list.CommandCount} instances={stats.Instances} DrawCalls={stats.DrawCalls} RenderPasses={stats.RenderPasses} screen=unverified");
     }
 
     private static void ProbeG4(GpuRenderTarget target, bool grid, bool flow)

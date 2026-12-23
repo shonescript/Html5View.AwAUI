@@ -21,7 +21,11 @@ set "DOTNET_TieredCompilation=0"
 dotnet "%checks%" --bench-table > "%out%\table.log" 2>&1 || goto fail
 dotnet "%checks%" --bench-grid > "%out%\grid-bench.log" 2>&1 || goto fail
 dotnet "%checks%" --bench-flow > "%out%\flow-bench.log" 2>&1 || goto fail
-echo PASS: G4 table, Grid and flow slices only, not screen performance or G4 release acceptance.
+dotnet "%checks%" --g4-nesting > "%out%\nesting-checks.log" 2>&1 || goto fail
+dotnet "%gpu%" --g4-nesting > "%out%\nesting-gpu.log" 2>&1 || goto fail
+dotnet "%web%" --g4-nesting > "%out%\nesting-webview.log" 2>&1 || goto fail
+dotnet "%checks%" --bench-nesting > "%out%\nesting-bench.log" 2>&1 || goto fail
+echo PASS: G4 table, Grid, flow and bounded nesting preflight only, not screen performance or G4 release acceptance.
 popd
 exit /b 0
 :fail
