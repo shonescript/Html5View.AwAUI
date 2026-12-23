@@ -1,0 +1,73 @@
+using Jaunt;
+
+namespace Shone.Html5;
+
+internal sealed partial class PageScript
+{
+    private const string HandlerBindings = """
+          for (const type of ['click','load','input','scroll','wheel','toggle']) {
+            const key = 'on' + type;
+            Object.defineProperty(EventTarget.prototype, key, {
+              configurable: true, enumerable: true,
+              get() { return listeners.get(this)?.find(r => r.type === type && r.handler)?.callback ?? null; },
+              set(value) {
+                const list = listeners.get(this), r = list?.find(r => r.type === type && r.handler);
+                if (typeof value !== 'function') drop(list, r);
+                else if (r) r.callback = value;
+                else add(this, value, type, false, false, true);
+              }
+            });
+            Object.defineProperty(globalThis, key, Object.getOwnPropertyDescriptor(EventTarget.prototype, key));
+          }
+          Object.defineProperty(globalThis, 'onClick', Object.getOwnPropertyDescriptor(EventTarget.prototype, 'onClick'));
+        """;
+
+    // These notifications cannot be cancelled with script timer handles. The parser
+    // completes once; repeated scroll changes share the next rendering opportunity.
+    private bool _lifecyclePending, _scrollPending;
+    private Dictionary<int, bool>? _toggles, _delivering;
+    internal void QueueToggle(int id, bool wasOpen)
+    {
+        var pending = _toggles ??= [];
+        if (pending.Count >= 4096 && !pending.ContainsKey(id)) throw new InvalidOperationException("Toggle task limit exceeded.");
+        if (pending.TryAdd(id, wasOpen) && pending.Count == 1) _requestFrame?.Invoke();
+    }
+
+    private void DeliverToggles(JsEngine engine)
+    {
+        if (_toggles is not { Count: > 0 } batch) return;
+        (_toggles, _delivering) = (_delivering, batch);
+        try
+        {
+            foreach (var (id, wasOpen) in batch) DispatchEvent(engine, "toggle", id, wasOpen ? 1 : 0);
+        }
+        finally { batch.Clear(); }
+    }
+    internal void QueueLifecycleEvents() => _lifecyclePending = true;
+    internal void QueueScroll() => _scrollPending = true;
+
+    internal bool DispatchInput(string type, int target, float deltaY = 0)
+    {
+        var engine = Enter();
+        try
+        {
+            bool allowed = DispatchEvent(engine, type, target, deltaY);
+            ReportErrors();
+            return allowed;
+        }
+        finally { Exit(engine); }
+    }
+
+    private bool DispatchEvent(JsEngine engine, string type, int target, float deltaY = 0)
+    {
+        var step = JsFunction.FromValue(engine, engine.Invoke(_dispatch!, type, target, deltaY));
+        Checkpoint(engine);
+        double state;
+        do
+        {
+            state = engine.Invoke(step).AsNumber();
+            Checkpoint(engine);
+        } while (state > 0);
+        return state == 0;
+    }
+}

@@ -1,0 +1,97 @@
+namespace Shone.Html5;
+
+internal sealed partial class CssCascade
+{
+    private sealed class Condition(MediaQuery query)
+    {
+        internal readonly MediaQuery Query = query;
+        internal bool Active;
+    }
+    private List<Condition>? _conditions;
+    private Dictionary<int, Condition>? _conditionalRules;
+
+    // Low 16 bits are the source order (bounded to 32,768). Specificity and
+    // importance never participate in selecting the containing media block.
+    private bool MediaActive(ulong rank) => _conditionalRules == null ||
+        !_conditionalRules.TryGetValue((ushort)rank, out var condition) || condition.Active;
+
+    private void ParseMedia(ReadOnlySpan<char> header, ReadOnlySpan<char> body, Span<Declaration> block, ref int order)
+    {
+        if (header.Length <= 6 || !header.StartsWith("@media", StringComparison.OrdinalIgnoreCase) ||
+            !(char.IsWhiteSpace(header[6]) || header[6] == '(')) return;
+        Require((_conditions?.Count ?? 0) < 1024 && header.Length <= 4096);
+        var condition = new Condition(MediaQuery.Parse(header[6..].Trim().ToString()));
+        (_conditions ??= []).Add(condition);
+        int previous = order;
+        ParseRules(body, block, ref order, true);
+        for (int i = previous + 1; i <= order; i++) (_conditionalRules ??= []).Add(i, condition);
+    }
+
+    internal bool UpdateMedia(MediaViewport viewport)
+    {
+        if (_conditions == null) return false;
+        bool changed = false;
+        foreach (var condition in _conditions)
+        {
+            bool active = condition.Query.Matches(viewport);
+            changed |= condition.Active != active;
+            condition.Active = active;
+        }
+        return changed;
+    }
+
+    private static bool ReadPseudo(string name, ref ReadOnlySpan<char> selector, out Test test)
+    {
+        test = default;
+        name = name.ToLowerInvariant();
+        string value = "";
+        if (name == "nth-child")
+        {
+            if (!Take(ref selector, '(')) return false;
+            int end = selector.IndexOf(')');
+            if (end is < 1 or > 32) return false;
+            value = selector[..end].Trim().ToString().ToLowerInvariant();
+            if (value is not ("odd" or "even") && !int.TryParse(value, out _)) return false;
+            selector = selector[(end + 1)..];
+        }
+        else if (name is not ("root" or "first-child" or "last-child" or "only-child" or "empty")) return false;
+        test = new(name, ':', value);
+        return true;
+    }
+
+    private static int ElementSibling(DomTree dom, int id, bool previous, ref int budget)
+    {
+        while ((id = previous ? dom.PreviousSibling(id) : dom.NextSibling(id)) >= 0)
+        {
+            Require(--budget >= 0);
+            if (dom.IsElement(id)) return id;
+        }
+        return -1;
+    }
+
+    private static bool StructuralMatch(DomTree dom, int id, Test test, ref int budget)
+    {
+        switch (test.Name)
+        {
+            case "root": return dom.Parent(id) == 0;
+            case "first-child": return ElementSibling(dom, id, true, ref budget) < 0;
+            case "last-child": return ElementSibling(dom, id, false, ref budget) < 0;
+            case "only-child": return ElementSibling(dom, id, true, ref budget) < 0 && ElementSibling(dom, id, false, ref budget) < 0;
+            case "empty":
+                for (int c = dom.FirstChild(id); c >= 0; c = dom.NextSibling(c))
+                {
+                    Require(--budget >= 0);
+                    if (dom.IsElement(c) || dom.Tag(c) == "#text" && dom.TextContent(c).Length != 0) return false;
+                }
+                return true;
+            default:
+                int ordinal = dom.ElementOrdinal(id, ref budget);
+                return test.Value switch
+                {
+                    "odd" => (ordinal & 1) != 0,
+                    "even" => (ordinal & 1) == 0,
+                    _ => int.TryParse(test.Value, out int expected) && ordinal == expected
+                };
+        }
+    }
+}

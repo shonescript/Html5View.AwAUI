@@ -17,9 +17,9 @@ internal sealed partial class CssCascade
         string? found = null;
         while (Next(ref css, out var key, out var value))
         {
-            if (!key.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!key.Equals(name, VariableName(name) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)) continue;
             bool priority = StripPriority(ref value);
-            if (value.IsEmpty || (important && !priority)) continue;
+            if ((value.IsEmpty && !VariableName(name)) || (important && !priority)) continue;
             found = value.ToString();
             important = priority;
         }
@@ -31,12 +31,14 @@ internal sealed partial class CssCascade
         cssText ??= "";
         Require(cssText.Length <= MaxInlineLength && name.Length <= MaxInlineLength && value?.Length is not > MaxInlineLength);
         var replacement = value.AsSpan().Trim();
-        if (name.Length == 0 || name.AsSpan().ContainsAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") ||
+        if (name.Length == 0 || (name.StartsWith("--", StringComparison.Ordinal) ? !VariableName(name) :
+            name.AsSpan().ContainsAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")) ||
             Boundary(replacement, ";{}") != replacement.Length) return cssText;
 
         var gridKey = InlineGridKey(name);
-        if (gridKey == GridKey.None && !replacement.IsEmpty && !ValidFlowValue(name, replacement)) return cssText;
-        if (gridKey != GridKey.None && !replacement.IsEmpty)
+        bool pending = HasVariable(replacement);
+        if (!pending && gridKey == GridKey.None && !replacement.IsEmpty && !ValidFlowValue(name, replacement)) return cssText;
+        if (!pending && gridKey != GridKey.None && !replacement.IsEmpty)
         {
             var input = replacement;
             StripPriority(ref input);
@@ -47,7 +49,7 @@ internal sealed partial class CssCascade
         StringBuilder? builder = null;
         while (Next(ref css, out var key, out var old))
         {
-            if (key.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (key.Equals(name, VariableName(name) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)) continue;
             if (gridKey != GridKey.None && InlineGridKey(key) is var oldKey && Overlap(gridKey, oldKey))
             {
                 // Removing one longhand must not reveal a declaration shadowed by
@@ -138,6 +140,18 @@ internal sealed partial class CssCascade
             if (!Overlap(key, found)) continue;
             bool priority = StripPriority(ref value);
             if (value.Length > GridTemplate.MaxLength) continue;
+            if (HasVariable(value))
+            {
+                string raw = value.ToString();
+                var pendingParts = GridParts(found);
+                if (pendingParts.IsEmpty) pendingParts = new GridKey[] { found };
+                foreach (var component in pendingParts)
+                {
+                    ref var slot = ref winners[(int)component];
+                    if (slot.Rank == 0 || priority) slot = new(new(component, raw, found), priority ? Important : 0);
+                }
+                continue;
+            }
             foreach (var part in ParseGrid(found, value.ToString()))
             {
                 ref var slot = ref winners[(int)part.Key];
@@ -147,16 +161,23 @@ internal sealed partial class CssCascade
         var parts = GridParts(key);
         var first = winners[(int)(parts.IsEmpty ? key : parts[0])];
         if (first.Value.Text == null) return null;
-        if (parts.IsEmpty) { important = first.Rank != 0; return first.Value.Text; }
+        if (parts.IsEmpty)
+        {
+            if (first.Value.Data is GridKey source && source != key) return null;
+            important = first.Rank != 0;
+            return first.Value.Text;
+        }
         foreach (var part in parts)
         {
             var winner = winners[(int)part];
             if (winner.Value.Text == null || winner.Rank != first.Rank) return null;
+            if ((winner.Value.Data is GridKey || first.Value.Data is GridKey) &&
+                (winner.Value.Data is not GridKey source || source != key || winner.Value.Text != first.Value.Text)) return null;
             if (winner.Value.Text != first.Value.Text && (Wide(winner.Value.Text) || Wide(first.Value.Text))) return null;
         }
         important = first.Rank != 0;
         string start = first.Value.Text;
-        if (Wide(start)) return start;
+        if (Wide(start) || first.Value.Data is GridKey) return start;
         if (key is GridKey.Template or GridKey.Grid) return SerializeGrid(winners, key == GridKey.Grid);
         string second = winners[(int)parts[1]].Value.Text;
         if (key is not (GridKey.Area or GridKey.Row or GridKey.Column)) return second == start ? start : start + " " + second;
@@ -276,7 +297,7 @@ internal sealed partial class CssCascade
             if (colon <= 0) continue;
             name = item[..colon].Trim();
             value = item[(colon + 1)..].Trim();
-            if (!name.IsEmpty && !value.IsEmpty) return true;
+            if (!name.IsEmpty && (!value.IsEmpty || VariableName(name))) return true;
         }
         name = value = default;
         return false;
@@ -292,7 +313,8 @@ internal sealed partial class CssCascade
 
     // Expand shorthands before comparing priority. Collapse repeats to a single
     // winner per longhand, then pack the occupied slots for cheap rule replay.
-    private int Compile(ReadOnlySpan<char> css, Span<Declaration> buffer, bool inline = false)
+    private int Compile(ReadOnlySpan<char> css, Span<Declaration> buffer, bool inline,
+        CssVariableEnvironment? environment = null, bool substitute = false)
     {
         buffer.Clear();
         Span<char> keyBuffer = stackalloc char[32];
@@ -301,11 +323,20 @@ internal sealed partial class CssCascade
         while (Next(ref css, out var name, out var value))
         {
             ulong rank = StripPriority(ref value) ? Important : 0;
-            if (value.IsEmpty || name.Length > keyBuffer.Length) continue;
+            if (value.IsEmpty || name.Length > keyBuffer.Length || name.StartsWith("--")) continue;
             int nk = name.ToLowerInvariant(keyBuffer);
             if (nk < 0) continue;
             var key = keyBuffer[..nk];
             var gridKey = GridProperty(key);
+            bool pending = substitute && HasVariable(value);
+            if (pending)
+            {
+                // A substitution failure computes to unset, not to an earlier declaration.
+                if (gridKey == GridKey.None) ParseDeclaration(key, "unset", rank, buffer);
+                else hasGrid |= (_grid ??= new()).Compile(gridKey, "unset", rank, !hasGrid);
+                value = Expand(value, environment).AsSpan().Trim();
+                if (value.IsEmpty) continue;
+            }
             if (gridKey != GridKey.None)
             {
                 if (value.Length <= GridTemplate.MaxLength)
@@ -316,7 +347,11 @@ internal sealed partial class CssCascade
             int nv = value.ToLowerInvariant(valueBuffer);
             if (nv >= 0) ParseDeclaration(key, valueBuffer[..nv], rank, buffer);
         }
-        if (hasGrid) Put(buffer, Property.Grid, 0, new() { Number = _grid!.Finish(inline) });
+        if (hasGrid)
+        {
+            if (substitute) _lastInline = null; // deferred blocks use Grid's single reusable inline buffer
+            Put(buffer, Property.Grid, 0, new() { Number = _grid!.Finish(inline) });
+        }
         int count = 0;
         for (int i = 0; i < buffer.Length; i++)
             if (buffer[i].Rank != 0) buffer[count++] = buffer[i];

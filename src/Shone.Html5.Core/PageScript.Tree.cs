@@ -68,6 +68,7 @@ internal sealed partial class PageScript
           }
           semanticTypes.title = HTMLTitleElement;
           class Document extends Node {
+            get readyState() { return readyState; }
             getElementById(id) { return node(host.byId(String(id))); }
             createElement(tag) { return node(host.element(String(tag).toLowerCase())); }
             createTextNode(text) { return node(host.textNode(String(text))); }

@@ -17,6 +17,7 @@ internal static class Program
     {
         if (args is ["--g2"]) ProbeApplication.G2 = new G2Probe();
         ProbeApplication.G3 = args is ["--g3"];
+        ProbeApplication.Scenario = G3ProbeCase.Select(args);
         ProbeApplication.Tables = args is ["--g4"];
         ProbeApplication.Grid = args is ["--g4-grid"];
         ProbeApplication.Flow = args is ["--g4-flow"];
@@ -24,13 +25,13 @@ internal static class Program
         try
         {
             if (args is ["--self-test"]) return FrameCheck.SelfTest();
-            if (args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"] or ["--g4-flow"] or ["--g4-nesting"]))
+            if (ProbeApplication.Scenario == null && args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"] or ["--g4-flow"] or ["--g4-nesting"]))
             {
-                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g4 | --g4-grid | --g4-flow | --g4-nesting]");
+                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g4 | --g4-grid | --g4-flow | --g4-nesting]");
                 return 2;
             }
 
-            if (ProbeApplication.G2 is null && !ProbeApplication.G3 && !ProbeApplication.G4)
+            if (ProbeApplication.G2 is null && !ProbeApplication.G3 && ProbeApplication.Scenario == null && !ProbeApplication.G4)
                 Console.WriteLine("G1: WebView2 CapturePreview pixels only. External presentation, display repeats, FPS, latency and GPU draws: UNVERIFIED.");
             if (!OperatingSystem.IsWindows() || !WebView2RuntimeLocator.TryLocate(out string dll, out _))
                 throw new PlatformNotSupportedException("Windows with an installed WebView2 runtime is required.");
@@ -38,6 +39,7 @@ internal static class Program
             var version = FileVersionInfo.GetVersionInfo(dll).FileVersion;
             if (ProbeApplication.G2 is not null) G2Probe.WriteHeader(version);
             else if (ProbeApplication.G4) Console.WriteLine($"G4: {ProbeApplication.G4Feature} semantics and geometry. OS={Environment.OSVersion} WebView2={version}");
+            else if (ProbeApplication.Scenario != null) Console.WriteLine($"G3 {ProbeApplication.Scenario.Name}: viewport, DOM and pixels. OS={Environment.OSVersion} WebView2={version}");
             else if (ProbeApplication.G3) Console.WriteLine($"G3: DOM semantics only. OS={Environment.OSVersion} WebView2={version}");
             else Console.WriteLine($"OS={Environment.OSVersion} WebView2={version} inject={ProbeApplication.InjectFaults}");
 
@@ -66,13 +68,14 @@ internal sealed class ProbeApplication : Application
 {
     internal static G2Probe? G2 { get; set; }
     internal static bool G3 { get; set; }
+    internal static G3ProbeCase? Scenario { get; set; }
     internal static bool Tables { get; set; }
     internal static bool Grid { get; set; }
     internal static bool Flow { get; set; }
     internal static bool Nesting { get; set; }
     internal static bool G4 => Tables || Grid || Flow || Nesting;
     internal static string G4Feature => Grid ? "Grid" : Flow ? "flow" : Nesting ? "nesting" : "table";
-    private static string Stage => Grid ? "G4 Grid" : Flow ? "G4 flow" : Nesting ? "G4 nesting" : Tables ? "G4" : "G3";
+    private static string Stage => Grid ? "G4 Grid" : Flow ? "G4 flow" : Nesting ? "G4 nesting" : Tables ? "G4" : Scenario != null ? $"G3 {Scenario.Name}" : "G3";
     internal static bool InjectFaults { get; set; }
 
     internal static void ReportError(string message)
@@ -83,6 +86,7 @@ internal sealed class ProbeApplication : Application
 
     internal static int Result { get; private set; } = 2;
     private readonly Channel<string> _messages = Channel.CreateBounded<string>(4);
+    private readonly TaskCompletionSource _navigationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public override void OnFrameworkInitializationCompleted()
     {
@@ -91,6 +95,7 @@ internal sealed class ProbeApplication : Application
 
         var (html, title) = (G3, G2) switch
         {
+            _ when Scenario != null => (Scenario.Html, $"G3 {Scenario.Name} · WebView2"),
             _ when Grid => (G4GridFixture.Html, "G4 · WebView2 Grid"),
             _ when Flow => (G4FlowFixture.Html, "G4 · WebView2 flow"),
             _ when Nesting => (G4NestingFixture.Html, "G4 · WebView2 nesting"),
@@ -121,11 +126,19 @@ internal sealed class ProbeApplication : Application
             OnProcessTerminated = e => Fail($"WebView2 terminated: {e.Kind}"),
             OnNavigationCompleted = e =>
             {
-                if (!e.IsSuccess) Fail($"Navigation failed: {e.PlatformErrorCode} {e.ErrorMessage}");
+                if (!e.IsSuccess)
+                {
+                    var error = new InvalidOperationException($"Navigation failed: {e.PlatformErrorCode} {e.ErrorMessage}");
+                    _navigationReady.TrySetException(error);
+                    Fail(error.Message);
+                    return;
+                }
+                if (Scenario != null) Console.WriteLine($"{Stage} NavigationCompleted IsSuccess=true");
+                _navigationReady.TrySetResult();
             },
             OnWebMessageReceived = e =>
             {
-                if (G3 || G4) Fail($"Unexpected web message from the {Stage} fixture.");
+                if (G3 || Scenario != null || G4) Fail($"Unexpected web message from the {Stage} fixture.");
                 else if (!_messages.Writer.TryWrite(e.Message)) Fail("Unexpected message overflow.");
             }
         };
@@ -166,6 +179,31 @@ internal sealed class ProbeApplication : Application
         catch (Exception ex) { Fail(ex.Message); }
     }
 
+    private static async Task<string> PollTasksResultAsync(WebViewController controller, Action<Action> post, CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < 240; attempt++)
+        {
+            var completion = new TaskCompletionSource<(bool Succeeded, string? Json, string? Error)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            post(async () =>
+            {
+                try
+                {
+                    var result = await controller.EvaluateScriptAsync("document.getElementById('out').textContent").ConfigureAwait(true);
+                    completion.TrySetResult((result.Succeeded, result.JsonResult, result.ErrorMessage));
+                }
+                catch (Exception error) { completion.TrySetException(error); }
+            });
+            var observed = await completion.Task.WaitAsync(ct).ConfigureAwait(false);
+            if (!observed.Succeeded || observed.Json is null)
+                throw new InvalidDataException($"{Stage} EvaluateScript failed after navigation: {observed.Error ?? "unknown ExecuteScript failure"}.");
+            using var value = System.Text.Json.JsonDocument.Parse(observed.Json);
+            string? text = value.RootElement.GetString();
+            if (text is not null && text != "pending") return text;
+            await Task.Delay(50, ct).ConfigureAwait(false);
+        }
+        throw new InvalidDataException($"{Stage} did not settle within the 12s task bound.");
+    }
+
     private async Task RunAsync(Window window, WebView view)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(18));
@@ -183,6 +221,13 @@ internal sealed class ProbeApplication : Application
             if (G2 is not null)
             {
                 await G2.RunAsync(controller, _messages.Reader, next => dispatcher.Post(() => controller.PostWebMessage(next)), ct).ConfigureAwait(false);
+                Result = 0;
+                return;
+            }
+            if (Scenario != null)
+            {
+                await _navigationReady.Task.WaitAsync(ct).ConfigureAwait(false);
+                await G3Probe.RunAsync(controller, action => dispatcher.Post(action), ct, Scenario).ConfigureAwait(false);
                 Result = 0;
                 return;
             }

@@ -379,8 +379,9 @@ internal sealed partial class DomTree
                     return true;
                 }
                 if (open is "html" or "body" or "head" or "table" ||
-                    (open is "ol" or "ul" or "menu" && tag is "li") || (open == "dl" && tag is "dt" or "dd") ||
-                    (implied && open == "button")) break;
+                    (open is "ol" or "ul" or "menu" && tag.Equals("li", StringComparison.OrdinalIgnoreCase)) ||
+                    (open == "dl" && (tag.Equals("dt", StringComparison.OrdinalIgnoreCase) || tag.Equals("dd", StringComparison.OrdinalIgnoreCase))) ||
+                    (open == "button" && (implied || tag.Equals("p", StringComparison.OrdinalIgnoreCase)))) break;
                 // A matching outer row/group may end an unfinished cell, but an
                 // unrelated end tag must never pop through it to a foster parent.
                 if (open is "td" or "th" or "tr" or "caption" or "thead" or "tbody" or "tfoot" &&
@@ -551,18 +552,121 @@ internal sealed partial class DomTree
                 var prior = _rawValues[count];
                 bool reuse = name != "id" && length is > 0 and <= 1024 && prior.Length == length &&
                     html.AsSpan(prior.Start, length).SequenceEqual(html.AsSpan(valueStart, length));
-                string value = reuse ? _attrs[count].Value : Decode(valueStart, valueStart + length);
+                string value = reuse ? _attrs[count].Value : Decode(valueStart, valueStart + length, attribute: true);
                 _rawValues[count] = (valueStart, length);
                 _attrs[count++] = new(name, value);
             }
             return -1;
         }
 
-        private string Decode(int start, int end)
+        private static ReadOnlySpan<int> C1Replacements =>
+        [0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021,
+         0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f,
+         0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+         0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178];
+
+        private string Decode(int start, int end, bool attribute = false)
         {
             var text = html.AsSpan(start, end - start);
-            if (!text.Contains('&')) return text.ToString();
-            return WebUtility.HtmlDecode(text.ToString());
+            return text.Contains('&') ? DecodeReferences(text, attribute) : text.ToString();
+        }
+
+        private static string DecodeReferences(ReadOnlySpan<char> text, bool attribute)
+        {
+            // A character reference never expands past its encoded source length.
+            Span<char> output = text.Length <= 512 ? stackalloc char[text.Length] : new char[text.Length];
+            int cursor = 0, written = 0;
+            while (cursor < text.Length)
+            {
+                int amp = text[cursor..].IndexOf('&');
+                if (amp < 0)
+                {
+                    text[cursor..].CopyTo(output[written..]);
+                    written += text.Length - cursor;
+                    break;
+                }
+                amp += cursor;
+                text[cursor..amp].CopyTo(output[written..]);
+                written += amp - cursor;
+                int next = amp + 1;
+                if (next == text.Length) { output[written++] = '&'; break; }
+                if (text[next] == '#')
+                {
+                    if (!DecodeNumeric(text, amp, out int consumed, out int scalar))
+                    {
+                        output[written++] = '&'; cursor = next; continue;
+                    }
+                    written += new Rune(scalar).EncodeToUtf16(output[written..]);
+                    cursor = amp + consumed;
+                    continue;
+                }
+                int nameEnd = next;
+                while (nameEnd < text.Length && nameEnd - next < 32 && char.IsAsciiLetterOrDigit(text[nameEnd])) nameEnd++;
+                bool semicolon = nameEnd < text.Length && text[nameEnd] == ';';
+                int afterName = nameEnd + (semicolon ? 1 : 0);
+                var name = text[next..nameEnd];
+                string? replacement = name switch
+                {
+                    "colon" when semicolon => ":", "apos" when semicolon => "'",
+                    "amp" when semicolon => "&", "lt" when semicolon => "<", "gt" when semicolon => ">",
+                    "quot" when semicolon => "\"", "nbsp" when semicolon => "\u00a0",
+                    "copy" when semicolon => "\u00a9", "reg" when semicolon => "\u00ae", "not" when semicolon => "\u00ac",
+                    _ => null
+                };
+                if (replacement == null && semicolon)
+                {
+                    string raw = text[amp..afterName].ToString();
+                    string decoded = WebUtility.HtmlDecode(raw);
+                    if (decoded != raw) replacement = decoded;
+                }
+                bool legacy = false;
+                if (replacement == null)
+                {
+                    // The legacy subset below has no names longer than four characters.
+                    for (int length = Math.Min(4, name.Length); length >= 2; length--)
+                    {
+                        replacement = name[..length] switch
+                        {
+                            "amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"",
+                            "nbsp" => "\u00a0", "copy" => "\u00a9", "reg" => "\u00ae", "not" => "\u00ac", _ => null
+                        };
+                        if (replacement == null) continue;
+                        afterName = next + length;
+                        legacy = true;
+                        break;
+                    }
+                }
+                if (replacement == null || attribute && legacy && afterName < text.Length &&
+                    (char.IsAsciiLetterOrDigit(text[afterName]) || text[afterName] == '='))
+                {
+                    output[written++] = '&'; cursor = next; continue;
+                }
+                replacement.AsSpan().CopyTo(output[written..]);
+                written += replacement.Length;
+                cursor = afterName;
+            }
+            return new string(output[..written]);
+        }
+
+        private static bool DecodeNumeric(ReadOnlySpan<char> text, int amp, out int consumed, out int scalar)
+        {
+            int i = amp + 2, radix = 10;
+            if (i < text.Length && text[i] is 'x' or 'X') { radix = 16; i++; }
+            int first = i, value = 0;
+            for (; i < text.Length; i++)
+            {
+                int digit = text[i] is >= '0' and <= '9' ? text[i] - '0' :
+                    radix == 16 && text[i] is >= 'a' and <= 'f' ? text[i] - 'a' + 10 :
+                    radix == 16 && text[i] is >= 'A' and <= 'F' ? text[i] - 'A' + 10 : -1;
+                if (digit < 0 || digit >= radix) break;
+                value = value > 0x110000 / radix ? 0x110001 : value * radix + digit;
+            }
+            if (i == first) { consumed = scalar = 0; return false; }
+            if (i < text.Length && text[i] == ';') i++;
+            scalar = value is 0 or > 0x10ffff or >= 0xd800 and <= 0xdfff ? 0xfffd : value;
+            if (value is >= 0x80 and <= 0x9f) scalar = C1Replacements[value - 0x80];
+            consumed = i - amp;
+            return true;
         }
 
         private void ReadRaw(int id, string tag)

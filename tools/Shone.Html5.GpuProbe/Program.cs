@@ -19,17 +19,18 @@ internal static class Program
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (args is ["--g2"]) return G2Window.Run();
+        var scenario = G3ProbeCase.Select(args);
         bool grid = args is ["--g4-grid"];
         bool flow = args is ["--g4-flow"];
         bool nesting = args is ["--g4-nesting"];
         bool g4 = grid || flow || nesting || args is ["--g4"];
-        if (!g4 && args.Any(arg => arg is not ("--software" or "--raw")))
+        if (!g4 && scenario == null && args.Any(arg => arg is not ("--software" or "--raw")))
         {
-            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2 | --g4 | --g4-grid | --g4-flow | --g4-nesting");
+            Console.Error.WriteLine("Usage: Shone.Html5.GpuProbe [--software] [--raw] | --g2 | --g3-tasks | --g3-semantics | --g3-responsive | --g4 | --g4-grid | --g4-flow | --g4-nesting");
             return 1;
         }
 
-        string title = grid ? "G4 Grid" : flow ? "G4 flow" : nesting ? "G4 nesting" : g4 ? "G4 tables" : "G1 B8 Canvas2D direct vs command buffer (encode + replay)";
+        string title = scenario != null ? $"G3 {scenario.Name}" : grid ? "G4 Grid" : flow ? "G4 flow" : nesting ? "G4 nesting" : g4 ? "G4 tables" : "G1 B8 Canvas2D direct vs command buffer (encode + replay)";
         Console.WriteLine($"{title}; offscreen={Width}x{Height} scale=1; no screen presentation or WebView comparison");
         Console.WriteLine($"OS={RuntimeInformation.OSDescription} arch={RuntimeInformation.ProcessArchitecture} runtime={Environment.Version}");
         try
@@ -51,6 +52,15 @@ internal static class Program
             // Bypass the fallback target: a lost GPU must not silently turn a sample into CPU rendering.
             RenderBackend backend = d3d is null ? renderer : d3d.Gpu;
             using var batch = backend.CreateOffscreenTarget(new PixelSize(Width, Height), 1);
+            if (scenario != null)
+            {
+                if (d3d is null || driver != "hardware" || batch is not GpuRenderTarget gpu)
+                    throw new InvalidOperationException("G3 requires a hardware D3D11 target.");
+                G3Probe.Run(gpu, scenario);
+                if (d3d.IsSoftwareFallback) throw new InvalidOperationException(d3d.FallbackReason);
+                Console.WriteLine($"{title} PASS; screen=unverified");
+                return 0;
+            }
             if (g4)
             {
                 if (d3d is null || driver != "hardware" || batch is not GpuRenderTarget gpu)

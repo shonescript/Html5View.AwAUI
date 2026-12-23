@@ -44,6 +44,31 @@ internal sealed partial class DomTree
 {
     private readonly Dictionary<string, CssCascade.Selector> _selectors = new(StringComparer.Ordinal);
 
+    // One lazy ordinal per queried element, validated against its current sibling
+    // list. Walking in tree order is linear even for a long :nth-child list.
+    private Dictionary<int, (int Parent, double Version, int Number)>? _ordinals;
+    internal int ElementOrdinal(int id, ref int budget)
+    {
+        int parent = Parent(id);
+        if (parent < 0) return 1;
+        double version = ChildVersion(parent);
+        _ordinals ??= [];
+        int n = 0;
+        for (int i = id; i >= 0; i = PreviousSibling(i))
+        {
+            if (--budget < 0) throw new InvalidOperationException("CSS sibling budget exceeded.");
+            if (!IsElement(i)) continue;
+            if (_ordinals.TryGetValue(i, out var entry) && entry.Parent == parent && entry.Version == version)
+            {
+                n += entry.Number;
+                break;
+            }
+            n++;
+        }
+        _ordinals[id] = (parent, version, n);
+        return n;
+    }
+
     private CssCascade.Selector Compile(string selector)
     {
         if (_selectors.TryGetValue(selector, out var result)) return result;

@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../tests/Shared/G2Fixture.cs" Link="G2Fixture.cs" />
+    <Compile Include="../../tests/Shared/G3*.cs" />
     <Compile Include="../../tests/Shared/G4*.cs" />
     <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
     <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />

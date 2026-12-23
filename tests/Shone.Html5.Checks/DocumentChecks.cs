@@ -42,6 +42,15 @@ internal static class DocumentChecks
         Require(dom.NextSibling(dom.Query("h2")) == dom.Query("h3") && dom.NextSibling(dom.ById("x")) == dom.ById("y") &&
             dom.TextContent(dom.ById("x")) == "1nested" && dom.TextContent(dom.ById("p")) == "A\nB" &&
             dom.TextContent(dom.ById("t")) == "<b>" && dom.ById("bad") < 0, "scope, heading, line endings, EOF in attribute");
+        var scope = DomTree.Parse("<button id=one><span>A<button id=two>B</button><ul><li id=x><ul></LI><li id=y>");
+        Require(scope.Parent(scope.ById("two")) == scope.Parent(scope.ById("one")) &&
+            scope.Parent(scope.Parent(scope.ById("y"))) == scope.ById("x"), "button and mixed-case list scope");
+        var errors = DomTree.Parse("<div id=a><span id=b>A</missing>B</span></div><p>&copy &apos;&colon;&#0;&#x80;&amp</p>" +
+            "<p>&notARealEntity; &xyzQ;</p><div data-x=\"&ampx\">&ampx</div>");
+        Require(errors.TextContent(errors.ById("b")) == "AB" && errors.Parent(errors.ById("b")) == errors.ById("a") &&
+            errors.TextContent(errors.Query("p")) == "© ':\ufffd€&" &&
+            errors.TextContent(errors.NextSibling(errors.Query("p"))) == "¬ARealEntity; &xyzQ;" &&
+            errors.Attribute(errors.LastChild(0), "data-x") == "&ampx", "unmatched end tags and valid/unknown character references");
         using var page = HtmlDocument.ParseTrusted("""
             <script>
             if (document.body || !document.head || document.getElementById('end')) throw Error('premature body');

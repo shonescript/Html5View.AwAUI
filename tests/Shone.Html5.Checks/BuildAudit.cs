@@ -7,7 +7,7 @@ namespace Shone.Html5;
 // Inspect the built files without loading the demo, the WebView runtime or any target assembly.
 internal static class BuildAudit
 {
-    private const string JauntCommit = "8487f9c757f5eac30f07aa51fed157eb89fc4c42";
+    private const string JauntCommit = "958694646c5064021595d4a140d0d5e17dc5382b";
 
     internal static void Run(string output)
     {
@@ -24,6 +24,7 @@ internal static class BuildAudit
             string file = Path.GetFileName(path);
             if (file.StartsWith("AwAUI.WebView", StringComparison.OrdinalIgnoreCase) ||
                 file.StartsWith("Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase) ||
+                file.Equals("Jaunt.Jit.dll", StringComparison.OrdinalIgnoreCase) ||
                 file is "AwAUI.Canvas2D.dll" or "Jaunt.Generators.dll")
                 throw new InvalidDataException($"Unexpected runtime dependency: {file}");
         }
@@ -39,6 +40,9 @@ internal static class BuildAudit
             using var assets = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(project, "obj/project.assets.json")));
             foreach (var library in assets.RootElement.GetProperty("libraries").EnumerateObject())
             {
+                // The optional JIT can also enter as a project reference, not just a package.
+                if (library.Name.StartsWith("Jaunt.Jit/", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Unexpected JIT dependency in {id}: {library.Name}");
                 if (library.Value.GetProperty("type").GetString() != "package") continue;
                 if (!Allowed(id, library.Name)) throw new InvalidDataException($"Unexpected package in {id}: {library.Name}");
                 evidence.WriteLine($"{id}\t{library.Name}\t{library.Value.GetProperty("sha512").GetString()}");

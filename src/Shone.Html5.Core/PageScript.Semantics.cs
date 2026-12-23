@@ -33,6 +33,8 @@ internal sealed partial class PageScript
           class HTMLImageElement extends HTMLElement {}
           class HTMLMetaElement extends HTMLElement {}
           class HTMLStyleElement extends HTMLElement {}
+          class HTMLTextAreaElement extends HTMLElement {}
+          class HTMLOptionElement extends HTMLElement {}
 
           const semanticTypes = Object.assign(Object.create(null), {
             html: HTMLHtmlElement, head: HTMLHeadElement, body: HTMLBodyElement,
@@ -43,7 +45,8 @@ internal sealed partial class PageScript
             ul: HTMLUListElement, dl: HTMLDListElement, ol: HTMLOListElement, li: HTMLLIElement,
             time: HTMLTimeElement, data: HTMLDataElement, q: HTMLQuoteElement, blockquote: HTMLQuoteElement,
             ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement,
-            a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement
+            a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement,
+            textarea: HTMLTextAreaElement, option: HTMLOptionElement
           });
           function elementPrototype(tag) {
             // Other bootstrap classes may still be in their TDZ when this function is declared.
@@ -76,6 +79,12 @@ internal sealed partial class PageScript
           function semanticBooleanAttribute(type, attr) {
             semanticProperty(type, attr, id => host.attr(id, attr) !== null,
               (id, value) => host.setAttr(id, attr, value ? '' : null));
+          }
+          function semanticBooleanKeyword(type, prop, attr, fallback) {
+            semanticProperty(type, prop, id => {
+              const value = host.attr(id, attr)?.toLowerCase();
+              return value === 'true' ? true : value === 'false' ? false : fallback;
+            }, (id, value) => host.setAttr(id, attr, value ? 'true' : 'false'));
           }
           function semanticKeywordAttribute(type, prop, attr, keywords, fallback) {
             semanticProperty(type, prop, id => {
@@ -110,7 +119,16 @@ internal sealed partial class PageScript
 
           semanticStringAttribute(HTMLElement, 'title');
           semanticStringAttribute(HTMLElement, 'lang');
+          semanticStringAttribute(HTMLElement, 'accessKey', 'accesskey');
           semanticKeywordAttribute(HTMLElement, 'dir', 'dir', ['ltr', 'rtl', 'auto'], '');
+          semanticProperty(HTMLElement, 'contentEditable', id => {
+            const value = host.attr(id, 'contenteditable')?.toLowerCase();
+            return value === '' || value === 'true' ? 'true' : value === 'false' ? 'false' : 'inherit';
+          }, (id, value) => host.setAttr(id, 'contenteditable', semanticString(value)));
+          semanticBooleanKeyword(HTMLElement, 'draggable', 'draggable', false);
+          semanticBooleanKeyword(HTMLElement, 'spellcheck', 'spellcheck', true);
+          semanticProperty(HTMLElement, 'tabIndex', id => semanticReadLong(host.attr(id, 'tabindex'), -1),
+            (id, value) => host.setAttr(id, 'tabindex', String(value | 0)));
           semanticProperty(HTMLElement, 'hidden', id => {
             const value = host.attr(id, 'hidden');
             return value === null ? false : value.toLowerCase() === 'until-found' ? 'until-found' : true;
@@ -159,12 +177,17 @@ internal sealed partial class PageScript
           for (const prop of ['name', 'content', 'media']) semanticStringAttribute(HTMLMetaElement, prop);
           semanticStringAttribute(HTMLMetaElement, 'httpEquiv', 'http-equiv');
           semanticStringAttribute(HTMLStyleElement, 'media');
+          semanticProperty(HTMLOptionElement, 'value', id => host.attr(id, 'value') ?? host.text(id),
+            (id, value) => host.setAttr(id, 'value', semanticString(value)));
+          const textAreaValues = new Map();
+          semanticProperty(HTMLTextAreaElement, 'value', id => textAreaValues.has(id) ? textAreaValues.get(id) : host.text(id),
+            (id, value) => textAreaValues.set(id, semanticString(value)));
 
           for (const type of [HTMLElement, HTMLHtmlElement, HTMLHeadElement, HTMLBodyElement, HTMLDivElement,
             HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement, HTMLBRElement, HTMLHRElement,
             HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
             HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement,
-            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement]) {
+            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLTextAreaElement, HTMLOptionElement]) {
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           }
         """;

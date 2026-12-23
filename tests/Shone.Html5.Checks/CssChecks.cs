@@ -7,6 +7,7 @@ internal static class CssChecks
     internal static void Run()
     {
         Defaults();
+        BrokenRuleRecovery();
         SelectorsAndCascade();
         ValuesAndInlineUpdates();
         InlineApi();
@@ -44,6 +45,19 @@ internal static class CssChecks
         var updated = css.Compute(dom.ById("body"), root);
         Require(updated.MarginRight == 0 && !updated.Bold && updated.Foreground == Color.Parse("#f00"), "body overrides");
         Require(css.Compute(span, updated).Foreground == Color.Parse("#123"), "specified color beats inheritance");
+    }
+
+    private static void BrokenRuleRecovery()
+    {
+        var dom = DomTree.Parse("""
+            <style>.bad{color:rgb( } .group{[data-on]{content:'}';width:17px}} .safe{height:12px}</style>
+            <div class=group><div id=probe class=safe data-on></div></div>
+            """);
+        var css = new CssCascade(dom);
+        int id = dom.ById("probe");
+        Require(css.Compute(id, new()) is { Width: 17, Height: 12 }, "unclosed function swallowed subsequent rules");
+        dom.SetAttribute(id, "data-on", null);
+        Require(css.Compute(id, new()) is { Width: null, Height: 12 }, "recovered nesting leaked after mutation");
     }
 
     private static void SelectorsAndCascade()

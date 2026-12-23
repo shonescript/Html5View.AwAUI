@@ -59,6 +59,15 @@ internal static class SemanticObjectChecks
 
             ok(outer.title === 'markup' && outer.lang === 'zh' && outer.dir === 'rtl' &&
               inner.title === '' && inner.lang === '' && inner.dir === '', 'global own-attribute reflection');
+            outer.id = 'outer-2'; outer.className = 'renamed'; outer.accessKey = 'x';
+            outer.contentEditable = 'TRUE'; outer.draggable = true; outer.spellcheck = false; outer.tabIndex = 6;
+            ok(outer.getAttribute('id') === 'outer-2' && outer.getAttribute('class') === 'renamed' &&
+              outer.accessKey === 'x' && outer.contentEditable === 'true' && outer.draggable && !outer.spellcheck &&
+              outer.tabIndex === 6, 'common reflected attributes write through content attributes');
+            outer.removeAttribute('draggable'); outer.removeAttribute('spellcheck'); outer.removeAttribute('tabindex');
+            outer.contentEditable = 'invalid';
+            ok(!outer.draggable && outer.spellcheck && outer.tabIndex === -1 && outer.contentEditable === 'inherit',
+              'common reflected attributes preserve invalid/default states');
             outer.title = 42;
             outer.lang = 'en-GB';
             outer.dir = 'sideways';

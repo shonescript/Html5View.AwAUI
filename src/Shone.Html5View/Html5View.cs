@@ -15,6 +15,10 @@ public sealed partial class Html5View : Component
     private Size _size;
     private bool _queued, _inFrame;
     private IDisposable? _fallback;
+    private IDisposable? _taskTimer;
+    private double _origin;
+    private double? _taskDue;
+    private long _wakeGeneration;
     private UIHost? _nextHost;
     private Canvas2DCommandBuffer? _commands;
 
@@ -40,16 +44,17 @@ public sealed partial class Html5View : Component
         TileSize = 512,
         OnContentBoxChanged = (box, _) =>
         {
-            if (_page == null || box.IsEmpty || box.Size == _size) return;
+            if (_page == null || box.IsEmpty) return;
             _size = box.Size;
             QueueFrame();
         },
         OnWheel = e =>
         {
-            if (_page is not { Initialized: true } page) return;
-            float old = page.ScrollY;
-            page.ScrollTo(old + e.DeltaY);
-            if (old != page.ScrollY) e.PreventDefault();
+            if (_page is not { Initialized: true } page || Root?.Pipeline is not RenderPipeline pipeline ||
+                _surface.Current is not DrawingSurfaceElement surface ||
+                !pipeline.TryMapToElement(surface, e.Position, out var local)) return;
+            if (page.Wheel(new Point(local.X - surface.LastContentBox.X, local.Y - surface.LastContentBox.Y), e.DeltaY))
+                e.PreventDefault();
         },
         OnClick = e =>
         {
@@ -69,7 +74,8 @@ public sealed partial class Html5View : Component
         if (Html != null && Document != null) throw new InvalidOperationException("Specify Html or Document, not both.");
         _page = Document ?? (Html == null ? null : HtmlDocument.Parse(Html));
         if (_page == null) return;
-        _page.Attach(QueueFrame);
+        _origin = ClockMilliseconds - _page.PageTime;
+        _page.Attach(QueueFrame, ScheduleTask, PageNow);
         QueueFrame();
     }
 
@@ -78,6 +84,29 @@ public sealed partial class Html5View : Component
         if (_queued || _inFrame || _page == null || Root is not { } root) return;
         _queued = true;
         root.RequestAfterLayout(_commit);
+    }
+
+    private double ClockMilliseconds => Root?.Clock?.Now.TotalMilliseconds ?? Stopwatch.GetElapsedTime(_started).TotalMilliseconds;
+    private double PageNow() => ClockMilliseconds - _origin;
+
+    private void ScheduleTask(double? due)
+    {
+        if (_taskDue == due) return;
+        long generation = ++_wakeGeneration;
+        _taskTimer?.Dispose();
+        _taskTimer = null;
+        _taskDue = due;
+        if (due == null || _page == null || Root?.Clock is not { } clock) return;
+        double delay = Math.Max(0, due.Value - PageNow());
+        _taskTimer = clock.Schedule(TimeSpan.FromMilliseconds(Math.Ceiling(delay)), () =>
+        {
+            // A clock may already have posted the callback when its registration was cancelled.
+            if (_wakeGeneration != generation || _page is not { Initialized: true }) return;
+            _taskTimer = null;
+            _taskDue = null;
+            if (PageNow() < due.Value) ScheduleTask(due);
+            else QueueFrame();
+        });
     }
 
     private void Commit()
@@ -89,8 +118,8 @@ public sealed partial class Html5View : Component
         _inFrame = true;
         try
         {
-            _page.Layout(text, _size);
-            _page.AdvanceFrame(Stopwatch.GetElapsedTime(_started).TotalMilliseconds);
+            _page.Layout(text, _size, Root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1);
+            _page.AdvanceFrame(PageNow());
             var damage = _page.ConsumeDamage();
             if (!damage.IsEmpty) surface.InvalidatePaint(damage.Offset(surface.LastContentBox.X, surface.LastContentBox.Y));
         }
@@ -118,6 +147,7 @@ public sealed partial class Html5View : Component
         _nextHost = null;
         _fallback?.Dispose();
         _fallback = null;
+        ScheduleTask(null);
         _page?.Detach();
         if (Document == null) _page?.Dispose();
         _page = null;

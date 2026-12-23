@@ -171,6 +171,20 @@ internal sealed partial class DomTree
             Unindex(id, previous);
             Index(id, value);
         }
+        if (node.Tag == "details")
+        {
+            if (name == "open" && (previous == null || value == null))
+            {
+                DisclosureChanged?.Invoke(id, previous != null);
+                if (value == null) LeaveGroup(id, Attribute(id, "name"));
+                else JoinGroup(id, opening: true);
+            }
+            else if (name == "name")
+            {
+                LeaveGroup(id, previous);
+                JoinGroup(id, opening: false);
+            }
+        }
         Changed?.Invoke(id, DomChange.Attribute, name);
     }
 
@@ -403,6 +417,11 @@ internal sealed partial class DomTree
             current.Depth += delta;
             if (current.Connected == connected) continue;
             current.Connected = connected;
+            if (current.Tag == "details")
+            {
+                if (connected) JoinGroup(i, opening: false);
+                else LeaveGroup(i, Attribute(i, "name"));
+            }
             if (connected && current.PendingResource) QueueResource(i);
             if (current.Attributes == null) continue;
             if (connected) Index(i, Attribute(i, "id"));

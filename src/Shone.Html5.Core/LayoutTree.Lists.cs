@@ -16,6 +16,37 @@ internal sealed partial class LayoutTree
     private readonly Dictionary<MarkerKey, TextLayout> _markerCache = [];
     private readonly Dictionary<int, TextLayout> _visibleMarkers = [];
 
+    internal bool HitDisclosure(int id, Point local)
+    {
+        if (!_dom.HasDefaultSummary(id)) return false;
+        ref readonly var s = ref _boxes[id].Style;
+        float y = local.Y - Bounds(id).Top - s.PaddingTop;
+        return y >= -s.LineHeight && y < 0;
+    }
+
+    private void PrepareDisclosure(int id, in BoxStyle style)
+    {
+        bool open = _dom.Attribute(id, "open") != null;
+        var key = new MarkerKey(MarkerType.None, open ? 1 : 0, style.FontSize, style.LineHeight,
+            style.Bold, style.FontStyle, style.Family);
+        if (!_markerCache.TryGetValue(key, out var layout))
+        {
+            if (_markerCache.Count >= 512) _markerCache.Clear();
+            layout = _text.CreateLayout(open ? "▼ Details" : "▶ Details", Formatting(style with { WhiteSpace = WhiteSpace.NoWrap }), 1_000_000);
+            _markerCache.Add(key, layout);
+            _paragraphs++;
+        }
+        _visibleMarkers[id] = layout;
+    }
+
+    private void PaintDisclosure(DrawingContext dc, int id, Point at, in BoxStyle style)
+    {
+        if (!_visibleMarkers.TryGetValue(id, out var layout)) return;
+        Flush(dc);
+        _paintedBottom = float.PositiveInfinity;
+        layout.Paint(dc, at, new Paint(style.Foreground));
+    }
+
     private int FirstOrdinal(int list, bool reversed)
     {
         if (Integer(_dom.Attribute(list, "start")) is int start) return start;

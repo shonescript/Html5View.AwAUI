@@ -1,0 +1,43 @@
+using Jaunt;
+
+namespace Shone.Html5;
+
+internal sealed partial class PageScript
+{
+    private int ScheduleTimer(JsValue callback, int delay, bool repeat)
+    {
+        if (!callback.IsFunction) throw new ArgumentException("Expected a timer callback.");
+        int handle = _tasks.Schedule(_now, delay, repeat, JsFunction.FromValue(_engine!, callback));
+        RequestTaskWake();
+        return handle;
+    }
+
+    private void ClearTimer(int handle)
+    {
+        if (_tasks.Cancel(handle)) RequestTaskWake();
+    }
+
+    // Queue a Jaunt job, not a second host microtask loop. Ignore the callback's return
+    // value (especially thenables) and report thrown errors like event listener errors.
+    private const string TimerBindings = """
+          const enqueue = Promise.prototype.then.bind(Promise.resolve());
+          function timer(schedule, callback, delay, args) {
+            if (typeof callback !== 'function') throw new TypeError('Expected a timer callback');
+            const handle = schedule(args.length ? callback.bind(globalThis,...args) : callback, delay | 0);
+            if (!handle) throw new RangeError('Page timer queue limit exceeded');
+            return handle;
+          }
+          Object.assign(globalThis, {
+            queueMicrotask(callback) {
+              if (typeof callback !== 'function') throw new TypeError('Expected a microtask callback');
+              enqueue(() => { try { callback(); } catch (error) { host.report(error); } });
+            },
+            setTimeout(callback, delay, ...args) { return timer(host.timeout, callback, delay, args); },
+            clearTimeout(handle) { host.clearTimer(handle | 0); },
+            setInterval(callback, delay, ...args) { return timer(host.interval, callback, delay, args); },
+            clearInterval(handle) { host.clearTimer(handle | 0); }
+          });
+        """;
+
+    private void RequestTaskWake() => _requestTask?.Invoke(_tasks.NextDue);
+}

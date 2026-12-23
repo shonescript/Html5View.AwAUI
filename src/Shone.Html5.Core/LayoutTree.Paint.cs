@@ -249,6 +249,7 @@ internal sealed partial class LayoutTree
             dc.ClipRect(rect);
         }
         float x = rect.X + s.PaddingLeft, y = rect.Y + s.PaddingTop;
+        if (_dom.Tag(id) == "details") PaintDisclosure(dc, id, new Point(x, y - s.LineHeight), s);
         if (box.Flow is { } flow)
         {
             y += flow.ContentOffset;

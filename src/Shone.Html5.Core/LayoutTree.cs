@@ -40,15 +40,19 @@ internal sealed partial class LayoutTree
     internal float ContentHeight => _boxes[0].Local.Height;
     internal DocumentMetrics Metrics(long frames) => new(_styles, _layouts, _paragraphs, _barriers, _paints, _visited, _batches, frames);
     internal Size Viewport => _viewport;
+    internal float Dpr { get; private set; }
+    internal MediaViewport Media => new(_viewport.Width, _viewport.Height, Dpr);
     private Rect Screen => new(0, 0, _viewport.Width, _viewport.Height);
 
-    internal LayoutTree(DomTree dom, TextEngine text, PageCanvas canvas, Size viewport)
+    internal LayoutTree(DomTree dom, TextEngine text, PageCanvas canvas, Size viewport, float dpr = 1)
     {
         _dom = dom;
         _text = text;
         _canvas = canvas;
         _viewport = viewport;
+        Dpr = dpr;
         _css = new(dom);
+        _css.UpdateMedia(Media);
         _boxes = new Box[dom.Count];
         dom.Attached += id =>
         {
@@ -69,10 +73,13 @@ internal sealed partial class LayoutTree
         for (int child = _dom.FirstChild(id); child >= 0; child = _dom.NextSibling(child)) MarkMoved(child);
     }
 
-    internal void Resize(Size size)
+    internal void Resize(Size size, float dpr = 1)
     {
-        if (_viewport == size) return;
+        bool resized = _viewport != size;
         _viewport = size;
+        Dpr = dpr;
+        if (_css.UpdateMedia(Media)) _all = true;
+        if (!resized) return;
         _fullDamage = true;
         Invalidate(0);
         foreach (int id in _fixed) Invalidate(id);
@@ -94,13 +101,25 @@ internal sealed partial class LayoutTree
             if (name == "value" && _dom.Tag(id) == "li") Invalidate(_dom.Parent(id));
             if (name == "cellpadding" && _dom.Tag(id) == "table") _subtrees.Add(id);
             if (name is "rowspan" or "colspan" or "span" && _dom.Tag(id) is "td" or "th" or "col" or "colgroup") Invalidate(id);
-            if (_css.AffectsDescendants(name!)) _subtrees.Add(id);
+            if (_css.AffectsDescendants(name!))
+            {
+                _subtrees.Add(id);
+                InvalidateFollowing(id);
+            }
             if (name is "width" or "height" && _dom.Tag(id) is "canvas" or "img") Invalidate(id);
         }
         else
         {
             int parent = kind == DomChange.Text ? _dom.Parent(id) : id;
             if (_dom.Tag(parent) == "style") _newSheet = _all = true;
+            if (!_all && (_css.Structural || _css.AdjacentDepth > 0 && kind == DomChange.Children))
+            {
+                // Insertion/removal changes sibling ordinals. Changes to :empty on
+                // the container can additionally affect its following siblings.
+                _style.Add(parent);
+                _subtrees.Add(parent);
+                if (_css.Structural) InvalidateFollowing(parent);
+            }
             if (_dom.Tag(parent) == "details" && kind == DomChange.Children)
             {
                 _style.Add(parent);
@@ -114,6 +133,18 @@ internal sealed partial class LayoutTree
                 else _fullDamage = true; // unbreakable runs can overhang the cell horizontally
             }
             else Invalidate(parent);
+        }
+    }
+
+    private void InvalidateFollowing(int id)
+    {
+        int remaining = _css.AdjacentDepth;
+        while (remaining > 0 && (id = _dom.NextSibling(id)) >= 0)
+        {
+            if (!_dom.IsElement(id)) continue;
+            _style.Add(id);
+            _subtrees.Add(id);
+            remaining--;
         }
     }
 
@@ -195,7 +226,14 @@ internal sealed partial class LayoutTree
         int parent = _dom.Parent(id);
         ref var box = ref _boxes[id];
         var before = box.Style;
-        var after = _css.Compute(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle());
+        var after = _css.Compute(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle(), out bool variablesChanged);
+        descend |= variablesChanged;
+        // Reserve one UA disclosure line without inserting a synthetic DOM child.
+        if (_dom.HasDefaultSummary(id))
+        {
+            after = after with { PaddingTop = after.PaddingTop + after.LineHeight };
+            _hasDeferred = _refreshVisible = true;
+        }
         bool gridChild = parent >= 0 && IsGrid(_boxes[parent].Style.Display);
         if (_all) box.Complex = box.AbsolutePath = false;
         var position = Position(after);
@@ -272,7 +310,7 @@ internal sealed partial class LayoutTree
         }
         if (_all)
         {
-            if (_newSheet) { _dom.CollectStyleSheets(); _css = new(_dom); _newSheet = false; }
+            if (_newSheet) { _dom.CollectStyleSheets(); _css = new(_dom); _css.UpdateMedia(Media); _newSheet = false; }
             _fixed.Clear();
             _refreshVisible = true;
             Resolve(0, true);
@@ -481,6 +519,8 @@ internal sealed partial class LayoutTree
         ref readonly var s = ref box.Style;
         y += box.Local.Y + s.TranslateY;
         if (s.Display == BoxDisplay.None || (s.Clip && (y > _viewport.Height || y + box.Local.Height < 0))) return;
+        if (_dom.Tag(id) == "details" && y <= _viewport.Height && y + s.PaddingTop >= 0 && _dom.HasDefaultSummary(id))
+            PrepareDisclosure(id, s);
         if (s.Marker != MarkerType.None && _dom.Tag(id) == "li" && s.Display == BoxDisplay.Block &&
             y <= _viewport.Height && y + Math.Max(box.Local.Height, s.LineHeight) >= 0) PrepareMarker(id, box);
         if (box.DeferredExtent > 0)

@@ -28,6 +28,30 @@ internal sealed partial class DomTree
         return -1;
     }
 
+    internal bool HasDefaultSummary(int id) => Tag(id) == "details" && ChildWithTag(id, "summary") < 0;
+
+    // Connected groups use exact, non-empty names. Opening wins over an existing
+    // member; insertion and renaming instead preserve the original open member.
+    private Dictionary<string, int>? _openDetails;
+    internal event Action<int, bool>? DisclosureChanged;
+
+    private void LeaveGroup(int id, string? name)
+    {
+        if (name is { Length: > 0 } && _openDetails?.GetValueOrDefault(name) == id) _openDetails.Remove(name);
+    }
+
+    private void JoinGroup(int id, bool opening)
+    {
+        if (!Connected(id) || Attribute(id, "open") == null || Attribute(id, "name") is not { Length: > 0 } name) return;
+        _openDetails ??= new(StringComparer.Ordinal);
+        if (_openDetails.TryGetValue(name, out int other) && other != id)
+        {
+            if (!opening) { SetAttribute(id, "open", null); return; }
+            SetAttribute(other, "open", null);
+        }
+        _openDetails[name] = id;
+    }
+
     internal bool IsPrimarySummary(int id) => Tag(id) == "summary" && Tag(Parent(id)) == "details" &&
         ChildWithTag(Parent(id), "summary") == id;
 
@@ -101,6 +125,7 @@ internal sealed partial class DomTree
         node.Connected = target.Connected;
         if (!node.Connected) return;
         if (node.Attributes != null) Index(id, Attribute(id, "id"));
+        if (node.Tag == "details") JoinGroup(id, opening: false);
         Attached?.Invoke(id);
         Changed?.Invoke(parent, DomChange.Children, null);
         if (node.PendingResource)

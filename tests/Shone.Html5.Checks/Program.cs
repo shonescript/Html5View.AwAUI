@@ -67,16 +67,54 @@ internal static class Program
                 TableLayoutChecks.Run(doc);
                 return 0;
             }
+            if (args is ["--phase1"])
+            {
+                G3TasksChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-tasks"])
+            {
+                G3TasksSharedChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-semantics"])
+            {
+                G3SemanticsChecks.Run();
+                G3DisclosureChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-responsive"])
+            {
+                G3MediaChecks.Run();
+                G3VariableChecks.Run();
+                G3ResponsiveChecks.Run();
+                return 0;
+            }
+            if (args is ["--g3-all"])
+            {
+                G3TasksChecks.Run();
+                G3TasksSharedChecks.Run();
+                RunG3DocumentChecks();
+                G3VariableChecks.Run();
+                G3MediaChecks.Run();
+                G3ResponsiveChecks.Run();
+                G3SemanticsChecks.Run();
+                G3DisclosureChecks.Run();
+                return 0;
+            }
             if (args is ["--g3"])
             {
-                using var doc = HtmlDocument.ParseTrusted(G3Fixture.Html);
-                doc.Layout(new TestTextEngine(), new Size(800, 600));
-                Require(doc.GetText("out") == "PASS", "G3 fixture: " + doc.GetText("out"));
-                Console.WriteLine("G3 shared fixture PASS");
-                DocumentChecks.Run();
-                SemanticObjectChecks.Run();
-                SemanticStyleChecks.Run();
-                Console.WriteLine("G3 semantic objects and style PASS");
+                RunG3DocumentChecks();
+                return 0;
+            }
+            if (args is ["--bench-responsive"])
+            {
+                G3Bench.Responsive();
+                return 0;
+            }
+            if (args is ["--bench-g3"])
+            {
+                G3Bench.Run();
                 return 0;
             }
             if (args is ["--bench-flow"])
@@ -107,7 +145,7 @@ internal static class Program
                 G2Checks.Run();
                 return 0;
             }
-            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g4 | --g4-grid | --g4-flow | --g4-nesting | --bench-grid | --bench-table | --bench-flow | --bench-nesting | --bench-parse | --compare-g2 directory | --audit report-directory]");
+            if (args.Length != 0) throw new ArgumentException("Usage: Shone.Html5.Checks [--g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g3-all | --phase1 | --g4 | --g4-grid | --g4-flow | --g4-nesting | --bench-grid | --bench-table | --bench-flow | --bench-g3 | --bench-responsive | --bench-nesting | --bench-parse | --compare-g2 directory | --audit report-directory]");
             JauntChecks.Run();
             CheckCanvas();
             CheckViewport();
@@ -118,6 +156,18 @@ internal static class Program
             Console.Error.WriteLine(error);
             return 1;
         }
+    }
+
+    private static void RunG3DocumentChecks()
+    {
+        using var doc = HtmlDocument.ParseTrusted(G3Fixture.Html);
+        doc.Layout(new TestTextEngine(), new Size(800, 600));
+        Require(doc.GetText("out") == "PASS", "G3 fixture: " + doc.GetText("out"));
+        Console.WriteLine("G3 shared fixture PASS");
+        DocumentChecks.Run();
+        SemanticObjectChecks.Run();
+        SemanticStyleChecks.Run();
+        Console.WriteLine("G3 semantic objects and style PASS");
     }
 
     private static void CheckCanvas()

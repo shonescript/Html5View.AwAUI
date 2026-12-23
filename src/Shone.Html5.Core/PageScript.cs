@@ -18,9 +18,12 @@ internal sealed partial class PageScript : IDisposable
 
     private readonly int _owner = Environment.CurrentManagedThreadId;
     private Action? _requestFrame;
+    private Action<double?>? _requestTask;
     private JsEngine? _engine;
-    private JsFunction? _click;
+    private JsFunction? _dispatch;
     private JsValue _window;
+    private readonly PageTasks _tasks = new();
+    private double _now;
     private string? _lastSource;
     private JsScript? _lastScript;
     private Exception? _reported;
@@ -31,9 +34,10 @@ internal sealed partial class PageScript : IDisposable
     private List<(int Handle, JsFunction? Callback)> _snapshot = [];
 
     internal PageScript(DomTree dom, Func<int, Rect> geometry, PageCanvas canvas, Action requestFrame,
-        Action<float> scrollTo, Func<float> scrollY)
+        Action<float> scrollTo, Func<float> scrollY, Action<double?>? requestTask = null, MediaViewport viewport = default)
     {
         _requestFrame = requestFrame;
+        _requestTask = requestTask;
         var engine = _engine = new JsEngine(new JsEngineOptions
         {
             CompileOptions = CompileOptions,
@@ -104,9 +108,13 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<float>("__page_scroll", y => scrollTo(float.IsFinite(y) ? y : 0));
             engine.SetFunction<JsValue, int>("__page_request", Request);
             engine.SetFunction<int>("__page_cancel", Cancel);
+            engine.SetFunction<JsValue, int, int>("__page_timeout", (callback, delay) => ScheduleTimer(callback, delay, false));
+            engine.SetFunction<JsValue, int, int>("__page_interval", (callback, delay) => ScheduleTimer(callback, delay, true));
+            engine.SetFunction<int>("__page_clearTimer", ClearTimer);
             engine.SetFunction<JsValue>("__page_report", value => _reported ??= JsException.FromThrownValue(value));
             BindCanvas(engine, canvas);
-            _click = JsFunction.FromValue(engine, engine.Evaluate(Bindings));
+            BindMedia(engine, viewport);
+            _dispatch = JsFunction.FromValue(engine, engine.Evaluate(Bindings));
             _window = engine.GetGlobal("window");
         }
         catch
@@ -183,26 +191,9 @@ internal sealed partial class PageScript : IDisposable
         finally { Exit(engine); }
     }
 
-    internal void DispatchClick(int target)
-    {
-        var engine = Enter();
-        try
-        {
-            if (target < 0) return;
-            var step = JsFunction.FromValue(engine, engine.Invoke(_click!, target));
-            Checkpoint(engine);
-            bool more;
-            do
-            {
-                more = engine.Invoke(step).AsBoolean();
-                Checkpoint(engine);
-            } while (more);
-            ReportErrors();
-        }
-        finally { Exit(engine); }
-    }
-
-    internal bool HasFrameCallbacks => _pending.Count != 0;
+    internal bool HasFrameWork => _pending.Count != 0 || _lifecyclePending || _scrollPending || _toggles is { Count: > 0 };
+    internal double? NextTaskDue => _tasks.NextDue;
+    internal void SetTime(double now) => _now = now;
 
     private int Request(JsValue callback)
     {
@@ -227,6 +218,25 @@ internal sealed partial class PageScript : IDisposable
         var engine = Enter();
         try
         {
+            if (_lifecyclePending)
+            {
+                _lifecyclePending = false;
+                DispatchEvent(engine, "DOMContentLoaded", 0);
+                DispatchEvent(engine, "load", -1);
+            }
+            DeliverToggles(engine);
+            long through = _tasks.LastOrder;
+            while (_tasks.TryTake(_now, through, out var timer))
+            {
+                try { engine.InvokeWithThis(timer, _window, []); }
+                catch (JsException error) { _reported ??= error; }
+                Checkpoint(engine);
+            }
+            if (_scrollPending)
+            {
+                _scrollPending = false;
+                DispatchEvent(engine, "scroll", 0);
+            }
             (_snapshot, _pending) = (_pending, _snapshot);
             for (int i = 0; i < _snapshot.Count; i++)
             {
@@ -243,6 +253,7 @@ internal sealed partial class PageScript : IDisposable
         {
             _snapshot.Clear();
             Exit(engine);
+            RequestTaskWake();
         }
     }
 
@@ -288,10 +299,17 @@ internal sealed partial class PageScript : IDisposable
         CheckOwner();
         _pending.Clear();
         _snapshot.Clear();
+        _tasks.Clear();
+        _toggles?.Clear();
+        _delivering?.Clear();
+        _lifecyclePending = _scrollPending = false;
+        _requestTask?.Invoke(null);
         _requestFrame = null;
+        _requestTask = null;
         _lastSource = null;
         _lastScript = null;
-        _click = null;
+        _dispatch = null;
+        _notifyMedia = null;
         _window = default;
         _reported = null;
         _tables?.Dispose();
@@ -331,14 +349,15 @@ internal sealed partial class PageScript : IDisposable
             if (id === undefined) throw new TypeError('Expected a page node');
             return id;
           }
+          let readyState = 'loading';
           const listeners = new WeakMap(), clicking = new Set();
           let count = 0;
-          function add(target, callback, capture, once, handler) {
+          function add(target, callback, type, capture, once, handler) {
             let list = listeners.get(target);
             if (!list) listeners.set(target, list = []);
-            if (!handler && list.some(r => !r.handler && r.callback === callback && r.capture === capture)) return;
-            if (count >= 16384) throw new RangeError('Click listener limit exceeded');
-            list.push({ callback, capture, once, handler, removed: false });
+            if (!handler && list.some(r => !r.handler && r.type === type && r.callback === callback && r.capture === capture)) return;
+            if (count >= 16384) throw new RangeError('Event listener limit exceeded');
+            list.push({ callback, type, capture, once, handler, removed: false });
             count++;
           }
           function drop(list, r) {
@@ -347,64 +366,88 @@ internal sealed partial class PageScript : IDisposable
             list.splice(list.indexOf(r), 1);
             count--;
           }
+          class Event {
+            constructor(type, options = {}) {
+              this.type = String(type); this.bubbles = !!options.bubbles; this.cancelable = !!options.cancelable;
+              this.defaultPrevented = false; this.target = null; this.currentTarget = null; this.eventPhase = 0;
+              this.cancelBubble = false;
+            }
+            preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+            stopPropagation() { this.cancelBubble = true; }
+            stopImmediatePropagation() { this.cancelBubble = true; this._immediate = true; }
+            composedPath() { return this._path ? this._path.slice() : []; }
+          }
           class EventTarget {
             addEventListener(type, callback, options) {
-              if (type !== 'click' || callback == null) return;
-              add(this, callback, typeof options === 'boolean' ? options : !!options?.capture, !!options?.once, false);
+              if (callback == null) return;
+              add(this, callback, String(type), typeof options === 'boolean' ? options : !!options?.capture, !!options?.once, false);
             }
             removeEventListener(type, callback, options) {
-              if (type !== 'click') return;
               const list = listeners.get(this), capture = typeof options === 'boolean' ? options : !!options?.capture;
-              drop(list, list?.find(r => !r.handler && r.callback === callback && r.capture === capture));
+              drop(list, list?.find(r => !r.handler && r.type === String(type) && r.callback === callback && r.capture === capture));
             }
-            get onclick() { return listeners.get(this)?.find(r => r.handler)?.callback ?? null; }
-            set onclick(value) {
-              const list = listeners.get(this), r = list?.find(r => r.handler);
-              if (typeof value !== 'function') drop(list, r);
-              else if (r) r.callback = value;
-              else add(this, value, false, false, true);
+            dispatchEvent(event) {
+              if (!(event instanceof Event)) throw new TypeError('Expected an Event');
+              if (event._path) throw new DOMException('Event is already being dispatched', 'InvalidStateError');
+              const steps = dispatch(event.type, this === globalThis ? -1 : ids.get(this), event.bubbles, event.cancelable, event, this);
+              while (!steps.next().done) {}
+              return !event.defaultPrevented;
             }
             get onClick() { return this.onclick; }
             set onClick(value) { this.onclick = value; }
           }
-          // A host click unwinds to Jaunt after each listener. Element.click() consumes the same
+          // A host event unwinds to Jaunt after each listener. Element.click() consumes the same
           // iterator synchronously while the outer script still occupies the JS stack.
-          function* dispatch(id) {
-            if (!count) { host.activate(id); return; }
+          function* dispatch(type, id, bubbles = true, cancelable = true, supplied = null, self = null, deltaY = 0) {
             const path = [];
-            for (let i = id; i >= 0; i = host.parent(i)) path.push(i);
-            if (path[path.length - 1] === 0) path.push(-1);
+            if (id === undefined) path.push(self);
+            else if (id < 0) path.push(globalThis);
+            else {
+              for (let i = id; i >= 0; i = host.parent(i)) path.push(node(i));
+              if (path[path.length - 1] === doc && type !== 'load') path.push(globalThis);
+            }
             let stopped = false, immediate = false;
-            const event = {
-              type: 'click', target: node(id), currentTarget: null, bubbles: true, cancelable: true,
-              defaultPrevented: false, eventPhase: 0,
-              preventDefault() { this.defaultPrevented = true; },
-              stopPropagation() { stopped = true; },
-              stopImmediatePropagation() { stopped = immediate = true; }
-            };
-            for (let k = 0; k < 2 * path.length && !stopped; k++) {
+            const event = supplied || new Event(type, {bubbles, cancelable});
+            if (!supplied && type === 'wheel') event.deltaY = deltaY;
+            if (!supplied && type === 'toggle') {
+              event.oldState = deltaY ? 'open' : 'closed';
+              event.newState = path[0].open ? 'open' : 'closed';
+            }
+            // The main document load event uses Window's legacy target override.
+            event.target = !supplied && type === 'load' && id === -1 ? doc : path[0];
+            event._path = path;
+            for (let k = 0, limit = path.length + (bubbles ? path.length : 1); k < limit && !stopped; k++) {
               const capture = k < path.length;
               const index = capture ? path.length - 1 - k : k - path.length;
-              const current = path[index] === -1 ? globalThis : nodes.get(path[index]);
+              const current = path[index];
               const list = listeners.get(current);
               if (!list?.length) continue;
               event.currentTarget = current;
               event.eventPhase = index === 0 ? 2 : capture ? 1 : 3;
-              for (const r of list.slice()) {
-                if (immediate) break;
-                if (r.removed || r.capture !== capture) continue;
+              immediate = false;
+              // Freeze membership before invoking callbacks. A single listener can be
+              // read directly: additions during invocation cannot extend the fixed limit.
+              const length = list.length, snapshot = length === 1 ? list : list.slice();
+              for (let j = 0; j < length && !immediate; j++) {
+                const r = snapshot[j];
+                if (r.removed || r.capture !== capture || r.type !== type) continue;
                 if (r.once) drop(list, r);
                 try {
                   if (typeof r.callback === 'function') {
                     if (r.callback.call(current, event) === false && r.handler) event.preventDefault();
                   } else r.callback.handleEvent(event);
                 } catch (error) { host.report(error); }
+                if (event.cancelBubble) stopped = true;
+                if (event._immediate) immediate = true;
                 yield;
               }
             }
             event.currentTarget = null;
             event.eventPhase = 0;
-            if (!event.defaultPrevented) host.activate(id);
+            event._path = null;
+            event.cancelBubble = event._immediate = false;
+            if (type === 'click' && !supplied && !event.defaultPrevented) host.activate(id);
+            return !event.defaultPrevented;
           }
           class Node extends EventTarget {
             get parentNode() { return node(host.parent(idOf(this))); }
@@ -494,7 +537,7 @@ internal sealed partial class PageScript : IDisposable
             click() {
               if (clicking.has(this)) return;
               clicking.add(this);
-              try { const steps = dispatch(idOf(this)); while (!steps.next().done) {} }
+              try { const steps = dispatch('click', idOf(this), true, true); while (!steps.next().done) {} }
               finally { clicking.delete(this); }
             }
           }
@@ -574,11 +617,12 @@ internal sealed partial class PageScript : IDisposable
             fillRect: host.fillRect, clearRect: host.clearRect, drawImage: host.image
           });
           for (const type of [Node, Element, Document, DocumentType, DocumentFragment, Text, Comment, HTMLTemplateElement,
-            HTMLCanvasElement, HTMLTitleElement, EventTarget, CSSStyleDeclaration, CanvasRenderingContext2D])
+            HTMLCanvasElement, HTMLTitleElement, Event, EventTarget, CSSStyleDeclaration, CanvasRenderingContext2D])
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           const doc = new Document();
           nodes.set(0, doc);
           ids.set(doc, 0);
+        """ + TimerBindings + """
           Object.assign(globalThis, {
             window: globalThis, document: doc,
             requestAnimationFrame(callback) {
@@ -588,12 +632,18 @@ internal sealed partial class PageScript : IDisposable
             cancelAnimationFrame(handle) { host.cancel(handle | 0); },
             scrollTo(x,y) { host.scroll(+y); },
             addEventListener: EventTarget.prototype.addEventListener.bind(globalThis),
-            removeEventListener: EventTarget.prototype.removeEventListener.bind(globalThis)
+            removeEventListener: EventTarget.prototype.removeEventListener.bind(globalThis),
+            dispatchEvent: EventTarget.prototype.dispatchEvent.bind(globalThis)
           });
-          for (const key of ['onclick', 'onClick']) Object.defineProperty(globalThis, key,
-            Object.getOwnPropertyDescriptor(EventTarget.prototype, key));
+        """ + HandlerBindings + MediaBindings + """
           Object.defineProperty(globalThis, 'scrollY', { get: host.scrollY });
-          return id => { const steps = dispatch(id); return () => !steps.next().done; };
+          return (type, id, deltaY) => {
+            if (type === 'DOMContentLoaded') readyState = 'interactive';
+            if (type === 'load') readyState = 'complete';
+            const input = type === 'click' || type === 'wheel';
+            const steps = dispatch(type, id, input || type === 'DOMContentLoaded' || (type === 'scroll' && id === 0), input, null, null, deltaY);
+            return () => { const step = steps.next(); return !step.done ? 1 : step.value ? 0 : -1; };
+          };
         })();
         """;
 }
