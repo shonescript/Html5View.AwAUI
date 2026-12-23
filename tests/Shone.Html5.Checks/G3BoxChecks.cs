@@ -32,6 +32,15 @@ internal static class G3BoxChecks
         if(rect!=doc.GetBoundingClientRect("second")||!before.AsSpan().SequenceEqual(Render())) throw new InvalidDataException("box model incremental/full");
         doc.Layout(new TestTextEngine(), new Size(400,200),1.25f);
         if(Math.Abs(doc.GetBoundingClientRect("first").Width-149.6f)>.05f) throw new InvalidDataException("DPR change border snapping");
+        doc.Evaluate("document.getElementById('second').style.marginTop='8px'");
+        doc.AdvanceFrame(1);
+        doc.Evaluate("document.getElementById('first').remove()");
+        doc.AdvanceFrame(2);
+        var moved = doc.GetBoundingClientRect("second");
+        var updated = Render();
+        doc.RecalculateForComparison();
+        if (moved != doc.GetBoundingClientRect("second") || !updated.AsSpan().SequenceEqual(Render()))
+            throw new InvalidDataException("stale collapsed margin after removing previous sibling: " + moved);
         Console.WriteLine("G3 box model PASS: percentages, auto margins, clamp, collapse, border pixels and incremental/full");
     }
 }

@@ -22,9 +22,12 @@ internal sealed partial class LayoutTree
     private float BlockHeight(FlowIndex flow, int slot, ref Box box)
     {
         float height = OuterHeight(box);
-        if (slot == 0 || flow.Horizontal || flow is IndexedFlow || box.Flow is TableFlow ||
-            flow.Rows[slot - 1].Inline != null || box.Style.Display < BoxDisplay.Block) return height;
-        float previous = _boxes[flow.Rows[slot - 1].Node].Style.MarginBottom, top = box.Style.MarginTop;
+        if (flow.Horizontal || flow is IndexedFlow || box.Flow is TableFlow || box.Style.Display < BoxDisplay.Block) return height;
+        // A measured box may now be first, or follow inline text. Restore its own
+        // offset rather than retaining the previous layout's collapsed margin.
+        float top = box.Style.MarginTop;
+        float previous = slot == 0 || top == 0 || flow.Rows[slot - 1].Inline != null
+            ? 0 : _boxes[flow.Rows[slot - 1].Node].Style.MarginBottom;
         float overlap = previous > 0 && top > 0 ? Math.Min(previous, top) : previous < 0 && top < 0 ? Math.Max(previous, top) : 0;
         if (box.Local.Y != top - overlap) box.Local = new Rect(box.Local.X, top - overlap, box.Local.Width, box.Local.Height);
         return Math.Max(0, height - overlap);

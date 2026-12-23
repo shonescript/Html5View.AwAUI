@@ -27,16 +27,22 @@ internal static class G3DemoChecks
         var wide = page.GetBoundingClientRect("chart");
         var label = page.GetText("period");
         if (wide.Width < 500 || wide.Height < 100 || label.Length==0) throw new InvalidDataException("Demo first frame");
-        page.Evaluate("if(!el('stamp').naturalWidth || !el('size').textContent.includes('px')) throw Error('image or resize observer')");
+        page.Evaluate("""
+            if (!el('stamp').naturalWidth || !el('sizeValue').textContent || !el('icon').getBoundingClientRect().width)
+              throw Error('PNG, SVG or resize observer');
+            if (!el('canvasCard').hasAttribute('data-visible')) throw Error('intersection observer');
+            """);
+        if (page.GetText("copy").Length < 12) throw new InvalidDataException("Missing field notes");
         page.Zoom = 1.6f;
         Settle();
         if(page.GetBoundingClientRect("chart").Width >= wide.Width || page.GetText("mode") != "窄屏") throw new InvalidDataException("Demo narrow breakpoint");
-        page.Zoom = 1;
+        if (!page.KeyDown("0", control: true) || page.Zoom != 1) throw new InvalidDataException("Zoom reset");
         Settle();
         var action=page.GetBoundingClientRect("change");
         page.Click(new Point(action.X+8,action.Y+8));
         Settle();
-        if(page.GetText("period")==label || page.GetText("count")!="01") throw new InvalidDataException("Demo click and mutation delivery");
+        if (page.GetText("period") == label || page.GetText("count") != "01" || page.GetText("log") != "已切换至 6 月 13 日　26 cm")
+            throw new InvalidDataException("Demo click and mutation delivery");
         page.Evaluate("el('jump').click()");
         Settle();
         if(page.ScrollY<=0)throw new InvalidDataException("Demo anchor did not scroll");

@@ -27,7 +27,7 @@ internal static class Program
             if (args is ["--self-test"]) return FrameCheck.SelfTest();
             if (ProbeApplication.Scenario == null && args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"] or ["--g4-flow"] or ["--g4-nesting"]))
             {
-                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g4 | --g4-grid | --g4-flow | --g4-nesting]");
+                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g3-box | --g3-flex | --g3-interaction | --g3-images | --g3-observers | --g3-canvas | --g4 | --g4-grid | --g4-flow | --g4-nesting]");
                 return 2;
             }
 
@@ -147,11 +147,6 @@ internal sealed class ProbeApplication : Application
             {
                 if (e.IsSuccess) _ = G2Probe.InstallBridgeAsync(view.EffectiveController, Fail);
             };
-        if (G3 || G4)
-            view.OnNavigationCompleted += e =>
-            {
-                if (e.IsSuccess) _ = ReadFixtureResultAsync(view.EffectiveController);
-            };
         var window = new Window(new WindowOptions
         {
             Title = title, Size = new Size(1280, 900),
@@ -164,68 +159,22 @@ internal sealed class ProbeApplication : Application
         desktop.MainWindow = window;
     }
 
-    private void Fail(string reason) => _messages.Writer.TryComplete(new InvalidOperationException(reason));
-
-    // Read the result after navigation on the WebView thread, without modifying the shared page.
-    private async Task ReadFixtureResultAsync(WebViewController controller)
+    private void Fail(string reason)
     {
-        try
-        {
-            string expression = Nesting
-                ? "[document.getElementById('card').getBoundingClientRect().width,document.getElementById('label').getBoundingClientRect().width,document.getElementById('direct').getBoundingClientRect().width,innerWidth,innerHeight,devicePixelRatio]"
-                : G4 ? "[document.getElementById('out').textContent,innerWidth,innerHeight,devicePixelRatio]"
-                : "document.getElementById('out').textContent";
-            for (int attempt = 0; attempt < (G4 ? 240 : 1); attempt++)
-            {
-                var result = await controller.EvaluateScriptAsync(expression).ConfigureAwait(false);
-                if (!result.Succeeded || result.JsonResult is null)
-                {
-                    Fail($"{Stage} result unavailable: {result.ErrorMessage}");
-                    return;
-                }
-                bool ready = true;
-                if (G4)
-                {
-                    using var json = System.Text.Json.JsonDocument.Parse(result.JsonResult);
-                    var data = json.RootElement;
-                    int widthIndex = Nesting ? 3 : 1, heightIndex = Nesting ? 4 : 2;
-                    ready = data[widthIndex].GetInt32() == 1280 && data[heightIndex].GetInt32() == 900;
-                }
-                if (ready)
-                {
-                    if (!_messages.Writer.TryWrite(result.JsonResult)) Fail($"Could not deliver {Stage} result.");
-                    return;
-                }
-                await Task.Delay(50).ConfigureAwait(false);
-            }
-            Fail($"{Stage} CSS viewport did not reach 1280x900 within bounded navigation window.");
-        }
-        catch (Exception ex) { Fail(ex.Message); }
+        var error = new InvalidOperationException(reason);
+        _messages.Writer.TryComplete(error);
+        _navigationReady.TrySetException(error);
     }
 
-    private static async Task<string> PollTasksResultAsync(WebViewController controller, Action<Action> post, CancellationToken ct)
+    private static Task<string> ReadFixtureResultAsync(WebViewController controller, Action<Action> post, CancellationToken ct)
     {
-        for (int attempt = 0; attempt < 240; attempt++)
-        {
-            var completion = new TaskCompletionSource<(bool Succeeded, string? Json, string? Error)>(TaskCreationOptions.RunContinuationsAsynchronously);
-            post(async () =>
-            {
-                try
-                {
-                    var result = await controller.EvaluateScriptAsync("document.getElementById('out').textContent").ConfigureAwait(true);
-                    completion.TrySetResult((result.Succeeded, result.JsonResult, result.ErrorMessage));
-                }
-                catch (Exception error) { completion.TrySetException(error); }
-            });
-            var observed = await completion.Task.WaitAsync(ct).ConfigureAwait(false);
-            if (!observed.Succeeded || observed.Json is null)
-                throw new InvalidDataException($"{Stage} EvaluateScript failed after navigation: {observed.Error ?? "unknown ExecuteScript failure"}.");
-            using var value = System.Text.Json.JsonDocument.Parse(observed.Json);
-            string? text = value.RootElement.GetString();
-            if (text is not null && text != "pending") return text;
-            await Task.Delay(50, ct).ConfigureAwait(false);
-        }
-        throw new InvalidDataException($"{Stage} did not settle within the 12s task bound.");
+        string expression = Nesting
+            ? "[document.getElementById('card').getBoundingClientRect().width,document.getElementById('label').getBoundingClientRect().width,document.getElementById('direct').getBoundingClientRect().width,innerWidth,innerHeight,devicePixelRatio]"
+            : G4 ? "[document.getElementById('out').textContent,innerWidth,innerHeight,devicePixelRatio]"
+            : "document.getElementById('out').textContent";
+        int widthIndex = Nesting ? 3 : 1;
+        return G3Probe.ReadAsync(controller, post, ct, expression, Stage, data =>
+            !G4 || data[widthIndex].GetInt32() == 1280 && data[widthIndex + 1].GetInt32() == 900);
     }
 
     private async Task RunAsync(Window window, WebView view)
@@ -257,7 +206,8 @@ internal sealed class ProbeApplication : Application
             }
             if (G3 || G4)
             {
-                string observed = await _messages.Reader.ReadAsync(ct).ConfigureAwait(false);
+                await _navigationReady.Task.WaitAsync(ct).ConfigureAwait(false);
+                string observed = await ReadFixtureResultAsync(controller, action => dispatcher.Post(action), ct).ConfigureAwait(false);
                 if (!G4 && observed != "\"PASS\"") throw new InvalidDataException($"{Stage} #out: expected PASS, observed {observed}.");
                 if (G4)
                 {

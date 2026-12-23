@@ -472,9 +472,9 @@ internal sealed partial class LayoutTree
         }
         float inner = Math.Max(0, width.HasValue ? width.Value - (s.BorderBox ? px : 0) : available - px - s.MarginLeft - s.MarginRight);
         float childHeight = Math.Max(0, height.HasValue ? height.Value - (s.BorderBox ? py : 0) : availableHeight);
-        if (constraint is not (GridConstraint.FlexWidth or GridConstraint.FlexNatural or GridConstraint.FlexSize))
+        if (s.Flow != null && constraint is not (GridConstraint.FlexWidth or GridConstraint.FlexNatural or GridConstraint.FlexSize))
             inner = ClampSize(inner, available, s.MinWidthSize, s.MaxWidthSize, s.BorderBox ? px : 0);
-        if (height.HasValue && constraint != GridConstraint.FlexSize)
+        if (s.Flow != null && height.HasValue && constraint != GridConstraint.FlexSize)
             childHeight = ClampSize(childHeight, availableHeight, s.MinHeightSize, s.MaxHeightSize, s.BorderBox ? py : 0);
         float left = s.MarginLeft;
         if (constraint == GridConstraint.None && (s.AutoMargins & AutoMargin.Left) != 0 && !Floating(s) && Position(s) is not (BoxPosition.Fixed or BoxPosition.Absolute))
@@ -689,6 +689,22 @@ internal sealed partial class LayoutTree
         return new Paragraph(line, [first], [], [], [], []);
     }
 
+    // Scratch belongs to the current formatting invocation, never to the resulting
+    // paragraph. Nested inline blocks borrow a different instance. Retain one small
+    // buffer per document; release oversized runs instead of pinning their arrays.
+    private sealed class RunScratch
+    {
+        internal readonly List<int> Owners = [], Breaks = [], Labels = [], Objects = [];
+        internal readonly List<Paragraph.TextRun> Runs = [];
+        internal readonly List<(int Node, int Start, int End)> Ranges = [];
+        internal readonly List<InlineFragment> Fragments = [];
+        internal void Clear()
+        {
+            Owners.Clear(); Breaks.Clear(); Labels.Clear(); Objects.Clear();
+            Runs.Clear(); Ranges.Clear(); Fragments.Clear();
+        }
+    }
+    private RunScratch? _runScratch;
     private ParagraphBuilder? _builder;
 
     private Paragraph? BuildRuns(int owner, int first, int end, float width, float height, int slot)
@@ -706,17 +722,25 @@ internal sealed partial class LayoutTree
         _builder = null; // measuring an inline-block may recursively build another paragraph
         if (builder == null) builder = _text.CreateParagraphBuilder(formatting);
         else builder.Reset(formatting);
-        List<int> owners = [], breaks = [], labels = [], objects = [];
-        List<Paragraph.TextRun>? runs = null;
-        List<(int Node, int Start, int End)> ranges = [];
+        var scratch = _runScratch ?? new RunScratch();
+        _runScratch = null;
+        var owners = scratch.Owners;
+        var breaks = scratch.Breaks;
+        var labels = scratch.Labels;
+        var objects = scratch.Objects;
+        var runs = scratch.Runs;
+        var ranges = scratch.Ranges;
         int offset = 0;
         bool content = false;
         for (int i = first; i != end; i = _dom.NextSibling(i)) AppendInline(i);
-        if (!content && objects.Count == 0) return null;
+        if (!content && objects.Count == 0)
+        {
+            ReleaseScratch();
+            return null;
+        }
         _paragraphs++;
-        List<InlineFragment> fragments = [];
+        var fragments = scratch.Fragments;
         var layout = builder.Build();
-        if (offset <= 4096 && owners.Count <= 256) _builder = builder;
         layout.Layout(width);
         foreach (var (node, start, finish) in ranges)
         {
@@ -735,7 +759,21 @@ internal sealed partial class LayoutTree
             _boxes[node].Local = r;
         }
         for (int i = 0; i < objects.Count; ++i) _boxes[objects[i]].Local = layout.GetPlaceholderRect(i);
-        return new(layout, owners.ToArray(), breaks.ToArray(), labels.ToArray(), objects.ToArray(), fragments.ToArray()) { Runs = runs?.ToArray() };
+        var result = new Paragraph(layout, owners.ToArray(), breaks.ToArray(), labels.ToArray(), objects.ToArray(), fragments.ToArray())
+        {
+            Runs = runs.Count == 0 || runs.Count == 1 && runs[0].Start == 0 && runs[0].DomOffsets == null && objects.Count == 0
+                ? null : runs.ToArray()
+        };
+        ReleaseScratch();
+        return result;
+
+        void ReleaseScratch()
+        {
+            if (offset > 4096 || owners.Count > 256 || ranges.Count > 512 || scratch.Fragments.Count > 1024) return;
+            scratch.Clear();
+            _runScratch = scratch;
+            _builder = builder;
+        }
 
         void CollectMode(int node)
         {
@@ -789,7 +827,7 @@ internal sealed partial class LayoutTree
                         if (owners.Count != 0) breaks.Add(start);
                         labels.Add(owners.Count);
                         owners.Add(node);
-                        (runs ??= []).Add(new(start, offset, offsets));
+                        runs.Add(new(start, offset, offsets));
                     }
                 }
             }

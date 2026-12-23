@@ -286,7 +286,12 @@ internal sealed partial class LayoutTree
             {
                 MeasureGridChild(ref item, height ?? availableHeight, GridConstraint.FlexNatural);
                 m.Natural = true;
-                minContent = maxContent = _boxes[item.Id].Local.Height;
+                // Flex-basis:auto needs the item's content contribution. Measure
+                // with FlexNatural deliberately leaves the used min-height on the
+                // box for normal geometry, so peel that clamp back off here.
+                ref readonly var naturalBox = ref _boxes[item.Id];
+                float naturalHeight = naturalBox.Flow?.Total + naturalBox.Style.PaddingTop + naturalBox.Style.PaddingBottom ?? naturalBox.Local.Height;
+                minContent = maxContent = naturalHeight;
             }
         }
         else if (automatic || !declared.HasValue)

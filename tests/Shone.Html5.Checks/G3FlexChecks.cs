@@ -65,10 +65,52 @@ internal static class G3FlexChecks
             page.RecalculateForComparison();
             Check(ids.Select(page.GetBoundingClientRect).SequenceEqual(geometry) && incremental.AsSpan().SequenceEqual(Snapshot()), $"incremental/full {i}");
         }
+        AutoMinimum(text, target);
         IndexAndLimits(text);
         CascadeAndFlow(text);
         Sizing(text);
         Console.WriteLine("G3 Flex PASS: shared geometry, pixels, hit order, intrinsic sizing, 12 incremental/full comparisons, 4000-item culling");
+    }
+
+    private static void AutoMinimum(TestTextEngine text, RenderTarget target)
+    {
+        using var page = HtmlDocument.ParseTrusted("""
+            <style>body{margin:0}main{display:flex;flex-direction:column;width:100px;height:auto;min-height:100px}
+            #a,#b{flex:1 1 auto}#a{min-height:30px;background:blue}#b{background:red}</style>
+            <main id=col><div id=a><div id=inside style="height:40px"></div></div><div id=b></div></main><div id=out></div>
+            """);
+        page.Layout(text, new Size(200, 200));
+        page.Evaluate("document.body.addEventListener('click',e=>document.getElementById('out').textContent=e.target.id)");
+        Check(page.GetBoundingClientRect("b").Y == 70, "initial column size");
+        foreach (int child in new[] { 10, 40, 20, 0, 130, 10 })
+        {
+            var before = page.Metrics;
+            page.SetAttribute("inside", "style", $"height:{child}px");
+            var first = page.GetBoundingClientRect("a");
+            var second = page.GetBoundingClientRect("b");
+            Check(page.Metrics.GeometryFlushes == before.GeometryFlushes + 1, "min-height should reflow once");
+            var pixels = Snapshot();
+            page.Click(new Point(50, 62));
+            string hit = page.GetText("out");
+            page.RecalculateForComparison();
+            var full = page.GetBoundingClientRect("b");
+            int p = (62 * 100 + 50) * 4;
+            float height = Math.Max(100, child), expected = child <= 100 ? child + (height - child) / 2 : child;
+            bool blue = expected > 62;
+            Check(first.Height == expected && second == new Rect(0, expected, 100, height - expected) && full == second &&
+                pixels[p] == (blue ? 0 : 255) && pixels[p + 2] == (blue ? 255 : 0) && hit == (child > 62 ? "inside" : blue ? "a" : "b") &&
+                pixels.AsSpan().SequenceEqual(Snapshot()),
+                $"height:{child}, expected split {expected}, got incremental {second.Y}, full {full.Y}, pixel {pixels[p]},{pixels[p+1]},{pixels[p+2]}, hit {hit}");
+        }
+        byte[] Snapshot()
+        {
+            using var dc = new DrawingContext();
+            page.Paint(dc, new Rect(0, 0, 100, 100));
+            target.Render(dc.Finish(), new RenderOptions(Color.White));
+            byte[] pixels = new byte[100 * 100 * 4];
+            target.ReadPixels(new PixelRect(0, 0, 100, 100), pixels, PixelFormat.Rgba8888);
+            return pixels;
+        }
     }
 
     private static void Sizing(TestTextEngine text)
