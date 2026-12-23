@@ -29,6 +29,7 @@ internal sealed partial class PageScript
           class HTMLQuoteElement extends HTMLElement {}
           class HTMLModElement extends HTMLElement {}
           class HTMLDetailsElement extends HTMLElement {}
+          class HTMLFormElement extends HTMLElement { reset() { host.resetForm(idOf(this)); } }
           class HTMLAnchorElement extends HTMLElement {}
           class SVGElement extends Element {}
           class SVGSVGElement extends SVGElement {}
@@ -56,7 +57,7 @@ internal sealed partial class PageScript
             br: HTMLBRElement, hr: HTMLHRElement, pre: HTMLPreElement,
             ul: HTMLUListElement, dl: HTMLDListElement, ol: HTMLOListElement, li: HTMLLIElement,
             time: HTMLTimeElement, data: HTMLDataElement, q: HTMLQuoteElement, blockquote: HTMLQuoteElement,
-            ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement,
+            ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement, form: HTMLFormElement,
             a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement,
             input: HTMLInputElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement
           });
@@ -196,12 +197,19 @@ internal sealed partial class PageScript
               (id, value) => host.setFormValue(id, semanticString(value)));
             semanticProperty(type, 'defaultValue', id => host.formDefaultValue(id),
               (id, value) => host.setFormDefaultValue(id, semanticString(value)));
+            semanticProperty(type, 'selectionStart', id => host.formSelectionStart(id),
+              (id, value) => host.setFormSelection(id, Number(value)|0, host.formSelectionEnd(id)));
+            semanticProperty(type, 'selectionEnd', id => host.formSelectionEnd(id),
+              (id, value) => host.setFormSelection(id, host.formSelectionStart(id), Number(value)|0));
+            Object.defineProperty(type.prototype,'setSelectionRange',{configurable:true,writable:true,value:function(start,end){
+              const id=semanticReceiver(this,type);host.setFormSelection(id,Number(start)|0,Number(end)|0);
+            }});
           }
 
           for (const type of [SVGElement, SVGSVGElement, HTMLElement, HTMLHtmlElement, HTMLHeadElement, HTMLBodyElement, HTMLDivElement,
             HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement, HTMLBRElement, HTMLHRElement,
             HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
-            HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement,
+            HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement, HTMLFormElement,
             HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLInputElement, HTMLTextAreaElement, HTMLOptionElement]) {
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           }

@@ -114,7 +114,14 @@ public sealed partial class Html5View : Component
                 (_surface.Current as DrawingSurfaceElement)?.InvalidatePaint();
             }
             else if (!_suppressClick && _page is { Initialized: true } page && LocalPoint(e.Position, out var local))
+            {
                 page.Click(local);
+                if (_surface.Current is { } element)
+                {
+                    element.CustomTextInputClient = page.ActiveTextInputClient;
+                    element.NotifyTextInputStateChanged();
+                }
+            }
         }
     };
 
@@ -203,6 +210,7 @@ public sealed partial class Html5View : Component
         _fallback = null;
         ScheduleTask(null);
         EndDrag();
+        if (_surface.Current is { } element) element.CustomTextInputClient = null;
         _page?.Detach();
         if (Document == null) _page?.Dispose();
         _page = null;

@@ -133,6 +133,7 @@ public sealed partial class HtmlDocument : IDisposable
             };
             _dom.ImageDisconnected += DisconnectImage;
             _dom.Changed += OnChange;
+            _dom.FormValueChanged += OnFormValueChanged;
             _dom.SelectionChanged += SelectionChanged;
             Tree.Scrolled += OnScroll;
             Tree.FocusChanged += Request;
@@ -141,7 +142,8 @@ public sealed partial class HtmlDocument : IDisposable
                 if (_dom.Connected(i) && _dom.Tag(i) is "canvas" or "img") InitializeResource(i);
             if (_trusted)
             {
-                _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, ScrollTo, () => ScrollY, RequestTask, Tree.Media, Tree, Activate, StartScriptFetch);
+                _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, ScrollTo, () => ScrollY, RequestTask, Tree.Media, Tree,
+                    Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength);
                 _dom.DisclosureChanged += _script.QueueToggle;
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 for (int i = 0; i < _dom.Scripts.Count; i++)
@@ -232,6 +234,14 @@ public sealed partial class HtmlDocument : IDisposable
         Check();
         if (!Initialized) return;
         int hit = Tree.HitTest(local);
+        SetTextControl(hit > 0 && (_dom.Tag(hit) is "input" or "textarea") ? hit : -1);
+        if (_textControl > 0)
+        {
+            int caret = Tree.FormControlPosition(_textControl, local);
+            _dom.SetFormSelection(_textControl, caret, caret);
+            Tree.ChangedPixels(_textControl);
+            Request();
+        }
         if (hit <= 0) return;
         bool fallback = Tree.HitDisclosure(hit, local);
         Tree.FocusLink(LinkAncestor(hit), reveal: false);
@@ -300,9 +310,12 @@ public sealed partial class HtmlDocument : IDisposable
     {
         if (_disposed) return;
         Check();
+        _textClient?.CancelComposition();
+        _textControl = -1;
         _disposed = true;
         Detach();
         _dom.AbandonParser();
+        _dom.FormValueChanged -= OnFormValueChanged;
         _dom.SelectionChanged -= SelectionChanged;
         if (_layout != null)
         {

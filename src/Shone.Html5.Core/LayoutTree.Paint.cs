@@ -1,6 +1,7 @@
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Text;
+using AwAUI.Graphics.Text;
 
 namespace Shone.Html5;
 
@@ -289,6 +290,7 @@ internal sealed partial class LayoutTree
                 else PaintBox(dc, row.Node, left, top + StickyShift(row.Node, flow, offset, y), clip);
             }
         }
+        else if (_dom.Tag(id) is "input" or "textarea") PaintFormControl(dc, id, x, y, clip);
         else if (_dom.Tag(id) is "canvas" or "img" or "svg")
         {
             _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);
@@ -300,6 +302,36 @@ internal sealed partial class LayoutTree
         if (_focus == id && Focused == id) FocusRing(dc, rect);
         if (s.Clip) { Flush(dc); dc.Restore(); }
         if (layer) { Flush(dc); dc.PopLayer(); }
+    }
+
+    private void PaintFormControl(DrawingContext dc, int id, float x, float y, Rect clip)
+    {
+        if (!_controlText.TryGetValue(id, out var control)) control = CreateControlText(id);
+        var style = _boxes[id].Style;
+        var inner = new Rect(x + style.PaddingLeft, y + style.PaddingTop,
+            Math.Max(0, _boxes[id].Local.Width - style.PaddingLeft - style.PaddingRight),
+            Math.Max(0, _boxes[id].Local.Height - style.PaddingTop - style.PaddingBottom));
+        if (!inner.Intersects(clip)) return;
+        Flush(dc);
+        dc.Save();
+        dc.ClipRect(inner);
+        _selection.Clear();
+        var selected = _dom.FormSelection(id);
+        if (selected.Start != selected.End)
+        {
+            control.Layout.GetSelectionRects(new TextRange(selected.Start, selected.End), _selection);
+            foreach (var range in _selection) Fill(dc, range.Offset(inner.X, inner.Y), SelectionColor);
+        }
+        Flush(dc);
+        control.Layout.Paint(dc, new Point(inner.X, inner.Y), new Paint(style.Foreground));
+        if (selected.Start == selected.End && _dom.Tag(id) == "input")
+        {
+            var caret = control.Layout.GetCaretRect(new TextPosition(selected.End));
+            Fill(dc, new Rect(inner.X + caret.X, inner.Y + caret.Y, 1, Math.Max(1, caret.Height)), Color.Black);
+            Flush(dc);
+        }
+        dc.Restore();
+        _paintedBottom = float.PositiveInfinity;
     }
 
     private void PaintInline(DrawingContext dc, Paragraph paragraph, in BoxStyle root, float x, float y, Rect clip)

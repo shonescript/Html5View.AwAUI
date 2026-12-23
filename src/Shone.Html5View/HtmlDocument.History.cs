@@ -25,6 +25,7 @@ public sealed partial class HtmlDocument
         catch (UriFormatException) { return false; }
         if (decoded.Length > MaxFragmentChars || decoded.Any(char.IsControl)) return false;
         if (decoded == _fragmentHistory[_historyIndex]) return true;
+        string old = _fragmentHistory[_historyIndex];
         if (_historyIndex + 1 < _fragmentHistory.Count) _fragmentHistory.RemoveRange(_historyIndex + 1, _fragmentHistory.Count - _historyIndex - 1);
         if (_fragmentHistory.Count == MaxHistoryEntries)
         {
@@ -34,6 +35,7 @@ public sealed partial class HtmlDocument
         _fragmentHistory.Add(decoded);
         _historyIndex = _fragmentHistory.Count - 1;
         RevealFragment(decoded);
+        _script?.QueueHashChange(Hash(old), Hash(decoded));
         return true;
     }
 
@@ -41,7 +43,10 @@ public sealed partial class HtmlDocument
     {
         Check();
         if (_historyIndex == 0) return false;
-        RevealFragment(_fragmentHistory[--_historyIndex]);
+        string old = _fragmentHistory[_historyIndex];
+        string value = _fragmentHistory[--_historyIndex];
+        RevealFragment(value);
+        _script?.QueueHashChange(Hash(old), Hash(value));
         return true;
     }
 
@@ -49,9 +54,14 @@ public sealed partial class HtmlDocument
     {
         Check();
         if (_historyIndex + 1 >= _fragmentHistory.Count) return false;
-        RevealFragment(_fragmentHistory[++_historyIndex]);
+        string old = _fragmentHistory[_historyIndex];
+        string value = _fragmentHistory[++_historyIndex];
+        RevealFragment(value);
+        _script?.QueueHashChange(Hash(old), Hash(value));
         return true;
     }
+
+    private static string Hash(string fragment) => fragment.Length == 0 ? "" : "#" + fragment;
 
     private void RevealFragment(string fragment)
     {

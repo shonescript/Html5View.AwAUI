@@ -952,17 +952,26 @@ internal sealed partial class CssCascade
         return lines != 0;
     }
 
-    // Resolve only generic families; leave named font lookup to the host default.
+    // Keep this deliberately bounded to generic families and common installed names.
+    // Unknown names are skipped so a later supported family in the list can still win.
     private static GenericFamily Family(ReadOnlySpan<char> s)
     {
         foreach (var range in s.Split(','))
         {
-            switch (s[range].Trim())
+            var family = s[range].Trim();
+            if (family.Length >= 2 && family[0] is '\'' or '"' && family[^1] == family[0]) family = family[1..^1].Trim();
+            switch (family)
             {
                 case "monospace" or "ui-monospace": return GenericFamily.Monospace;
+                case "courier new": return GenericFamily.CourierNew;
                 case "serif": return GenericFamily.Serif;
                 case "sans-serif": return GenericFamily.SansSerif;
                 case "system-ui": return GenericFamily.System;
+                case "arial": return GenericFamily.Arial;
+                case "georgia": return GenericFamily.Georgia;
+                case "tahoma": return GenericFamily.Tahoma;
+                case "times new roman": return GenericFamily.TimesNewRoman;
+                case "verdana": return GenericFamily.Verdana;
             }
         }
         return GenericFamily.Default;

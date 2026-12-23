@@ -5,7 +5,7 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     private const string HandlerBindings = """
-          for (const type of ['click','load','error','input','scroll','wheel','toggle','keydown','resize','readystatechange','loadend']) {
+          for (const type of ['click','load','error','input','beforeinput','compositionstart','compositionupdate','compositionend','scroll','wheel','toggle','keydown','resize','readystatechange','loadend']) {
             const key = 'on' + type;
             Object.defineProperty(EventTarget.prototype, key, {
               configurable: true, enumerable: true,
@@ -81,9 +81,24 @@ internal sealed partial class PageScript
         finally { Exit(engine); }
     }
 
-    private bool DispatchEvent(JsEngine engine, string type, int target, float deltaY = 0)
+    internal bool DispatchControlInput(string type, int target, string inputType, string? data)
     {
-        var step = JsFunction.FromValue(engine, engine.Invoke(_dispatch!, type, target, deltaY));
+        var engine = Enter();
+        try
+        {
+            bool allowed = DispatchEvent(engine, type, target, 0, inputType, data);
+            ReportErrors();
+            return allowed;
+        }
+        finally { Exit(engine); }
+    }
+
+    private bool DispatchEvent(JsEngine engine, string type, int target, float deltaY = 0,
+        string? inputType = null, string? data = null)
+    {
+        JsValue result = inputType == null ? engine.Invoke(_dispatch!, type, target, deltaY) :
+            engine.Invoke(_dispatch!, new JsValue[] { type, target, deltaY, inputType, data ?? "" });
+        var step = JsFunction.FromValue(engine, result);
         Checkpoint(engine);
         double state;
         do

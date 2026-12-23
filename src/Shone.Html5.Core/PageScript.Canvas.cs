@@ -13,6 +13,8 @@ internal sealed partial class PageScript
         var images = new Dictionary<JsValue, (int Id, bool Canvas)>();
         var gradients = new Dictionary<JsValue, PageGradient>();
         var wrappers = new Dictionary<PageGradient, JsValue>();
+        var patterns = new Dictionary<JsValue, PagePattern>();
+        var patternWrappers = new Dictionary<PagePattern, JsValue>();
         var number = engine.GetGlobal("Number");
         engine.SetFunction<JsValue, int, JsValue>("__page_context", (context, id) => { contexts.Add(context, id); return default; });
         engine.SetFunction("__page_source", (ref JsCallContext c) =>
@@ -73,6 +75,8 @@ internal sealed partial class PageScript
         Bind("strokeRect", CanvasAction.StrokeRect, 4);
         engine.SetFunction("__page_contains", (ref JsCallContext c) =>
             canvas.Contains(Id(ref c), (float)c.GetNumber(0), (float)c.GetNumber(1), c.GetBoolean(2)));
+        engine.SetFunction("__page_containsStroke", (ref JsCallContext c) =>
+            canvas.ContainsStroke(Id(ref c), (float)c.GetNumber(0), (float)c.GetNumber(1)));
         engine.SetFunction("__page_getTransform", (ref JsCallContext c) =>
         {
             var m = canvas.Transform(Id(ref c));
@@ -89,14 +93,29 @@ internal sealed partial class PageScript
             if (c.ArgumentCount == 1)
                 return canvas.GetStyle(id, name) switch
                 {
-                    PageGradient gradient => wrappers[gradient], string s => s, float n => n, bool b => b,
+                    PageGradient gradient => wrappers[gradient], PagePattern pattern => patternWrappers[pattern],
+                    string s => s, float n => n, bool b => b,
                     _ => throw c.TypeError("Invalid canvas property.")
                 };
             if (gradients.TryGetValue(c[1], out var g)) canvas.SetStyle(id, name, g);
+            else if (patterns.TryGetValue(c[1], out var p)) canvas.SetStyle(id, name, p);
             else if (c[1].IsNumber) canvas.SetStyle(id, name, (float)c.GetNumber(1));
             else if (name == "imageSmoothingEnabled") canvas.SetStyle(id, name, c.GetBoolean(1));
             else if (c.GetString(1) is { Length: <= 512 } css) canvas.SetStyle(id, name, css);
             return default;
+        });
+        engine.SetFunction("__page_pattern", (ref JsCallContext c) =>
+        {
+            if (c.ArgumentCount != 3 || !images.TryGetValue(c[0], out var source))
+                throw c.TypeError("Expected a same-realm image or canvas source.");
+            if (source.Canvas) throw c.TypeError("Canvas pattern sources are unsupported in this slice.");
+            if (patterns.Count >= 256) throw c.TypeError("Canvas pattern budget exceeded.");
+            int repetition = c.GetInt32(1);
+            var pattern = canvas.Pattern(Id(ref c), source.Id, repetition);
+            if (pattern == null) return default;
+            patterns.Add(c[2], pattern);
+            patternWrappers.Add(pattern, c[2]);
+            return c[2];
         });
         engine.SetFunction("__page_gradient", (ref JsCallContext c) =>
         {
@@ -188,6 +207,9 @@ internal sealed partial class PageScript
               if (!host.stop.call(this,offset,String(color))) throw new DOMException('Invalid color','SyntaxError');
             }
           }
+          class CanvasPattern {
+            setTransform() { throw new TypeError('CanvasPattern transform is unsupported in this slice'); }
+          }
           function pixelSize(w,h) {
             if (!w || !h) throw new DOMException('Empty image','IndexSizeError');
             if (w*h>4096) throw new RangeError('Canvas pixel budget exceeded');
@@ -222,12 +244,20 @@ internal sealed partial class PageScript
             fill(rule) { host.canvas_fill.call(this,+winding(rule)); }
             clip(rule) { host.canvas_clip.call(this,+winding(rule)); }
             isPointInPath(x,y,rule) { return host.contains.call(this,+x,+y,winding(rule)); }
+            isPointInStroke(x,y) { return host.containsStroke.call(this,+x,+y); }
             arc(x,y,r,start,end,ccw) { host.canvas_arc.call(this,x,y,radius(r),start,end,+!!ccw); }
             arcTo(x1,y1,x2,y2,r) { host.canvas_arcTo.call(this,x1,y1,x2,y2,radius(r)); }
             ellipse(x,y,rx,ry,a,start,end,ccw) { host.canvas_ellipse.call(this,x,y,radius(rx),radius(ry),a,start,end,+!!ccw); }
             roundRect(x,y,w,h,r=0) { if (+r<0) throw new RangeError('Negative radius'); host.canvas_roundRect.call(this,x,y,w,h,+r); }
             createLinearGradient(x,y,x1,y1) { return host.gradient.call(this,new CanvasGradient(),+x,+y,+x1,+y1); }
             createRadialGradient(x,y,r,x1,y1,r1) { return host.gradient.call(this,new CanvasGradient(),+x,+y,radius(r),+x1,+y1,radius(r1)); }
+            createPattern(image,repetition='repeat') {
+              const modes={repeat:0,'repeat-x':1,'repeat-y':2,'no-repeat':3};
+              if (!(image instanceof HTMLImageElement)) throw new TypeError('Only HTMLImageElement pattern sources are supported');
+              repetition=String(repetition);
+              if (!Object.hasOwn(modes,repetition)) throw new TypeError('Invalid pattern repetition');
+              return host.pattern.call(this,image,modes[repetition],new CanvasPattern());
+            }
             createConicGradient(startAngle,x,y) { return host.gradient.call(this,new CanvasGradient(),+startAngle,+x,+y); }
             measureText(text) { return host.measure.call(this,String(text)); }
             fillText(text,x,y,w) {
@@ -273,7 +303,7 @@ internal sealed partial class PageScript
               set(value){
                 if (key==='lineWidth'||key==='miterLimit'||key==='lineDashOffset'||key==='globalAlpha') value=+value;
                 else if (key==='imageSmoothingEnabled') value=!!value;
-                else if (!((key==='fillStyle'||key==='strokeStyle') && value instanceof CanvasGradient)) value=String(value);
+                else if (!((key==='fillStyle'||key==='strokeStyle') && (value instanceof CanvasGradient || value instanceof CanvasPattern))) value=String(value);
                 host.canvasStyle.call(this,key,value);
               }
             });

@@ -27,6 +27,7 @@ internal sealed partial class LayoutTree
     private readonly TextEngine _text;
     private readonly PageCanvas _canvas;
     private readonly Dictionary<int, Bitmap> _images = [];
+    private readonly Dictionary<int, ControlText> _controlText = [];
     private readonly HashSet<int> _style = [], _subtrees = [], _layout = [], _fixed = [];
     private CssCascade _css;
     private Box[] _boxes;
@@ -65,6 +66,7 @@ internal sealed partial class LayoutTree
             MarkMoved(id);
         };
         dom.StyleSheetsChanged += () => _newSheet = _all = true;
+        dom.FormValueChanged += FormValueChanged;
         dom.Changed += Changed;
     }
 
@@ -89,6 +91,60 @@ internal sealed partial class LayoutTree
         foreach (int id in _fixed) Invalidate(id);
     }
 
+    private sealed record ControlText(string Value, BoxStyle Style, float Width, TextLayout Layout);
+
+    private void FormValueChanged(int id)
+    {
+        if (!_dom.Connected(id) || _dom.Tag(id) is not ("input" or "textarea")) return;
+        _controlText.Remove(id);
+        Invalidate(id);
+        ChangedPixels(id);
+    }
+
+    internal int FormControlPosition(int id, Point point)
+    {
+        Ensure(true);
+        if ((uint)id >= (uint)_boxes.Length || _dom.Tag(id) is not ("input" or "textarea")) return 0;
+        var control = _controlText.TryGetValue(id, out var cached) ? cached : CreateControlText(id);
+        var bounds = Bounds(id);
+        var local = new Point(point.X - bounds.X - control.Style.PaddingLeft,
+            point.Y - bounds.Y - control.Style.PaddingTop);
+        return Math.Clamp(control.Layout.HitTest(local).Offset, 0, control.Value.Length);
+    }
+
+    internal Rect FormControlTextBounds(int id, int start, int end)
+    {
+        Ensure(true);
+        if ((uint)id >= (uint)_boxes.Length || _dom.Tag(id) is not ("input" or "textarea")) return default;
+        var control = _controlText.TryGetValue(id, out var cached) ? cached : CreateControlText(id);
+        int length = control.Value.Length;
+        start = Math.Clamp(start, 0, length);
+        end = Math.Clamp(end, start, length);
+        var rect = control.Layout.GetCaretRect(new TextPosition(end));
+        if (start != end)
+        {
+            _selection.Clear();
+            control.Layout.GetSelectionRects(new TextRange(start, end), _selection);
+            foreach (var part in _selection) rect = rect.Union(part);
+        }
+        var bounds = Bounds(id);
+        return rect.Offset(bounds.X + control.Style.PaddingLeft, bounds.Y + control.Style.PaddingTop);
+    }
+
+    private ControlText CreateControlText(int id)
+    {
+        ref readonly var box = ref _boxes[id];
+        var style = box.Style;
+        float width = Math.Max(1, box.Local.Width - style.PaddingLeft - style.PaddingRight);
+        string value = _dom.FormValue(id);
+        var layout = _text.CreateLayout(value, Formatting(style with
+        {
+            WhiteSpace = _dom.Tag(id) == "textarea" ? WhiteSpace.PreWrap : WhiteSpace.NoWrap
+        }), width);
+        layout.Layout(width);
+        return _controlText[id] = new(value, style, width, layout);
+    }
+
     private void Changed(int id, DomChange kind, string? name)
     {
         if (!_dom.Connected(id)) return;
@@ -101,6 +157,8 @@ internal sealed partial class LayoutTree
         if (kind == DomChange.Attribute)
         {
             _style.Add(id);
+            if ((_dom.Tag(id) is "input" or "textarea") && (name is "value" or "type" or "readonly" or "disabled"))
+                FormValueChanged(id);
             if (name == "alt" && _dom.Tag(id) == "img" && !_images.ContainsKey(id)) Image(id, null);
             if (name == "open" && _dom.Tag(id) == "details")
             {
@@ -123,6 +181,7 @@ internal sealed partial class LayoutTree
         {
             int parent = kind == DomChange.Text ? _dom.Parent(id) : id;
             if (_dom.Tag(parent) == "style") _newSheet = _all = true;
+            if (_dom.Tag(parent) == "textarea") FormValueChanged(parent);
             if (!_all && (_css.Structural || _css.AdjacentDepth > 0 && kind == DomChange.Children))
             {
                 // Insertion/removal changes sibling ordinals. Changes to :empty on
@@ -480,11 +539,17 @@ internal sealed partial class LayoutTree
         box.Wrapped = false;
         string tag = _dom.Tag(id);
         bool replaced = tag is "canvas" or "img" or "svg";
+        bool formControl = tag is "input" or "textarea";
         if (replaced)
         {
             width ??= Dimension(id, "width");
             height ??= Dimension(id, "height");
             MeasureImage(id, ref width, ref height);
+        }
+        else if (formControl)
+        {
+            width ??= Dimension(id, "width") ?? 185;
+            height ??= Dimension(id, "height") ?? (tag == "textarea" ? 72 : Math.Max(20, s.LineHeight));
         }
         float inner = Math.Max(0, width.HasValue ? width.Value - (s.BorderBox ? px : 0) : available - px - s.MarginLeft - s.MarginRight);
         float childHeight = Math.Max(0, height.HasValue ? height.Value - (s.BorderBox ? py : 0) : availableHeight);
@@ -496,6 +561,13 @@ internal sealed partial class LayoutTree
         if (constraint == GridConstraint.None && (s.AutoMargins & AutoMargin.Left) != 0 && !Floating(s) && Position(s) is not (BoxPosition.Fixed or BoxPosition.Absolute))
             left = Math.Max(0, available - inner - px - s.MarginRight) / ((s.AutoMargins & AutoMargin.Right) != 0 ? 2 : 1);
         box.DeferredExtent = 0;
+        if (formControl)
+        {
+            box.Flow = null;
+            box.Local = new Rect(left, s.MarginTop, inner + px, childHeight + py);
+            _ = CreateControlText(id);
+            return;
+        }
         if (!replaced && (IsGrid(s.Display) || IsFlex(s.Display)))
         {
             float content = IsFlex(s.Display)
@@ -645,6 +717,8 @@ internal sealed partial class LayoutTree
     }
 
     private static readonly string[] Monospace = ["monospace"], Serif = ["serif"], SansSerif = ["sans-serif"], SystemUi = ["system-ui"];
+    private static readonly string[] Arial = ["Arial"], Georgia = ["Georgia"], Tahoma = ["Tahoma"],
+        TimesNewRoman = ["Times New Roman"], Verdana = ["Verdana"], CourierNew = ["Courier New"];
 
     private static TextStyle Font(in BoxStyle s) => new()
     {
@@ -653,7 +727,9 @@ internal sealed partial class LayoutTree
         FontFamilies = s.Family switch
         {
             GenericFamily.Monospace => Monospace, GenericFamily.Serif => Serif, GenericFamily.SansSerif => SansSerif,
-            GenericFamily.System => SystemUi, _ => Array.Empty<string>()
+            GenericFamily.System => SystemUi, GenericFamily.Arial => Arial, GenericFamily.Georgia => Georgia,
+            GenericFamily.Tahoma => Tahoma, GenericFamily.TimesNewRoman => TimesNewRoman, GenericFamily.Verdana => Verdana,
+            GenericFamily.CourierNew => CourierNew, _ => Array.Empty<string>()
         }
     };
 

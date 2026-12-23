@@ -23,6 +23,7 @@ internal sealed partial class DomTree
         internal int Depth;
         internal bool Connected, Exposed, PendingResource, Svg;
         internal string? FormValue;
+        internal int FormSelectionStart = -1, FormSelectionEnd = -1;
     }
 
     private readonly List<Node[]> _pages = [];
@@ -53,6 +54,7 @@ internal sealed partial class DomTree
 
     internal event Action<int, DomChange, string?>? Changed;
     internal event Action<int>? Attached;
+    internal event Action<int>? FormValueChanged;
     internal event Action? StyleSheetsChanged;
 
     internal void CollectStyleSheets()

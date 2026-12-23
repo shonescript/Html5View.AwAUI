@@ -27,7 +27,8 @@ internal sealed partial class PageScript : IDisposable
     private string? _lastSource;
     private JsScript? _lastScript;
     private Exception? _reported;
-    private bool _running;
+    private bool _running, _hashChangePending;
+    private string _hashOld = "", _hashNew = "";
     private long _start, _work;
     private int _handle;
     private List<(int Handle, JsFunction? Callback)> _pending = [];
@@ -36,7 +37,9 @@ internal sealed partial class PageScript : IDisposable
     internal PageScript(DomTree dom, Func<int, Rect> geometry, PageCanvas canvas, Action requestFrame,
         Action<float> scrollTo, Func<float> scrollY, Action<double?>? requestTask, MediaViewport viewport,
         LayoutTree layout, Action<int> activate,
-        Func<string, string, string, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? fetchRequest = null)
+        Func<string, string, string, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? fetchRequest = null,
+        Func<string, bool>? navigateFragment = null, Func<bool>? historyBack = null,
+        Func<bool>? historyForward = null, Func<string>? locationHash = null, Func<int>? historyLength = null)
     {
         _imageDom = dom;
         _startFetch = fetchRequest;
@@ -59,6 +62,13 @@ internal sealed partial class PageScript : IDisposable
             BindInteraction(engine, dom, layout, activate);
             BindImages(engine, dom);
             BindTables(engine, dom);
+            engine.SetFunction<string, bool>("__page_navigateFragment", fragment => navigateFragment?.Invoke(fragment) == true);
+            engine.SetFunction<bool>("__page_historyBack", () => historyBack?.Invoke() == true);
+            engine.SetFunction<bool>("__page_historyForward", () => historyForward?.Invoke() == true);
+            engine.SetFunction<string>("__page_locationHash", () => locationHash?.Invoke() ?? "");
+            engine.SetFunction<int>("__page_historyLength", () => historyLength?.Invoke() ?? 1);
+            engine.SetFunction<string>("__page_hashOld", () => _hashOld);
+            engine.SetFunction<string>("__page_hashNew", () => _hashNew);
             engine.SetFunction("__page_fetch", (ref JsCallContext c) =>
             {
                 if (c.ArgumentCount != 5 || !c[3].IsFunction || !c[4].IsFunction)
@@ -80,6 +90,10 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<int, string, JsValue>("__page_setFormValue", (id, value) => { dom.SetFormValue(id, value); return default; });
             engine.SetFunction<int, string>("__page_formDefaultValue", dom.FormDefaultValue);
             engine.SetFunction<int, string, JsValue>("__page_setFormDefaultValue", (id, value) => { dom.SetFormDefaultValue(id, value); return default; });
+            engine.SetFunction<int, JsValue>("__page_resetForm", id => { dom.ResetForm(id); return default; });
+            engine.SetFunction<int, int>("__page_formSelectionStart", id => dom.FormSelection(id).Start);
+            engine.SetFunction<int, int>("__page_formSelectionEnd", id => dom.FormSelection(id).End);
+            engine.SetFunction<int, int, int, JsValue>("__page_setFormSelection", (id, start, end) => { dom.SetFormSelection(id, start, end); return default; });
             engine.SetFunction<int, string, JsValue>("__page_setText", (id, text) => { dom.SetText(id, text); return default; });
             engine.SetFunction<int, int, JsValue>("__page_append", (id, child) => { dom.Append(id, child); return default; });
             engine.SetFunction<int, int, int, JsValue>("__page_insert", (id, child, before) =>
@@ -170,7 +184,7 @@ internal sealed partial class PageScript : IDisposable
         finally { Exit(engine); }
     }
 
-    internal bool HasFrameWork => _pending.Count != 0 || _lifecyclePending || ImagesReady || _scrollPending ||
+    internal bool HasFrameWork => _pending.Count != 0 || _lifecyclePending || ImagesReady || _scrollPending || _hashChangePending ||
         _elementScroll is { Count: > 0 } || _toggles is { Count: > 0 } || MutationsPending || _intersectionTask != null;
     internal double? NextTaskDue => _tasks.NextDue;
     internal void SetTime(double now) => _now = now;
@@ -215,6 +229,7 @@ internal sealed partial class PageScript : IDisposable
                 Checkpoint(engine);
             }
             DeliverElementScroll(engine);
+            DeliverHashChange(engine);
             if (_scrollPending)
             {
                 _scrollPending = false;
@@ -290,7 +305,8 @@ internal sealed partial class PageScript : IDisposable
         _delivering?.Clear();
         _elementScroll?.Clear();
         _deliveringScroll?.Clear();
-        _lifecyclePending = _scrollPending = false;
+        _lifecyclePending = _scrollPending = _hashChangePending = false;
+        _hashOld = _hashNew = "";
         _requestTask?.Invoke(null);
         _requestFrame = null;
         _requestTask = null;
@@ -387,7 +403,7 @@ internal sealed partial class PageScript : IDisposable
           }
           // A host event unwinds to Jaunt after each listener. Element.click() consumes the same
           // iterator synchronously while the outer script still occupies the JS stack.
-          function* dispatch(type, id, bubbles = true, cancelable = true, supplied = null, self = null, deltaY = 0) {
+          function* dispatch(type, id, bubbles = true, cancelable = true, supplied = null, self = null, deltaY = 0, inputType = null, data = null) {
             const path = [];
             if (id === undefined) path.push(self);
             else if (id < 0) path.push(globalThis);
@@ -398,6 +414,11 @@ internal sealed partial class PageScript : IDisposable
             let stopped = false, immediate = false;
             const event = supplied || new Event(type, {bubbles, cancelable});
             if (!supplied && type === 'wheel') event.deltaY = deltaY;
+            if (!supplied && (type === 'beforeinput' || type === 'input')) {
+              event.inputType=inputType||''; event.data=data===''?null:data; event.isComposing=inputType==='insertCompositionText';
+            }
+            if (!supplied && type.startsWith('composition')) event.data=data??'';
+            if (!supplied && type === 'hashchange') { event.oldURL=host.hashOld(); event.newURL=host.hashNew(); }
             if (!supplied && type === 'keydown') { event.key=host.key(); event.shiftKey=!!(deltaY&1); event.ctrlKey=!!(deltaY&2); }
             if (!supplied && type === 'toggle') {
               event.oldState = deltaY ? 'open' : 'closed';
@@ -607,7 +628,7 @@ internal sealed partial class PageScript : IDisposable
           }
         """ + CanvasBindings + """
           for (const type of [Node, Element, Document, DocumentType, DocumentFragment, Text, Comment, HTMLTemplateElement,
-            HTMLCanvasElement, HTMLTitleElement, Event, EventTarget, CSSStyleDeclaration, CanvasRenderingContext2D, CanvasGradient, ImageData])
+            HTMLCanvasElement, HTMLTitleElement, Event, EventTarget, CSSStyleDeclaration, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, ImageData])
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           const doc = new Document();
           nodes.set(0, doc);
@@ -625,13 +646,15 @@ internal sealed partial class PageScript : IDisposable
             removeEventListener: EventTarget.prototype.removeEventListener.bind(globalThis),
             dispatchEvent: EventTarget.prototype.dispatchEvent.bind(globalThis)
           });
-        """ + HandlerBindings + MediaBindings + ObserverBindings + URLBlobBindings + FetchBindings + """
+        """ + HandlerBindings + MediaBindings + ObserverBindings + URLBlobBindings + FetchBindings + NavigationBindings + """
           Object.defineProperty(globalThis, 'scrollY', { get: host.scrollY });
-          return (type, id, deltaY) => {
+          return (type, id, deltaY, inputType=null, data=null) => {
             if (type === 'DOMContentLoaded') readyState = 'interactive';
             if (type === 'load' && id === -1) readyState = 'complete';
             const input = type === 'click' || type === 'wheel' || type === 'keydown';
-            const steps = dispatch(type, id, input || type === 'DOMContentLoaded' || (type === 'scroll' && id === 0), input, null, null, deltaY);
+            const cancelable = input || type === 'beforeinput';
+            const bubbles = input || cancelable || type === 'input' || type.startsWith('composition') || type === 'DOMContentLoaded' || (type === 'scroll' && id === 0);
+            const steps = dispatch(type, id, bubbles, cancelable, null, null, deltaY, inputType, data);
             return () => { const step = steps.next(); return !step.done ? 1 : step.value ? 0 : -1; };
           };
         })();

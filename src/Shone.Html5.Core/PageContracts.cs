@@ -128,6 +128,8 @@ internal abstract class PageGradient
     internal abstract bool AddStop(float offset, string color);
 }
 
+internal abstract class PagePattern { }
+
 internal readonly record struct PageTextMetrics(float Width, float Left, float Right, float Ascent, float Descent);
 
 // Browser behavior lives in Core, while the drawing adapter owns AwAUI command buffers.
@@ -141,9 +143,11 @@ internal abstract class PageCanvas : IDisposable
     internal abstract void Execute(int id, CanvasAction action, ReadOnlySpan<float> args, string? text = null);
     internal abstract System.Numerics.Matrix3x2 Transform(int id);
     internal abstract bool Contains(int id, float x, float y, bool evenOdd);
+    internal abstract bool ContainsStroke(int id, float x, float y);
     internal abstract PageTextMetrics Measure(int id, string text);
     internal abstract ReadOnlySpan<float> Dash(int id);
     internal abstract PageGradient Gradient(int id, ReadOnlySpan<float> args);
+    internal abstract PagePattern? Pattern(int id, int source, int repetition);
     internal abstract object GetStyle(int id, string name);
     internal abstract void SetStyle(int id, string name, object value);
     internal const int MaxPixelsPerCall = 4096;

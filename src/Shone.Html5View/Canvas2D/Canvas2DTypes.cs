@@ -177,7 +177,7 @@ internal sealed class CanvasGradient : PageGradient
 }
 
 /// <summary>Tiled bitmap pattern matching HTML5 Canvas 2D <c>CanvasPattern</c>.</summary>
-internal sealed class CanvasPattern
+internal sealed class CanvasPattern : PagePattern
 {
     public CanvasPattern(Bitmap image, CanvasPatternRepetition repetition = CanvasPatternRepetition.Repeat)
     {

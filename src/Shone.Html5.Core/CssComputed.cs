@@ -4,7 +4,7 @@ using AwAUI.Text;
 
 namespace Shone.Html5;
 
-internal enum GenericFamily : byte { Default, Monospace, Serif, SansSerif, System }
+internal enum GenericFamily : byte { Default, Monospace, Serif, SansSerif, System, Arial, Georgia, Tahoma, TimesNewRoman, Verdana, CourierNew }
 
 internal sealed partial class CssCascade
 {
@@ -19,7 +19,7 @@ internal sealed partial class CssCascade
             "html" or "body" or "div" or "section" or "article" or "aside" or "header" or "footer" or "nav" or "main" or
             "p" or "ul" or "ol" or "li" or "dl" or "dt" or "dd" or "blockquote" or "pre" or "form" or "hr" or "address" or
             "menu" or "summary" or "details" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
-            "canvas" or "img" or "svg" or "input" or "button" => BoxDisplay.InlineBlock,
+            "canvas" or "img" or "svg" or "input" or "textarea" or "button" => BoxDisplay.InlineBlock,
             "table" => BoxDisplay.Table, "caption" => BoxDisplay.Caption,
             "colgroup" => BoxDisplay.ColumnGroup, "col" => BoxDisplay.Column,
             "thead" => BoxDisplay.HeaderGroup, "tbody" => BoxDisplay.RowGroup, "tfoot" => BoxDisplay.FooterGroup,

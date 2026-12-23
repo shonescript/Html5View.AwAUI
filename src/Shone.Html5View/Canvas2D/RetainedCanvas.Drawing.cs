@@ -16,6 +16,7 @@ internal sealed partial class RetainedCanvas
     private static object Style(CanvasStyle style)
     {
         if (style.GradientValue is { } gradient) return gradient;
+        if (style.PatternValue is { } pattern) return pattern;
         var c = style.ColorValue;
         int r = (int)MathF.Round(c.R * 255), g = (int)MathF.Round(c.G * 255), b = (int)MathF.Round(c.B * 255);
         return c.A >= 1 ? $"#{r:x2}{g:x2}{b:x2}" : FormattableString.Invariant($"rgba({r}, {g}, {b}, {c.A:0.###})");
@@ -41,8 +42,8 @@ internal sealed partial class RetainedCanvas
         var ctx = Get(id).Context;
         switch (name)
         {
-            case "fillStyle": ctx.FillStyle = value is CanvasGradient fg ? new CanvasStyle(fg) : CanvasStyle.FromCss((string)value); break;
-            case "strokeStyle": ctx.StrokeStyle = value is CanvasGradient sg ? new CanvasStyle(sg) : CanvasStyle.FromCss((string)value); break;
+            case "fillStyle": ctx.FillStyle = value switch { CanvasGradient fg => new CanvasStyle(fg), CanvasPattern fp => new CanvasStyle(fp), _ => CanvasStyle.FromCss((string)value) }; break;
+            case "strokeStyle": ctx.StrokeStyle = value switch { CanvasGradient sg => new CanvasStyle(sg), CanvasPattern sp => new CanvasStyle(sp), _ => CanvasStyle.FromCss((string)value) }; break;
             case "globalAlpha": ctx.GlobalAlpha = (float)value; break;
             case "lineWidth": ctx.LineWidth = (float)value; break;
             case "miterLimit": ctx.MiterLimit = (float)value; break;
@@ -68,10 +69,18 @@ internal sealed partial class RetainedCanvas
         _ => throw new ArgumentException("Invalid canvas gradient coordinates.", nameof(a))
     };
 
+    internal override PagePattern? Pattern(int id, int source, int repetition)
+    {
+        if ((uint)repetition > (uint)CanvasPatternRepetition.NoRepeat) throw new ArgumentOutOfRangeException(nameof(repetition));
+        if (!_images.TryGetValue(source, out var image)) return null;
+        return Get(id).Context.CreatePattern(image, (CanvasPatternRepetition)repetition);
+    }
+
     internal override Matrix3x2 Transform(int id) => Get(id).Context.GetTransform();
     internal override ReadOnlySpan<float> Dash(int id) => Get(id).Context.GetLineDash();
     private static CanvasFillRule Rule(bool evenOdd) => evenOdd ? CanvasFillRule.EvenOdd : CanvasFillRule.NonZero;
     internal override bool Contains(int id, float x, float y, bool evenOdd) => Get(id).Context.IsPointInPath(x, y, Rule(evenOdd));
+    internal override bool ContainsStroke(int id, float x, float y) => Get(id).Context.IsPointInStroke(x, y);
 
     private static string Text(string text)
     {
