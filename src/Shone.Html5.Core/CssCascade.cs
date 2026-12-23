@@ -21,7 +21,7 @@ internal sealed partial class CssCascade
     private sealed record Part(string? Tag, Test[] Tests, bool Direct, bool Adjacent);
     internal bool Structural { get; private set; }
     internal int AdjacentDepth { get; private set; }
-    private readonly record struct Test(string Name, char Op, string Value);
+    private readonly record struct Test(string Name, char Op, string Value, bool Negated = false);
 
     internal CssCascade(DomTree dom)
     {
@@ -359,7 +359,8 @@ internal sealed partial class CssCascade
         {
             if (test.Op == ':')
             {
-                if (!StructuralMatch(dom, id, test, ref budget)) return false;
+                bool matched = StructuralMatch(dom, id, test, ref budget);
+                if (test.Negated ? matched : !matched) return false;
                 continue;
             }
             if (dom.Attribute(id, test.Name) is not { } actual) return false;

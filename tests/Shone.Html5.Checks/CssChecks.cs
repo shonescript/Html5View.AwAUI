@@ -9,6 +9,7 @@ internal static class CssChecks
         Defaults();
         BrokenRuleRecovery();
         SelectorsAndCascade();
+        NegatedStructuralSelectors();
         ValuesAndInlineUpdates();
         InlineApi();
         Limits();
@@ -104,6 +105,31 @@ internal static class CssChecks
         Require(Read() == s, "inline removal restores stylesheet");
         dom.SetAttribute(target, "id", "renamed");
         Require(Read().Foreground == Color.Parse("#f00") && Read().PaddingLeft == 2, "leave old id bucket");
+    }
+
+    private static void NegatedStructuralSelectors()
+    {
+        var dom = DomTree.Parse("""
+            <style>
+              .items > :not(:first-child) { width:21px; }
+              .items > :not(:nth-child(2)) { height:9px; }
+              .items > :not(:empty) { margin-left:4px; }
+              .items > :not(.ignored) { padding-top:99px; }
+              .items > :not(:first-child, :last-child) { padding-bottom:99px; }
+            </style>
+            <div class=items><i id=first></i><i id=second>text</i><i id=third>text</i></div>
+            """);
+        var css = new CssCascade(dom);
+        BoxStyle Read(string id) => css.Compute(dom.ById(id), new());
+        Require(Read("first").Width == null && Read("first").Height == 9 && Read("first").MarginLeft == 0,
+            "negated structural selector excludes first-child and empty element");
+        Require(Read("second").Width == 21 && Read("second").Height == null && Read("second").MarginLeft == 4,
+            "negated nth-child selector and non-empty matching");
+        Require(Read("third").Width == 21 && Read("third").Height == 9 && Read("third").MarginLeft == 4 &&
+            Read("third").PaddingTop == 0 && Read("third").PaddingBottom == 0,
+            "negated nth-child nonmatch and unsupported complex arguments do not widen matching");
+        dom.SetText(dom.FirstChild(dom.ById("second")), "");
+        Require(Read("second").MarginLeft == 0, "negated empty selector reevaluates after text mutation");
     }
 
     private static void ValuesAndInlineUpdates()

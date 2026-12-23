@@ -45,6 +45,35 @@ internal sealed partial class CssCascade
     {
         test = default;
         name = name.ToLowerInvariant();
+        if (name == "not")
+        {
+            if (!Take(ref selector, '(')) return false;
+            int depth = 1, end = -1;
+            for (int i = 0; i < selector.Length; i++)
+            {
+                if (selector[i] == '(') depth++;
+                else if (selector[i] == ')' && --depth == 0) { end = i; break; }
+            }
+            if (end < 0) return false;
+            var inner = selector[..end].Trim();
+            selector = selector[(end + 1)..];
+            if (inner.IsEmpty || inner.ContainsAny("#.[>+~,")) return false;
+            string innerName = "";
+            string innerValue = "";
+            if (inner[0] == ':')
+            {
+                inner = inner[1..];
+                int open = inner.IndexOf('(');
+                innerName = (open < 0 ? inner : inner[..open]).ToString().ToLowerInvariant();
+                if (innerName == "nth-child" && open >= 0 && inner[^1] == ')')
+                    innerValue = inner[(open + 1)..^1].Trim().ToString().ToLowerInvariant();
+                else if (open >= 0 || innerName is not ("root" or "first-child" or "last-child" or "only-child" or "empty")) return false;
+                if (innerName == "nth-child" && innerValue is not ("odd" or "even") && !int.TryParse(innerValue, out _)) return false;
+            }
+            else return false;
+            test = new(innerName, ':', innerValue, true);
+            return true;
+        }
         string value = "";
         if (name == "nth-child")
         {
