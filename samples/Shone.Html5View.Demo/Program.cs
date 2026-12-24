@@ -2,6 +2,8 @@ using AwAUI;
 using AwAUI.Desktop;
 using AwAUI.Platform;
 using AwAUI.UI;
+using AwAUI.WebView.Desktop;
+using AwAUI.WebView.Win32;
 
 namespace Shone.Html5;
 
@@ -13,14 +15,19 @@ internal static class Program
         DemoApplication.Calibration = args.Contains("--g1");
         DemoApplication.LegacyPage = args.Contains("--g2");
         bool smoke = args is ["--smoke"];
-        using var deadline = smoke ? new Timer(_ => Environment.Exit(2), null, TimeSpan.FromSeconds(25), Timeout.InfiniteTimeSpan) : null;
+        bool webViewSmoke = args is ["--webview-smoke"];
+        using var fixture = webViewSmoke ? new DemoWebViewSmoke() : null;
+        DemoApplication.WebViewSmoke = fixture;
+        using var deadline = smoke || webViewSmoke
+            ? new Timer(_ => Environment.Exit(2), null, TimeSpan.FromSeconds(webViewSmoke ? 35 : 25), Timeout.InfiniteTimeSpan) : null;
         var app = AwAppBuilder.Create()
             .UsePlatformDetect()
+            .UseWebView(options => options.CustomBackend = new Win32WebViewBackend())
             .UseGpuRenderer(!args.Contains("--software"))
             .UseDefaultTextEngine();
         if (smoke) app.ConfigureHost(DemoApplication.ConfigureSmoke);
-        int exitCode = app.Run<DemoApplication>(smoke ? [] : args);
-        return smoke && !DemoApplication.SmokePassed ? 2 : exitCode;
+        int exitCode = app.Run<DemoApplication>(smoke || webViewSmoke ? [] : args);
+        return smoke && !DemoApplication.SmokePassed || webViewSmoke && fixture?.Passed != true ? 2 : exitCode;
     }
 }
 
@@ -28,6 +35,7 @@ internal sealed class DemoApplication : Application
 {
     internal static bool Calibration { get; set; }
     internal static bool LegacyPage { get; set; }
+    internal static DemoWebViewSmoke? WebViewSmoke { get; set; }
     private static ShoneBrowser? _browser;
     internal static bool SmokePassed { get; private set; }
 
@@ -102,13 +110,14 @@ internal sealed class DemoApplication : Application
 
         if (!Calibration)
         {
-            var browser = new ShoneBrowser(LegacyPage);
+            var browser = WebViewSmoke?.CreateBrowser() ?? new ShoneBrowser(LegacyPage);
             var main = new Window(new WindowOptions
             {
                 Title = LegacyPage ? "Shone.Html5View  /  G2 动态文档" : "山野手记  /  Shone.Html5View",
                 Size = LegacyPage ? new Size(940, 640) : new Size(980, 720)
             }) { Content = browser };
             _browser = browser;
+            if (WebViewSmoke is { } fixture) main.Opened += opened => _ = fixture.RunAsync(browser, opened);
             main.Closed += _ => _browser = null;
             desktop.MainWindow = main;
             return;

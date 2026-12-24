@@ -12,6 +12,9 @@ public class WebViewer : Html5Viewer
     private readonly State<bool> _systemEngine = new(false);
     private readonly State<string> _address;
     private readonly State<bool> _sitesOpen = new(false);
+    private readonly Ref<Element> _sitesAnchor = new();
+    private readonly Ref<Element> _sitesMenu = new();
+    private string _lastAddress;
     private string? _html;
     private readonly State<string> _status = new("Ready");
 
@@ -19,11 +22,13 @@ public class WebViewer : Html5Viewer
     public WebViewer(string? startUrl, bool hasToolBars = true) : base(startUrl)
     {
         HasToolBars = hasToolBars;
-        _address = new(startUrl ?? "about:blank");
+        _lastAddress = startUrl ?? "about:blank";
+        _address = new(_lastAddress);
     }
 
     public bool HasToolBars { get; }
     public IReadOnlyList<string> Sites { get; init; } = ["about:blank", "https://www.cnblogs.com/"];
+    public IReadOnlyList<string> SiteLabels { get; init; } = [];
     public WebViewController WebViewController => _controller;
     public bool UsesWebView => _systemEngine.Value;
     public string Address => _address.Value;
@@ -31,14 +36,26 @@ public class WebViewer : Html5Viewer
 
     public void SwitchRenderingEngine()
     {
+        if (_html == null && !IsValidAddress(_lastAddress))
+        {
+            _status.Value = "Invalid address. Use HTTP(S) without credentials.";
+            return;
+        }
         OnNavigationStarting();
         bool system = !_systemEngine.Peek();
+        _address.Value = _lastAddress;
+        _systemEngine.Value = system;
         if (system)
         {
+            _status.Value = "WebView loading " + _address.Peek();
+            // The controller keeps the latest navigation until its native view is ready.
             if (_html != null) _controller.LoadHtml(_html);
             else if (Uri.TryCreate(_address.Peek(), UriKind.Absolute, out var uri)) _controller.Navigate(uri);
         }
-        _systemEngine.Value = system;
+        else if (_html == null)
+        {
+            Navigate(_address.Peek());
+        }
     }
 
     /// <summary>Shows a local trusted fixture using the custom HTML engine.</summary>
@@ -46,6 +63,7 @@ public class WebViewer : Html5Viewer
     {
         OnNavigationStarting();
         _html = html;
+        _lastAddress = address;
         _address.Value = address;
         _systemEngine.Value = false;
         _sitesOpen.Value = false;
@@ -58,19 +76,25 @@ public class WebViewer : Html5Viewer
     {
         ArgumentNullException.ThrowIfNull(address);
         address = address.Trim();
-        if (address != "about:blank" &&
-            (!Uri.TryCreate(address, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https") ||
-             target.UserInfo.Length != 0 || address.Any(char.IsControl)))
+        if (!IsValidAddress(address))
         {
             _status.Value = "Invalid address. Use HTTP(S) without credentials.";
             return false;
         }
         OnNavigationStarting();
         _sitesOpen.Value = false;
+        _lastAddress = address;
         _address.Value = address;
         if (address == "about:blank")
         {
-            ShowPage("<!doctype html><html><body></body></html>", address);
+            const string blank = "<!doctype html><html><body></body></html>";
+            if (_systemEngine.Peek())
+            {
+                _html = blank;
+                LoadHtml(blank);
+                _controller.LoadHtml(blank);
+            }
+            else ShowPage(blank, address);
             return true;
         }
         _html = null;
@@ -80,11 +104,16 @@ public class WebViewer : Html5Viewer
         return true;
     }
 
+    private static bool IsValidAddress(string address) => address == "about:blank" ||
+        Uri.TryCreate(address, UriKind.Absolute, out var target) && target.Scheme is "http" or "https" &&
+        target.UserInfo.Length == 0 && !address.Any(char.IsControl);
+
     protected void SetNavigationStatus(string status) => _status.Value = status;
 
     protected void ShowExternalPage(string html, string address)
     {
         _html = null;
+        _lastAddress = address;
         _address.Value = address;
         LoadUntrustedHtml(html);
     }
@@ -95,8 +124,22 @@ public class WebViewer : Html5Viewer
 
     protected override Node Build()
     {
+        UseEffect(() =>
+        {
+            if (!_sitesOpen.Peek() || Root is not { } root) return null;
+            root.LayoutCompleted += PositionSitesMenu;
+            return () => root.LayoutCompleted -= PositionSitesMenu;
+        }, _sitesOpen.Value);
         Node content = _systemEngine.Value
-            ? new WebView { Controller = _controller, Style = "flex:1;width:100%;min-height:0;" }
+            ? new WebView
+            {
+                Id = "browser-webview",
+                Controller = _controller,
+                Style = "flex:1;width:100%;min-height:0;",
+                OnInitializationFailed = e => _status.Value = "WebView initialization failed " + e.Reason + " " + e.Message,
+                OnNavigationCompleted = WebNavigationCompleted,
+                OnProcessTerminated = e => _status.Value = "WebView terminated " + e.Kind
+            }
             : base.Build();
         var children = new NodeList();
         if (HasToolBars)
@@ -142,10 +185,31 @@ public class WebViewer : Html5Viewer
         };
     }
 
+    private void WebNavigationCompleted(WebNavigationCompletedEventArgs navigation)
+    {
+        if (navigation.IsSuccess && _html == null && IsValidAddress(navigation.Uri.AbsoluteUri))
+        {
+            _lastAddress = navigation.Uri.AbsoluteUri;
+            _address.Value = _lastAddress;
+        }
+        _status.Value = navigation.IsSuccess
+            ? "WebView loaded " + navigation.Uri
+            : "WebView navigation failed " + navigation.ErrorMessage;
+    }
+
+    private void PositionSitesMenu(UIRoot root)
+    {
+        if (_sitesAnchor.Current is not { } anchor || _sitesMenu.Current is not { } menu) return;
+        var bounds = anchor.GetBoundingClientRect();
+        var width = menu.GetBoundingClientRect().Width;
+        menu.SetStyleOverride("left", FormattableString.Invariant($"{Math.Max(0, bounds.Right - width)}px"));
+        menu.SetStyleOverride("top", FormattableString.Invariant($"{bounds.Bottom}px"));
+    }
+
     private static bool InsideSites(Element target)
     {
         for (var element = target; element != null; element = element.Parent)
-            if (element.Id == "browser-sites") return true;
+            if (element.Id is "browser-sites" or "browser-sites-menu") return true;
         return false;
     }
 
@@ -156,6 +220,7 @@ public class WebViewer : Html5Viewer
             new Button("常用网站 ▾")
             {
                 Id = "common-sites",
+                Ref = _sitesAnchor,
                 AriaLabel = "常用网站",
                 Style = "width:132px;",
                 OnClick = _ => _sitesOpen.Value = !_sitesOpen.Peek(),
@@ -168,7 +233,8 @@ public class WebViewer : Html5Viewer
             for (int i = 0; i < Sites.Count; i++)
             {
                 string site = Sites[i];
-                items.Add(new Button(site)
+                string label = i < SiteLabels.Count ? SiteLabels[i] : site;
+                items.Add(new Button(label)
                 {
                     Id = $"browser-site-{i}",
                     Role = Role.MenuItem,
@@ -176,13 +242,20 @@ public class WebViewer : Html5Viewer
                     OnClick = _ => Navigate(site)
                 });
             }
-            menu.Add(new Div
+            menu.Add(new Portal
             {
-                Id = "browser-sites-menu",
-                Role = Role.Menu,
-                Style = "position:absolute;top:100%;right:0;width:260px;max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:4px;padding:6px;background:white;border:1px solid #c8ced6;z-index:20;",
-                OnKeyDown = e => { if (e.Key == "Escape") _sitesOpen.Value = false; },
-                Children = items
+                Children =
+                [
+                    new Div
+                    {
+                        Id = "browser-sites-menu",
+                        Ref = _sitesMenu,
+                        Role = Role.Menu,
+                        Style = "position:fixed;left:0;top:0;width:260px;max-width:100vw;max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:4px;padding:6px;background:white;border:1px solid #c8ced6;",
+                        OnKeyDown = e => { if (e.Key == "Escape") _sitesOpen.Value = false; },
+                        Children = items
+                    }
+                ]
             });
         }
         return new Div

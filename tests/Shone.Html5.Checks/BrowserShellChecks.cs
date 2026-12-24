@@ -6,6 +6,7 @@ using AwAUI.Platform;
 using AwAUI.Render;
 using AwAUI.Text.Testing;
 using AwAUI.UI;
+using AwAUI.WebView;
 
 namespace Shone.Html5;
 
@@ -22,7 +23,8 @@ internal static class BrowserShellChecks
         using var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Size = new Size(980, 720) });
         using var backend = new SoftwareRenderBackend();
         using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher);
-        var viewer = new ShoneBrowser();
+        using var handler = new DelayedHandler();
+        var viewer = new ShoneBrowser(new HttpClient(handler));
         window.Show();
         host.Mount(viewer);
         platform.RunFrame();
@@ -67,6 +69,11 @@ internal static class BrowserShellChecks
         }
         AssertLayout();
         Check(viewer.Document!.GetText("count") == "00", "initial G3 page");
+        Check(viewer.Sites.Count == 38 && viewer.Sites[0] == "https://www.cnblogs.com/" &&
+            viewer.Sites[1] == "https://awaui.com/" && viewer.Sites[^1] == "https://www.aliyun.com/" &&
+            viewer.Sites.Contains("https://etax.hainan.chinatax.gov.cn:8443/") &&
+            viewer.SiteLabels[0] == "技术 · 博客园",
+            "complete site catalog");
         ClickPage("change");
         Check(viewer.Document.GetText("count") == "01", "pointer click below toolbar");
         ClickUi("browser-engine");
@@ -86,7 +93,8 @@ internal static class BrowserShellChecks
         }
         var current = viewer.Document;
         ClickUi("common-sites");
-        Check(Find(host.Root.RootElement, "browser-sites-menu") != null, "open sites");
+        Check(Find(host.Root.RootElement, "browser-sites-menu") != null &&
+            Find(host.Root.RootElement, "browser-site-37") != null, "open complete sites menu");
         PngCodec.Save(window.Framebuffer!, Path.Combine(output, "sites.png"));
         ClickUi("common-sites");
         Check(Find(host.Root.RootElement, "browser-sites-menu") == null && ReferenceEquals(current, viewer.Document), "close without navigation");
@@ -99,8 +107,8 @@ internal static class BrowserShellChecks
         Check(Find(host.Root.RootElement, "browser-sites-menu") == null, "Escape dismisses sites");
         ClickUi("common-sites");
         ClickUi("browser-site-0");
-        Check(viewer.Address == "about:blank" && !ReferenceEquals(current, viewer.Document) &&
-            Find(host.Root.RootElement, "browser-sites-menu") == null, "select site and close menu");
+        Check(viewer.Address == "https://www.cnblogs.com/" && ReferenceEquals(current, viewer.Document) &&
+            Find(host.Root.RootElement, "browser-sites-menu") == null, "select catalog site and close menu");
         var blank = viewer.Document;
         Element("address-bar").Focus();
         window.SendKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyA, KeyModifiers.Control, false, 0, TimeSpan.FromMilliseconds(timestamp += 20)));
@@ -129,6 +137,7 @@ internal static class BrowserShellChecks
         Check(viewer.Document!.GetText("external") == "inert", "external scripts remain disabled");
         TransportChecks();
         HostNavigationChecks();
+        WebViewControllerChecks();
         Console.WriteLine("Browser shell PASS. Pointer input, engine and document switching, toolbar wrapping, sites, zoom, scrolling and navigation policy.");
     }
 
@@ -188,6 +197,185 @@ internal static class BrowserShellChecks
         Complete(4, "unmount");
         for (int i = 0; i < 20; i++) { platform.RunFrame(); Thread.Sleep(1); }
         Check(viewer.Document == null, "unmount releases document and ignores late response");
+    }
+
+    private static void WebViewControllerChecks()
+    {
+        var previousBackend = WebViewRegistry.DefaultBackend;
+        var backend = new HeadlessWebViewBackend();
+        WebViewRegistry.RegisterDefault(backend);
+        try
+        {
+            var platform = new HeadlessPlatform();
+            using var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Size = new Size(980, 720) });
+            window.NativeViewHostManager.Enabled = true;
+            using var renderBackend = new SoftwareRenderBackend();
+            using var host = new UIHost(window, renderBackend, new TestTextEngine(), platform.Dispatcher);
+            Element Element(string id) => Find(host.Root.RootElement, id) ?? throw new InvalidOperationException("Missing " + id);
+            void Click(string id)
+            {
+                host.Root.Input.DispatchClick(Element(id));
+                platform.RunFrame();
+            }
+            using var handler = new DelayedHandler();
+            using var latestHandler = new DelayedHandler();
+            var viewer = new ShoneBrowser(new HttpClient(handler));
+            window.Show();
+            host.Mount(viewer);
+            platform.RunFrame();
+
+            void Pump(Func<bool> complete)
+            {
+                var deadline = Environment.TickCount64 + 3000;
+                while (!complete() && Environment.TickCount64 < deadline)
+                {
+                    platform.RunFrame();
+                    Thread.Sleep(1);
+                }
+                platform.RunFrame();
+                Check(complete(), "WebView async state completed");
+            }
+
+            viewer.SwitchRenderingEngine();
+            platform.RunFrame();
+            Check(viewer.UsesWebView && viewer.WebViewController.State == WebViewState.Ready,
+                "WebView attaches and initializes");
+            var initialInstance = backend.Instances[^1];
+            Check(initialInstance.LoadedHtml.Any(page => page.Html == G3DemoPage.Content),
+                "switch loads current local HTML into WebView");
+            var webViewElement = Find(host.Root.RootElement, "browser-webview") as NativeViewHostElement
+                ?? throw new InvalidOperationException("Missing browser WebView native host.");
+            Check(webViewElement.Snapshot is null, "WebView starts with native presentation");
+            Click("common-sites");
+            Pump(() => webViewElement.Snapshot is not null && webViewElement.IsOccludedByOverlay &&
+                webViewElement.LastSubmittedLayout is { IsVisible: false });
+            var anchor = Element("common-sites").GetBoundingClientRect();
+            var menuBounds = (Find(host.Root.RootElement, "browser-sites-menu") ??
+                throw new InvalidOperationException("Missing sites menu.")).GetBoundingClientRect();
+            Check(Math.Abs(menuBounds.Right - anchor.Right) <= 2 && Math.Abs(menuBounds.Y - anchor.Bottom) <= 2,
+                "sites menu aligns to the right of anchor");
+            window.Resize(new Size(760, 720), 1);
+            platform.RunFrame();
+            anchor = Element("common-sites").GetBoundingClientRect();
+            menuBounds = (Find(host.Root.RootElement, "browser-sites-menu") ??
+                throw new InvalidOperationException("Missing sites menu after resize.")).GetBoundingClientRect();
+            Check(Math.Abs(menuBounds.Right - anchor.Right) <= 2 && Math.Abs(menuBounds.Y - anchor.Bottom) <= 2,
+                "sites menu remains aligned after resize");
+            Click("common-sites");
+            Pump(() => webViewElement.Snapshot is null && !webViewElement.IsOccludedByOverlay &&
+                webViewElement.LastSubmittedLayout is { IsVisible: true });
+
+            backend = new HeadlessWebViewBackend { DeferInitialization = true };
+            WebViewRegistry.RegisterDefault(backend);
+            host.Root.Unmount();
+            viewer = new ShoneBrowser(new HttpClient(latestHandler));
+            host.Mount(viewer);
+            platform.RunFrame();
+            viewer.SwitchRenderingEngine();
+            platform.RunFrame();
+            Check(viewer.UsesWebView && backend.PendingInitializationCount == 1,
+                "WebView attaches and defers initialization");
+            ClickSite("common-sites");
+            ClickSite("browser-site-0");
+            Check(viewer.Address == "https://www.cnblogs.com/" && viewer.WebViewController.State == WebViewState.Initializing,
+                "site selection queues navigation while initializing");
+            Check(viewer.Navigate("https://example.invalid/latest"), "latest pending URL accepted");
+            var addressBar = Element("address-bar");
+            addressBar.Focus();
+            platform.RunFrame();
+            window.SendKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyA, KeyModifiers.Control, false, 0,
+                TimeSpan.FromMilliseconds(20)));
+            host.Root.Input.DispatchTextInput("javascript:alert(1)");
+            platform.RunFrame();
+            backend.CompleteNextInitialization();
+            Pump(() => viewer.WebViewController.State == WebViewState.Ready);
+            var instance = backend.Instances[^1];
+            Check(instance.NavigatedUris.Count == 1 && instance.NavigatedUris[0].AbsoluteUri == "https://example.invalid/latest",
+                "latest pending navigation wins");
+
+            Check(viewer.Navigate("about:blank") && viewer.UsesWebView, "about blank retains system engine");
+            platform.RunFrame();
+            Check(instance.LoadedHtml.Any(page => page.Html.Contains("<!doctype html>", StringComparison.Ordinal)),
+                "about blank loads local HTML in WebView");
+            viewer.SwitchRenderingEngine();
+            platform.RunFrame();
+            using var expectedBlank = HtmlDocument.Parse("<!doctype html><html><body></body></html>");
+            Check(!viewer.UsesWebView && viewer.Address == "about:blank" &&
+                viewer.Document?.NodeCount == expectedBlank.NodeCount, "blank page remains blank after switching to custom engine");
+            viewer.SwitchRenderingEngine();
+            platform.RunFrame();
+
+            Check(viewer.Navigate("https://example.invalid/cancel"), "system engine navigation accepted");
+            Check(viewer.UsesWebView, "system engine remains selected for navigation");
+            Element("address-bar").Focus();
+            window.SendKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyA, KeyModifiers.Control, false, 0,
+                TimeSpan.FromMilliseconds(40)));
+            host.Root.Input.DispatchTextInput("javascript:alert(1)");
+            platform.RunFrame();
+            Check(viewer.Address == "javascript:alert(1)", "unsubmitted address draft is editable");
+            viewer.SwitchRenderingEngine();
+            platform.RunFrame();
+            Check(!viewer.UsesWebView, "switch returns to custom engine");
+            Check(viewer.Address == "https://example.invalid/cancel" && latestHandler.Pending.Count == 1,
+                "switch to custom engine loads current URL");
+            Check(viewer.Navigate("about:blank") && !viewer.UsesWebView, "local blank page cancels custom-engine GET");
+            var blankDocument = viewer.Document;
+            latestHandler.Pending[0].SetResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<div id='external'>late</div>")
+            });
+            for (int i = 0; i < 20; i++) { platform.RunFrame(); Thread.Sleep(1); }
+            Check(ReferenceEquals(blankDocument, viewer.Document) && viewer.Address == "about:blank",
+                "cancelled GET ignores late response");
+
+            host.Dispose();
+
+            var failedBackend = new HeadlessWebViewBackend
+            {
+                SimulatedFailure = WebViewFailureReason.RuntimeNotFound,
+                SimulatedFailureMessage = "fixture runtime missing"
+            };
+            WebViewRegistry.RegisterDefault(failedBackend);
+            var failedPlatform = new HeadlessPlatform();
+            using var failedWindow = (HeadlessWindow)failedPlatform.CreateWindow(new WindowOptions { Size = new Size(980, 720) });
+            failedWindow.NativeViewHostManager.Enabled = true;
+            using var failedRenderBackend = new SoftwareRenderBackend();
+            using var failedHost = new UIHost(failedWindow, failedRenderBackend, new TestTextEngine(), failedPlatform.Dispatcher);
+            using var failedHandler = new DelayedHandler();
+            var failedViewer = new ShoneBrowser(new HttpClient(failedHandler));
+            failedWindow.Show();
+            failedHost.Mount(failedViewer);
+            failedPlatform.RunFrame();
+            failedViewer.SwitchRenderingEngine();
+            PumpOn(failedPlatform, () => failedViewer.WebViewController.State == WebViewState.Failed);
+            var status = Find(failedHost.Root.RootElement, "browser-status");
+            Check(status?.TextContent.Contains("fixture runtime missing", StringComparison.Ordinal) == true,
+                "initialization failure is exposed in status text");
+
+            void ClickSite(string id)
+            {
+                var target = Find(host.Root.RootElement, id) ?? throw new InvalidOperationException("Missing " + id);
+                host.Root.Input.DispatchClick(target);
+                platform.RunFrame();
+            }
+
+            void PumpOn(HeadlessPlatform targetPlatform, Func<bool> complete)
+            {
+                var deadline = Environment.TickCount64 + 3000;
+                while (!complete() && Environment.TickCount64 < deadline)
+                {
+                    targetPlatform.RunFrame();
+                    Thread.Sleep(1);
+                }
+                targetPlatform.RunFrame();
+                Check(complete(), "WebView initialization failure completed");
+            }
+        }
+        finally
+        {
+            WebViewRegistry.Reset();
+            if (previousBackend is not null) WebViewRegistry.RegisterDefault(previousBackend);
+        }
     }
 
     private sealed class DelayedHandler : HttpMessageHandler

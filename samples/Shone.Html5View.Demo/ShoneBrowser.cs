@@ -18,6 +18,9 @@ public sealed class ShoneBrowser : Shone.WebViewer
     internal ShoneBrowser(HttpClient http, bool legacyPage = false) : base(hasToolBars: true)
     {
         _http = http;
+        var allSites = SiteCatalog.AllSites;
+        Sites = allSites.Select(site => site.Url).ToArray();
+        SiteLabels = allSites.Select(site => $"{site.Category} · {site.Name}").ToArray();
         AddressSubmitted += LoadAddress;
         NavigationRequested += request =>
         {

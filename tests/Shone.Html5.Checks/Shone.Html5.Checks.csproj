@@ -9,6 +9,7 @@
     <Compile Include="../../samples/Shone.Html5View.Demo/G3DemoPage.cs" Link="G3DemoPage.cs" />
     <Compile Include="../Shared/G4*.cs" />
     <Compile Include="../../samples/Shone.Html5View.Demo/ShoneBrowser.cs" Link="ShoneBrowser.cs" />
+    <Compile Include="../../samples/Shone.Html5View.Demo/SiteCatalog.cs" Link="SiteCatalog.cs" />
     <Compile Include="../../samples/Shone.Html5View.Demo/DemoPage.cs" Link="DemoPage.cs" />
     <ProjectReference Include="../../src/Shone.Html5View.Win/Shone.Html5View.Win.csproj" />
     <PackageReference Include="AwAUI.Headless" Version="$(AwAUIVersion)" />
