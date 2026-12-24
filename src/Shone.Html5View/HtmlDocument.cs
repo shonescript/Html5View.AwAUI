@@ -21,15 +21,16 @@ public sealed partial class HtmlDocument : IDisposable
     private Func<double>? _clock;
     internal double PageTime { get; private set; }
 
-    private HtmlDocument(string html, bool trusted)
+    internal HtmlDocument(string html, bool trusted)
     {
-        _dom = DomTree.Parse(html, pauseForScripts: trusted, document: true);
+        _dom = DomTree.Parse(html, pauseForScripts: trusted, document: true, trustedDocumentNodes: trusted);
         _trusted = trusted;
     }
 
     public static HtmlDocument Parse(string html) => new(html, false);
 
-    /// <summary>Executes inline scripts on the owner thread at first layout. Only for trusted application content; not a sandbox.</summary>
+    /// <summary>Evaluates document node expressions at parse time and inline scripts at first layout.
+    /// Only for trusted application content on the owner thread; not a sandbox.</summary>
     public static HtmlDocument ParseTrusted(string html) => new(html, true);
 
     private float _zoom = 1;

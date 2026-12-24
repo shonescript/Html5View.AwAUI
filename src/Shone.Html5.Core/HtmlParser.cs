@@ -5,12 +5,24 @@ namespace Shone.Html5;
 
 internal sealed partial class DomTree
 {
+    private static readonly HashSet<string> DocumentTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "html", "head", "body", "title", "style", "script", "main", "article", "section", "nav", "aside", "header", "footer",
+        "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "a", "img", "figure", "figcaption",
+        "blockquote", "pre", "code", "em", "strong", "b", "i", "u", "s", "small", "sub", "sup", "mark",
+        "br", "hr", "ul", "ol", "li", "dl", "dt", "dd", "table", "caption", "thead", "tbody", "tfoot",
+        "tr", "th", "td", "details", "summary", "button", "label"
+    };
+
     private HtmlParser? _parser;
 
-    internal static DomTree Parse(string html, bool pauseForScripts = false, bool document = false)
+    internal static DomTree Parse(string html, bool pauseForScripts = false, bool document = false,
+        bool trustedDocumentNodes = false)
     {
+        html = NormalizeInput(html);
+        if (LooksLikeDocNodes(html, trustedDocumentNodes)) html = JauntToHtml(html, trustedDocumentNodes);
         var tree = new DomTree();
-        var parser = new HtmlParser(tree, NormalizeInput(html), document);
+        var parser = new HtmlParser(tree, html, document);
         if (parser.Read(pauseForScripts)) tree._parser = parser;
         return tree;
     }
@@ -69,9 +81,13 @@ internal sealed partial class DomTree
         private enum Mode : byte { Body, Template, Table, Columns, Caption, Section, Row, Cell }
         private Mode _mode = context switch
         {
-            "template" => Mode.Template, "table" => Mode.Table, "colgroup" => Mode.Columns,
-            "caption" => Mode.Caption, "thead" or "tbody" or "tfoot" => Mode.Section,
-            "tr" => Mode.Row, _ => Mode.Body
+            "template" => Mode.Template,
+            "table" => Mode.Table,
+            "colgroup" => Mode.Columns,
+            "caption" => Mode.Caption,
+            "thead" or "tbody" or "tfoot" => Mode.Section,
+            "tr" => Mode.Row,
+            _ => Mode.Body
         };
         private int _scope;
         private Stack<(Mode Mode, int Depth)>? _modes;
@@ -448,7 +464,10 @@ internal sealed partial class DomTree
                 _mode = tag switch
                 {
                     "caption" or "colgroup" or "thead" or "tbody" or "tfoot" => Mode.Table,
-                    "col" => Mode.Columns, "tr" => Mode.Section, "td" or "th" => Mode.Row, _ => Mode.Body
+                    "col" => Mode.Columns,
+                    "tr" => Mode.Section,
+                    "td" or "th" => Mode.Row,
+                    _ => Mode.Body
                 };
             if (_mode == Mode.Columns)
             {
@@ -464,9 +483,12 @@ internal sealed partial class DomTree
             }
             Mode part = tag switch
             {
-                "caption" => Mode.Caption, "colgroup" or "col" => Mode.Columns,
-                "thead" or "tbody" or "tfoot" => Mode.Section, "tr" => Mode.Row,
-                "td" or "th" => Mode.Cell, _ => Mode.Body
+                "caption" => Mode.Caption,
+                "colgroup" or "col" => Mode.Columns,
+                "thead" or "tbody" or "tfoot" => Mode.Section,
+                "tr" => Mode.Row,
+                "td" or "th" => Mode.Cell,
+                _ => Mode.Body
             };
             if (part == Mode.Body) return false;
             if (_mode == Mode.Body) return true;
@@ -633,10 +655,16 @@ internal sealed partial class DomTree
                 var name = text[next..nameEnd];
                 string? replacement = name switch
                 {
-                    "colon" when semicolon => ":", "apos" when semicolon => "'",
-                    "amp" when semicolon => "&", "lt" when semicolon => "<", "gt" when semicolon => ">",
-                    "quot" when semicolon => "\"", "nbsp" when semicolon => "\u00a0",
-                    "copy" when semicolon => "\u00a9", "reg" when semicolon => "\u00ae", "not" when semicolon => "\u00ac",
+                    "colon" when semicolon => ":",
+                    "apos" when semicolon => "'",
+                    "amp" when semicolon => "&",
+                    "lt" when semicolon => "<",
+                    "gt" when semicolon => ">",
+                    "quot" when semicolon => "\"",
+                    "nbsp" when semicolon => "\u00a0",
+                    "copy" when semicolon => "\u00a9",
+                    "reg" when semicolon => "\u00ae",
+                    "not" when semicolon => "\u00ac",
                     _ => null
                 };
                 if (replacement == null && semicolon)
@@ -653,8 +681,15 @@ internal sealed partial class DomTree
                     {
                         replacement = name[..length] switch
                         {
-                            "amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"",
-                            "nbsp" => "\u00a0", "copy" => "\u00a9", "reg" => "\u00ae", "not" => "\u00ac", _ => null
+                            "amp" => "&",
+                            "lt" => "<",
+                            "gt" => ">",
+                            "quot" => "\"",
+                            "nbsp" => "\u00a0",
+                            "copy" => "\u00a9",
+                            "reg" => "\u00ae",
+                            "not" => "\u00ac",
+                            _ => null
                         };
                         if (replacement == null) continue;
                         afterName = next + length;

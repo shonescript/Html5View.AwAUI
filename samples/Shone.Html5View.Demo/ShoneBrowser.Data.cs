@@ -70,7 +70,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     </html>
     """;
 
-    private const string DocumentNodeSource = """
+    private const string DocNodeSource = """
         html {
             head {
                 style.'p { color: navy; }',

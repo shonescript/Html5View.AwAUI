@@ -26,10 +26,10 @@ public class Html5Viewer : Component
     public event Action<Uri>? PopupRequested;
 
     /// <summary>Loads application-supplied trusted HTML and enables its Jaunt scripts.</summary>
-    public void LoadHtml(string html)
+    public void LoadHtml(string html, bool trusted = true)
     {
         ArgumentNullException.ThrowIfNull(html);
-        var next = HtmlDocument.ParseTrusted(html);
+        var next = new HtmlDocument(html, trusted);
         next.NavigationRequested += _navigation;
         ReplaceDocument(next);
     }

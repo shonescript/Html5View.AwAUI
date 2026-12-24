@@ -110,12 +110,12 @@ public class WebViewer : Html5Viewer
 
     protected void SetNavigationStatus(string status) => _status.Value = status;
 
-    protected void ShowExternalPage(string html, string address)
+    protected void ShowExternalPage(string html, string address, bool trusted)
     {
         _html = null;
         _lastAddress = address;
         _address.Value = address;
-        LoadUntrustedHtml(html);
+        LoadHtml(html, trusted);
     }
 
     protected virtual void OnNavigationStarting() { }

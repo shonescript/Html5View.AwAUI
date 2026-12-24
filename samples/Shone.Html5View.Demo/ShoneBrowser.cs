@@ -36,10 +36,10 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
 
     protected override NodeList BuildToolbarActions() =>
     [
-        new Button("DemoPage") { Id = "demo-page", OnClick = _ => ShowDemo(true) },
-        new Button("G3DemoPage") { Id = "g3-demo-page", OnClick = _ => ShowDemo(false) },
-        new Button("开始页") { Id = "start-page", OnClick =  _ => ShowPage(StartHtml, "demo:StartPage") },
-        //new Button("文档节点") { Id = "docnode-page", OnClick = _ => LoadDocumentNodes() }
+        new Button("Demo1") { Id = "demo-page", OnClick = _ => ShowDemo(true) },
+        new Button("Demo2") { Id = "g3-demo-page", OnClick = _ => ShowDemo(false) },
+        new Button("Demo3") { Id = "start-page", OnClick =  _ => ShowPage(StartHtml, "demo:StartPage") },
+        new Button("DocNode") { Id = "docnode-page", OnClick = _ => ShowPage(DocNodeSource, "demo:DocNode") }
     ];
 
     protected override void OnNavigationStarting()
@@ -63,8 +63,8 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
                 if (!IsMounted || !ReferenceEquals(_loading, loading)) { loading.Dispose(); return; }
                 _loading = null;
                 loading.Dispose();
-                ShowExternalPage(html, address);
-                SetNavigationStatus("External HTML loaded. Scripts and subresources are disabled.");
+                ShowExternalPage(html, address, true);
+                SetNavigationStatus("External HTML loaded in InProcessTrusted mode. Scripts and subresources are enabled.");
             });
         }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException)

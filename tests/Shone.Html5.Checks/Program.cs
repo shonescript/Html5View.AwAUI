@@ -17,6 +17,11 @@ internal static class Program
         if (Console.IsOutputRedirected) Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         try
         {
+            if (args is ["--js-to-html"])
+            {
+                JsToHtmlChecks.Run();
+                return 0;
+            }
             if (args is ["--browser-shell"])
             {
                 BrowserShellChecks.Run();
