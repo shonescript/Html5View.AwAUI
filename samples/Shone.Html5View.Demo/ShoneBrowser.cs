@@ -3,7 +3,7 @@ using AwAUI.UI;
 namespace Shone.Html5;
 
 /// <summary>Local fixtures and explicitly requested, inert external documents.</summary>
-public sealed class ShoneBrowser : Shone.WebViewer
+public sealed partial class ShoneBrowser : Shone.WebViewer
 {
     private readonly HttpClient _http;
     private CancellationTokenSource? _loading;
@@ -13,7 +13,8 @@ public sealed class ShoneBrowser : Shone.WebViewer
         AllowAutoRedirect = false,
         UseCookies = false,
         UseDefaultCredentials = false
-    }), legacyPage) { }
+    }), legacyPage)
+    { }
 
     internal ShoneBrowser(HttpClient http, bool legacyPage = false) : base(hasToolBars: true)
     {
@@ -36,7 +37,9 @@ public sealed class ShoneBrowser : Shone.WebViewer
     protected override NodeList BuildToolbarActions() =>
     [
         new Button("DemoPage") { Id = "demo-page", OnClick = _ => ShowDemo(true) },
-        new Button("G3DemoPage") { Id = "g3-demo-page", OnClick = _ => ShowDemo(false) }
+        new Button("G3DemoPage") { Id = "g3-demo-page", OnClick = _ => ShowDemo(false) },
+        new Button("开始页") { Id = "start-page", OnClick =  _ => ShowPage(StartHtml, "demo:StartPage") },
+        //new Button("文档节点") { Id = "docnode-page", OnClick = _ => LoadDocumentNodes() }
     ];
 
     protected override void OnNavigationStarting()
