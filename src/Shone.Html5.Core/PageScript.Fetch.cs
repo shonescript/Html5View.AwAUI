@@ -8,13 +8,14 @@ internal sealed partial class PageScript
     private sealed record FetchSettlement(JsFunction Resolve, JsFunction Reject, HtmlHostRequestToken Token);
     private readonly Dictionary<long, FetchSettlement> _fetches = [];
     private readonly Queue<(FetchSettlement State, HtmlHostResponse? Response, Exception? Error)> _fetchCompletions = [];
-    private readonly Func<string, string, string, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? _startFetch;
+    private readonly Func<string, string, string, HtmlHostHeader[], Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? _startFetch;
+    private HtmlHostHeader[] _responseHeaders = [];
 
-    private long QueueFetchRequest(string method, string target, string body, JsFunction resolve, JsFunction reject)
+    private long QueueFetchRequest(string method, string target, string body, HtmlHostHeader[] headers, JsFunction resolve, JsFunction reject)
     {
         if (_fetches.Count >= 64) throw new InvalidOperationException("Fetch request limit exceeded.");
         FetchSettlement? state = null;
-        HtmlHostRequestToken? token = _startFetch?.Invoke(method, target, body, (response, error) =>
+        HtmlHostRequestToken? token = _startFetch?.Invoke(method, target, body, headers, (response, error) =>
         {
             if (state == null || _engine == null || !_fetches.ContainsKey(state.Token.Request.Generation)) return;
             _fetchCompletions.Enqueue((state, response, error));
@@ -49,8 +50,9 @@ internal sealed partial class PageScript
             else
             {
                 _responseBytes = response!.Body;
+                _responseHeaders = response.Headers.ToArray();
                 try { engine.Invoke(state.Resolve, response.StatusCode, _responseBytes.Length); }
-                finally { _responseBytes = default; }
+                finally { _responseBytes = default; _responseHeaders = []; }
             }
             Checkpoint(engine);
         }
@@ -153,7 +155,8 @@ internal sealed partial class PageScript
             if(s?.aborted)return Promise.reject(s.reason);
             let body='';
             if(init.body!==undefined&&init.body!==null){if(typeof init.body==='string')body=init.body;else if(blobData.has(init.body))body=asBlob(init.body).text;else return Promise.reject(new TypeError('Fetch body supports strings and same-realm Blob only'));}
-            if(init.headers!==undefined&&init.headers!==null)return Promise.reject(new TypeError('Request headers are unsupported in this slice'));
+            let headers;
+            try{headers=Array.from(new Headers(init.headers))}catch(error){return Promise.reject(error)}
             if((method==='GET'||method==='HEAD')&&body.length)return Promise.reject(new TypeError('GET and HEAD requests cannot have a body'));
             return new Promise((resolve,reject)=>{
               let generation;
@@ -163,7 +166,7 @@ internal sealed partial class PageScript
                 try{
                   const bytes=method==='HEAD'||[204,205,304].includes(status)?null:new Uint8Array(size);
                   if(bytes)for(let i=0;i<size;i+=196608)bytes.set(Uint8Array.fromBase64(host.bodyChunk(i)),i);
-                  resolve(new Response(bytes,{status}));
+                  resolve(new Response(bytes,{status,headers:host.responseHeaders()}));
                 }catch(error){reject(error)}
               };
               const fail=(message,aborted)=>{
@@ -171,7 +174,7 @@ internal sealed partial class PageScript
                 reject(aborted?new DOMException(message,'AbortError'):new TypeError(String(message)));
               };
               if(s?.aborted){reject(s.reason);return}
-              try { generation=host.fetch(method,url,body,ok,fail);s?.actions.add(cancel); }
+              try { generation=host.fetch(method,url,body,headers,ok,fail);s?.actions.add(cancel); }
               catch(error) { fail(error?.message??error); }
             });
           }
@@ -201,25 +204,25 @@ internal sealed partial class PageScript
               const target=new URL(String(url),host.environment('href')).href;
               clearTimeout(this._timer);
               if(this._sent)this._controller.abort();
-              this._controller=null;this._sent=false;this.status=0;this.responseText='';this.response=null;
+              this._controller=null;this._sent=false;this.status=0;this.responseText='';this.response=null;this._headers=new Headers();this._responseHeaders=new Headers();
               this._method=String(method).toUpperCase();this._url=target;this.readyState=1;
               this.dispatchEvent(new Event('readystatechange'));
             }
-            setRequestHeader(){throw new TypeError('XHR request headers are unsupported in this slice')}
-            getResponseHeader(){return null}
-            getAllResponseHeaders(){return ''}
+            setRequestHeader(name,value){if(this.readyState!==1||this._sent)throw new DOMException('XHR is not opened','InvalidStateError');this._headers.append(name,value)}
+            getResponseHeader(name){return this._responseHeaders?.get(name)??null}
+            getAllResponseHeaders(){return Array.from(this._responseHeaders??[],([name,value])=>name+': '+value+'\r\n').join('')}
             send(body){if(this.readyState!==1||this._sent)throw new TypeError('XHR is not opened or already sent');this._sent=true;
               const c=this._controller=new AbortController();
               this._started=host.now();this._armTimeout();
-              fetch(this._url,{method:this._method,body,signal:c.signal}).then(
-                response=>response.text().then(text=>this._finish(c,'load',{status:response.status,text})),
+              fetch(this._url,{method:this._method,body,headers:this._headers,signal:c.signal}).then(
+                response=>response.text().then(text=>this._finish(c,'load',{status:response.status,text,headers:response.headers})),
                 error=>this._finish(c,error?.name==='AbortError'?'abort':'error'));
             }
             _finish(c,type,response){
               if(this._controller!==c||!this._sent)return;
               clearTimeout(this._timer);
               this._sent=false;this.status=response?.status??0;
-              this.responseText=response?.text??'';this.response=this.responseText;
+              this.responseText=response?.text??'';this.response=this.responseText;this._responseHeaders=response?.headers??new Headers();
               this.readyState=4;
               for(const name of ['readystatechange',type,'loadend']){
                 if(this._controller!==c)return;

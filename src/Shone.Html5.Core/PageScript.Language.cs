@@ -71,11 +71,31 @@ internal sealed partial class PageScript
               return result;
             }
           });
+          class PluginArray {
+            constructor(){throw new TypeError('Illegal constructor')}
+            get length(){return 0}
+            item(){return null}
+            namedItem(){return null}
+            refresh(){}
+            [Symbol.iterator](){return [][Symbol.iterator]()}
+            get [Symbol.toStringTag](){return 'PluginArray'}
+          }
+          class MimeTypeArray {
+            constructor(){throw new TypeError('Illegal constructor')}
+            get length(){return 0}
+            item(){return null}
+            namedItem(){return null}
+            [Symbol.iterator](){return [][Symbol.iterator]()}
+            get [Symbol.toStringTag](){return 'MimeTypeArray'}
+          }
+          const plugins=Object.freeze(Object.create(PluginArray.prototype));
+          const mimeTypes=Object.freeze(Object.create(MimeTypeArray.prototype));
           Object.defineProperty(globalThis,'navigator',{configurable:true,
             value:{ userAgent,userAgentData,platform:'Win32',appVersion:userAgent.replace(/^Mozilla\//,''),
               appCodeName:'Mozilla',appName:'Netscape',product:'Gecko',productSub:'20030107',vendor:'Google Inc.',vendorSub:'',
-              plugins:Object.freeze([]),mimeTypes:Object.freeze([]),javaEnabled:()=>false,
+              plugins,mimeTypes,javaEnabled:()=>false,
               language, languages:Object.freeze([language,"zh","en"]), cookieEnabled:false, maxTouchPoints:0 }});
+          Object.assign(globalThis,{PluginArray,MimeTypeArray});
           if (typeof Intl === 'undefined') {
             function NumberFormat(locales, opts={}) {
               if (!new.target) return new NumberFormat(locales,opts);

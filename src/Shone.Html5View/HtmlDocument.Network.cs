@@ -119,9 +119,9 @@ public sealed partial class HtmlDocument
         return true;
     }
 
-    internal HtmlHostRequestToken StartScriptFetch(string method, string target, string body,
+    internal HtmlHostRequestToken StartScriptFetch(string method, string target, string body, HtmlHostHeader[] headers,
         Action<HtmlHostResponse?, Exception?> completion) =>
-        StartHostRequest(method, target, null, System.Text.Encoding.UTF8.GetBytes(body), completion);
+        StartHostRequest(method, target, headers, System.Text.Encoding.UTF8.GetBytes(body), completion);
 
     private void DrainHostCompletions()
     {

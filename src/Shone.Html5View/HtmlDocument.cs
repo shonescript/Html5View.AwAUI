@@ -15,6 +15,7 @@ public sealed partial class HtmlDocument : IDisposable
     private readonly DomTree _dom;
     private long _frames;
     private bool _disposed, _pending = true, _updating, _commitDrained, _queuedDuringCommit, _refreshSheets;
+    private bool _webGlRequested;
     private LayoutTree? _layout;
     private RetainedCanvas? _canvas;
     private PageScript? _script;
@@ -57,6 +58,8 @@ public sealed partial class HtmlDocument : IDisposable
     }
 
     public int NodeCount => _dom.Count;
+    /// <summary>True after trusted script requested an unavailable WebGL context.</summary>
+    public bool WebGlRequested => _webGlRequested;
     internal DomTree Dom => _dom;
     internal bool HasScriptRuntime => _script != null;
     public DocumentMetrics Metrics => _layout?.Metrics(_frames) ?? default;
@@ -163,7 +166,8 @@ public sealed partial class HtmlDocument : IDisposable
             {
                 _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, RequestTask, Tree.Media, Tree,
                     Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength,
-                    CancelHostRequest, RequestNavigation, Channels, BrowserEnvironment, MaximumTimers, RequestPicker, _inlineModules);
+                    CancelHostRequest, RequestNavigation, Channels, BrowserEnvironment, MaximumTimers, RequestPicker, _inlineModules,
+                    () => _webGlRequested = true);
                 _script.OnError = (source, error) =>
                 {
                     if (ScriptError is not { } report) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);

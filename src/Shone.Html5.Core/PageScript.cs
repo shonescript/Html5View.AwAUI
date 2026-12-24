@@ -45,12 +45,13 @@ internal sealed partial class PageScript : IDisposable
     internal PageScript(DomTree dom, Func<int, Rect> geometry, PageCanvas canvas, Action requestFrame,
         Action<double?>? requestTask, MediaViewport viewport,
         LayoutTree layout, Action<int> activate,
-        Func<string, string, string, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? fetchRequest = null,
+        Func<string, string, string, HtmlHostHeader[], Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? fetchRequest = null,
         Func<string, bool>? navigateFragment = null, Func<bool>? historyBack = null,
         Func<bool>? historyForward = null, Func<string>? locationHash = null, Func<int>? historyLength = null,
         Func<HtmlHostRequestToken, bool>? cancelFetch = null,
         Action<string, string, string, bool>? navigate = null, PageChannels? channels = null,
-        Func<string, string>? environment = null, int timerLimit = PageTasks.Capacity, Func<int, bool>? picker = null, bool inlineModules = false)
+        Func<string, string>? environment = null, int timerLimit = PageTasks.Capacity, Func<int, bool>? picker = null,
+        bool inlineModules = false, Action? webGlRequested = null)
     {
         _tasks = new(timerLimit);
         if (inlineModules) _modules = new();
@@ -99,6 +100,11 @@ internal sealed partial class PageScript : IDisposable
             });
             engine.SetFunction<string, string>("__page_environment", key => environment?.Invoke(key) ?? "");
             engine.SetFunction<int, bool>("__page_picker", id => picker?.Invoke(id) == true);
+            engine.SetFunction("__page_webgl", (ref JsCallContext c) =>
+            {
+                webGlRequested?.Invoke();
+                return default;
+            });
             BindChannels(engine, channels);
             BindInteraction(engine, dom, layout, activate);
             engine.SetFunction<double>("__page_now", () => _now);
@@ -151,12 +157,30 @@ internal sealed partial class PageScript : IDisposable
             {
                 if (_fetches.Remove((long)generation, out var state)) cancelFetch?.Invoke(state.Token);
             });
+            engine.SetFunction("__page_responseHeaders", (ref JsCallContext c) =>
+            {
+                var pairs = new JsValue[_responseHeaders.Length];
+                for (int i = 0; i < pairs.Length; i++) pairs[i] = c.CreateArray([_responseHeaders[i].Name, _responseHeaders[i].Value]);
+                return c.CreateArray(pairs);
+            });
             engine.SetFunction("__page_fetch", (ref JsCallContext c) =>
             {
-                if (c.ArgumentCount != 5 || !c[3].IsFunction || !c[4].IsFunction)
+                if (c.ArgumentCount != 6 || !c[4].IsFunction || !c[5].IsFunction)
                     throw c.TypeError("Invalid fetch request.");
-                return (double)QueueFetchRequest(c.GetString(0)!, c.GetString(1)!, c.GetString(2)!,
-                    JsFunction.FromValue(engine, c[3]), JsFunction.FromValue(engine, c[4]));
+                var pairs = c[3];
+                var countValue = c.GetOwnDataProperty(pairs, "length");
+                if (!countValue.IsNumber || countValue.AsNumber() is < 0 or > 32) throw c.TypeError("Invalid request headers.");
+                var headers = new HtmlHostHeader[(int)countValue.AsNumber()];
+                for (int i = 0; i < headers.Length; i++)
+                {
+                    var pair = c.GetOwnDataProperty(pairs, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    var name = c.GetOwnDataProperty(pair, "0");
+                    var value = c.GetOwnDataProperty(pair, "1");
+                    if (!name.IsString || !value.IsString) throw c.TypeError("Invalid request header pair.");
+                    headers[i] = new HtmlHostHeader(name.AsString(), value.AsString());
+                }
+                return (double)QueueFetchRequest(c.GetString(0)!, c.GetString(1)!, c.GetString(2)!, headers,
+                    JsFunction.FromValue(engine, c[4]), JsFunction.FromValue(engine, c[5]));
             });
             engine.SetFunction<string, int>("__page_element", dom.CreateElement);
             engine.SetFunction<string, int>("__page_textNode", dom.CreateText);
@@ -295,11 +319,83 @@ internal sealed partial class PageScript : IDisposable
                 _lastScript = JsCompiler.CompileScript(source, CompileOptions);
                 _lastSource = source;
             }
-            engine.Evaluate(_lastScript!);
+            try { engine.Evaluate(_lastScript!); }
+            catch (JsException error)
+            {
+                if (!TryDescribeNonCallable(source, error, out var description) || OnError is not { } report) throw;
+                report(origin ?? "script", new InvalidOperationException(description, error));
+                return;
+            }
             Checkpoint(engine);
             ReportErrors(origin);
         }
         finally { Exit(engine); }
+    }
+
+    private static bool TryDescribeNonCallable(string source, JsException error, out string description)
+    {
+        description = "";
+        if (error.Name != "TypeError" || !error.ErrorMessage.Contains("not a function", StringComparison.OrdinalIgnoreCase)) return false;
+        int line = 0, column = 0;
+        foreach (var frame in error.JsStackTrace.Split('\n'))
+        {
+            var value = frame.AsSpan().Trim();
+            int close = value.LastIndexOf(')');
+            if (close >= 0) value = value[..close];
+            int last = value.LastIndexOf(':');
+            if (last <= 0 || !int.TryParse(value[(last + 1)..], out column)) continue;
+            int previous = value[..last].LastIndexOf(':');
+            if (previous <= 0 || !int.TryParse(value[(previous + 1)..last], out line)) continue;
+            break;
+        }
+        if (line <= 0 || column <= 0) return false;
+        int start = 0;
+        for (int current = 1; current < line; current++)
+        {
+            int newline = source.IndexOf('\n', start);
+            if (newline < 0) return false;
+            start = newline + 1;
+        }
+        int end = source.IndexOf('\n', start);
+        if (end < 0) end = source.Length;
+        var text = source.AsSpan(start, end - start);
+        int cursor = column - 1;
+        if ((uint)cursor >= (uint)text.Length || !IdentifierStart(text[cursor])) return false;
+        int nameStart = cursor;
+        cursor++;
+        while (cursor < text.Length && IdentifierPart(text[cursor])) cursor++;
+        while (true)
+        {
+            int dot = cursor;
+            while (dot < text.Length && char.IsWhiteSpace(text[dot])) dot++;
+            if (dot >= text.Length || text[dot] != '.') break;
+            dot++;
+            while (dot < text.Length && char.IsWhiteSpace(text[dot])) dot++;
+            if (dot >= text.Length || !IdentifierStart(text[dot])) return false;
+            cursor = dot + 1;
+            while (cursor < text.Length && IdentifierPart(text[cursor])) cursor++;
+        }
+        int call = cursor;
+        while (call < text.Length && char.IsWhiteSpace(text[call])) call++;
+        if (call >= text.Length || text[call] != '(') return false;
+        while (nameStart > 0)
+        {
+            int dot = nameStart;
+            while (dot > 0 && char.IsWhiteSpace(text[dot - 1])) dot--;
+            if (dot == 0 || text[dot - 1] != '.') break;
+            int previousEnd = dot - 1;
+            while (previousEnd > 0 && char.IsWhiteSpace(text[previousEnd - 1])) previousEnd--;
+            int previousStart = previousEnd;
+            while (previousStart > 0 && IdentifierPart(text[previousStart - 1])) previousStart--;
+            if (previousStart == previousEnd || !IdentifierStart(text[previousStart])) break;
+            nameStart = previousStart;
+        }
+        var target = text[nameStart..cursor].ToString().Replace(" ", "", StringComparison.Ordinal);
+        description = $"{target} is not callable at {line}:{column}";
+        return true;
+
+        static bool IdentifierStart(char c) => c is '_' or '$' || char.IsAsciiLetter(c) || c >= 0x80 && char.IsLetter(c);
+        static bool IdentifierPart(char c) => IdentifierStart(c) || char.IsAsciiDigit(c) || c >= 0x80 && char.IsDigit(c);
     }
 
     internal bool HasFrameWork => _focusEvents.Count != 0 || _channels?.Pending == true || _pending.Count != 0 || _lifecyclePending && _openModules == 0 || ImagesReady || _scrollPending || _hashChangePending ||
@@ -899,12 +995,21 @@ internal sealed partial class PageScript : IDisposable
             if (value === null) detachAttribute(target,name);
             host.setAttr(idOf(target), name, value);
           }
+          let webGlRequested=false;
           class HTMLCanvasElement extends HTMLElement {
             get width() { return Number(this.getAttribute('width') ?? 300); }
             set width(value) { this.setAttribute('width', value >>> 0); }
             get height() { return Number(this.getAttribute('height') ?? 150); }
             set height(value) { this.setAttribute('height', value >>> 0); }
             getContext(type,options) {
+              if(type==='webgl'||type==='webgl2'||type==='experimental-webgl'){
+                if(!webGlRequested){
+                  webGlRequested=true;
+                  host.webgl();
+                  try{console.warn('轻量引擎不支持 WebGL，请切换系统内核')}catch{}
+                }
+                return null;
+              }
               if (type !== '2d') return null;
               let context = contexts.get(this);
               if (!context) {
