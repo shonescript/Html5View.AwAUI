@@ -38,7 +38,7 @@ internal sealed partial class CssCascade
     private readonly List<CssGradient> _gradients = [];
     private readonly Dictionary<string,int> _gradientIds = new(StringComparer.Ordinal);
 
-    private bool ParseImage(ReadOnlySpan<char> value, ulong rank, Span<Declaration> block, Property property = Property.Image)
+    private static bool ParseImage(ReadOnlySpan<char> value, ulong rank, Span<Declaration> block, CssCascade? owner, Property property = Property.Image)
     {
         if (value is "none" or "initial" or "unset" or "inherit")
         {
@@ -51,9 +51,9 @@ internal sealed partial class CssCascade
         bool radial = function.StartsWith("radial-gradient("), conic = function.StartsWith("conic-gradient(");
         if (!radial && !conic && !function.StartsWith("linear-gradient(")) return false;
         string key = value.ToString();
-        if (!_gradientIds.TryGetValue(key, out int id))
+        if (owner == null || !owner._gradientIds.TryGetValue(key, out int id))
         {
-            if (_gradients.Count >= 1024) return false;
+            if (owner?._gradients.Count >= 1024) return false;
             var args = function[(conic ? 15 : 16)..^1];
             float angle = conic ? 0 : 180;
             var kind = radial ? CssGradientKind.Ellipse : conic ? CssGradientKind.Conic : CssGradientKind.Linear;
@@ -123,8 +123,9 @@ internal sealed partial class CssCascade
                 if (period <= 0 || stops[0].Offset != 0) return false;
                 for (int i = 0; i < count; i++) stops[i] = new(stops[i].Offset / period, stops[i].Color);
             }
-            _gradients.Add(new(angle, kind, stops[..count].ToArray(), period));
-            _gradientIds.Add(key, id = _gradients.Count);
+            if (owner == null) return true;
+            owner._gradients.Add(new(angle, kind, stops[..count].ToArray(), period));
+            owner._gradientIds.Add(key, id = owner._gradients.Count);
         }
         Put(block, property, rank, new() { Number = id });
         return true;

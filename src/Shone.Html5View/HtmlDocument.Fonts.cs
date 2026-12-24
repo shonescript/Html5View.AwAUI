@@ -69,8 +69,9 @@ public sealed partial class HtmlDocument
 
     private readonly Dictionary<string, FontFace?> _fontAssets = new(StringComparer.Ordinal);
     private readonly Dictionary<CssWebFont, FontFace> _fontFaces = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<string, HtmlHostRequestToken?> _fontLoads = new(StringComparer.Ordinal);
-    private int _fontBytes, _fontEpoch;
+    private sealed class FontTransfer { internal HtmlHostRequestToken? Token; }
+    private readonly Dictionary<string, FontTransfer> _fontLoads = new(StringComparer.Ordinal);
+    private int _fontBytes, _fontRequests;
     private bool _scheduleFonts;
     private TextEngine? _documentText;
 
@@ -112,7 +113,7 @@ public sealed partial class HtmlDocument
             if (!FontPolicyAllows(key)) return null;
             if (!data)
             {
-                _fontLoads.Add(key, null);
+                _fontLoads.Add(key, new());
                 _scheduleFonts = true;
                 return null;
             }
@@ -136,11 +137,24 @@ public sealed partial class HtmlDocument
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
 
+    private void RefreshWebFonts()
+    {
+        _documentText?.ClearCaches();
+        _fontFaces.Clear();
+        if (_fontLoads.Count == 0) return;
+        foreach (var (key, transfer) in _fontLoads.ToArray())
+        {
+            if (Tree.ActiveFonts.Any(rule => StyleAddress(rule.Source, out string active) && active == key)) continue;
+            _fontLoads.Remove(key);
+            _fontAssets.Remove(key);
+            if (transfer.Token != null) CancelHostRequest(transfer.Token);
+        }
+    }
+
     private void SuspendFonts()
     {
-        _fontEpoch++;
         if (_disposed) _fontLoads.Clear();
-        else foreach (string key in _fontLoads.Keys) _fontLoads[key] = null;
+        else foreach (string key in _fontLoads.Keys) _fontLoads[key] = new();
         _scheduleFonts = _fontLoads.Count != 0;
     }
 
@@ -148,36 +162,47 @@ public sealed partial class HtmlDocument
     {
         if (!_scheduleFonts || _layout == null) return;
         _scheduleFonts = false;
-        int epoch = _fontEpoch;
-        foreach (var (key, pending) in _fontLoads.ToArray())
+        foreach (var (key, transfer) in _fontLoads.ToArray())
         {
-            if (epoch != _fontEpoch) return;
-            if (pending != null || !_fontLoads.ContainsKey(key)) continue;
+            if (transfer.Token != null || _fontLoads.GetValueOrDefault(key) != transfer) continue;
+            if (_fontRequests >= 128 || _fontBytes >= 4_000_000 || !FontPolicyAllows(key))
+            {
+                _fontLoads.Remove(key);
+                continue;
+            }
             try
             {
+                _fontRequests++;
                 var token = StartScriptFetch("GET", key, default, [new("Accept", "font/ttf, font/otf")],
                     new(false, false, "no-referrer"), (response, _) =>
                     {
-                        if (epoch == _fontEpoch) CompleteFont(key, response);
+                        if (_fontLoads.GetValueOrDefault(key) == transfer) CompleteFont(key, response);
+                        else if (response != null) _fontBytes += response.Body.Length;
                     });
-                if (epoch == _fontEpoch && _fontLoads.ContainsKey(key)) _fontLoads[key] = token;
+                if (_fontLoads.GetValueOrDefault(key) == transfer) transfer.Token = token;
                 else CancelHostRequest(token);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                if (epoch == _fontEpoch) _fontLoads.Remove(key);
+                if (_fontLoads.GetValueOrDefault(key) == transfer) _fontLoads.Remove(key);
             }
         }
     }
 
     private void CompleteFont(string key, HtmlHostResponse? response)
     {
-        if (!_fontLoads.Remove(key) || _disposed || response is not { StatusCode: >= 200 and < 300 } ||
-            !FontPolicyAllows(response.FinalUrl?.AbsoluteUri ?? key)) return;
+        if (!_fontLoads.Remove(key) || _disposed || response == null) return;
+        if (response.StatusCode is < 200 or >= 300 || !FontPolicyAllows(response.FinalUrl?.AbsoluteUri ?? key))
+        {
+            _fontBytes += response.Body.Length;
+            return;
+        }
         if ((_fontAssets[key] = DecodeFont(response.Body)) == null) return;
         _documentText?.ClearCaches();
+        HashSet<string> refreshed = new(StringComparer.OrdinalIgnoreCase);
         foreach (var rule in Tree.ActiveFonts)
-            if (StyleAddress(rule.Source, out string address) && address == key) Tree.FontAvailable(rule.Family);
+            if (StyleAddress(rule.Source, out string address) && address == key && refreshed.Add(rule.Family))
+                Tree.FontAvailable(rule.Family);
         Request();
     }
 }

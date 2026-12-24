@@ -25,7 +25,9 @@ internal sealed partial class PageScript
           const localChannels=new Map();
           class BroadcastChannel extends EventTarget {
             constructor(name){
-              super();this.name=semanticString(name);
+              super();
+              if(!arguments.length)throw new TypeError('Expected channel name');
+              Object.defineProperty(this,'name',{value:semanticString(name),enumerable:true});
               if(!localChannels.has(this.name))localChannels.set(this.name,new Set());
               localChannels.get(this.name).add(this);
             }

@@ -65,7 +65,18 @@ internal sealed partial class PageScript
     {
         if (_elementScroll is not { Count: > 0 } batch) return;
         (_elementScroll, _deliveringScroll) = (_deliveringScroll, batch);
-        try { foreach (int id in batch) DispatchEvent(engine, "scroll", id); }
+        try
+        {
+            foreach (int id in batch)
+            {
+                if (!_imageDom.ComposedConnected(id))
+                {
+                    int root = _imageDom.Tag(id) == "#document" ? id : _imageDom.DocumentOwner(id);
+                    if (root <= 0 || _imageDom.FrameForDocument(root) < 0 || !_imageDom.InDocumentTree(id)) continue;
+                }
+                DispatchEvent(engine, "scroll", id);
+            }
+        }
         finally { batch.Clear(); }
     }
 

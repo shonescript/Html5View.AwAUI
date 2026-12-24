@@ -4,12 +4,31 @@ namespace Shone.Html5;
 
 internal sealed partial class DomTree
 {
-    // Secondary documents share the arena and quotas. They have no browsing
-    // context and never enter the active ID, script or resource queues.
+    // Secondary documents share the arena and quotas. A blank iframe can
+    // supply a viewport, but not the main ID, script or resource queues.
     private readonly Dictionary<int,string> _documents = [];
     private readonly Dictionary<int,int> _detachedOwners = [];
     private readonly Dictionary<int,(string Name,string Namespace)> _qualified = [];
     private readonly Dictionary<(int Id,string Name),string> _attributeNamespaces = [];
+    private int _parserBytes = 1 << 20, _parserNodes = MaxNodes, _parserDepth = MaxDepth;
+    private int _parseEnd = MaxNodes, _parseDepth = MaxDepth;
+
+    internal void SetDomParserLimits(int maximumBytes, int maximumNodes, int maximumDepth)
+    {
+        if (maximumBytes is < 1 or > 1_048_576) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
+        if (maximumNodes is < 1 or > MaxNodes) throw new ArgumentOutOfRangeException(nameof(maximumNodes));
+        if (maximumDepth is < 1 or > MaxDepth) throw new ArgumentOutOfRangeException(nameof(maximumDepth));
+        (_parserBytes, _parserNodes, _parserDepth) = (maximumBytes, maximumNodes, maximumDepth);
+    }
+
+    internal int ParseFromString(string input, string contentType)
+    {
+        if (input.Length > _parserBytes) return -1;
+        _parseEnd = Math.Min(MaxNodes, Count + _parserNodes);
+        _parseDepth = _parserDepth;
+        try { return ParseDetached(input, contentType, _parserBytes); }
+        finally { _parseEnd = MaxNodes; _parseDepth = MaxDepth; }
+    }
 
     internal string ContentType(int id) => _documents.GetValueOrDefault(id, "text/html");
     internal int DocumentOwner(int id)
@@ -56,11 +75,6 @@ internal sealed partial class DomTree
         info.Namespace.Length == 0 ? null : info.Namespace :
         IsSvg(id) ? "http://www.w3.org/2000/svg" : "http://www.w3.org/1999/xhtml";
     internal string? AttributeNamespace(int id, string name) => _attributeNamespaces.GetValueOrDefault((id,name));
-    internal void SetNamespace(int id, string name, string? ns)
-    {
-        if (string.IsNullOrEmpty(ns)) _attributeNamespaces.Remove((id,name));
-        else if (Attribute(id,name) != null) _attributeNamespaces[(id,name)] = ns;
-    }
     internal int QualifiedElement(string ns, string name)
     {
         XmlConvert.VerifyName(name);
@@ -93,11 +107,43 @@ internal sealed partial class DomTree
         return root;
     }
 
-    internal int ParseDetached(string input, string contentType)
+    private readonly record struct ParseCheckpoint(int Nodes, int Values, int Attributes, int Names,
+        bool Frames, bool Animations);
+
+    private ParseCheckpoint BeginSpeculativeParse()
     {
-        if (input.Length > 1048576 || System.Text.Encoding.UTF8.GetByteCount(input) > 1048576) return -1;
-        int checkpoint = Count, values = _valueChars, attrs = _attributeCount, names = _nameChars;
         _provisionalNames = [];
+        return new(Count, _valueChars, _attributeCount, _nameChars, HasFrames, HasSvgAnimations);
+    }
+
+    // Only handles created since this checkpoint are unpublished and reusable.
+    private void DiscardParse(ParseCheckpoint start)
+    {
+        while (Count > start.Nodes)
+        {
+            int id = --Count;
+            if (_attributeNamespaces.Count != 0 && At(id).Attributes is { } attributes)
+                foreach (var attr in attributes) _attributeNamespaces.Remove((id,attr.Name));
+            _templates?.Remove(id);
+            _qualified.Remove(id);
+            _documents.Remove(id);
+            At(id) = default;
+        }
+        int pages = (Count + PageSize - 1) >> PageBits;
+        if (_pages.Count > pages) _pages.RemoveRange(pages, _pages.Count - pages);
+        _valueChars = start.Values;
+        _attributeCount = start.Attributes;
+        foreach (string name in _provisionalNames!) _names.Remove(name);
+        _provisionalNames!.Clear();
+        _nameChars = start.Names;
+        HasFrames = start.Frames;
+        HasSvgAnimations = start.Animations;
+    }
+
+    internal int ParseDetached(string input, string contentType, int maxBytes = 1_048_576)
+    {
+        if (input.Length > maxBytes || System.Text.Encoding.UTF8.GetByteCount(input) > maxBytes) return -1;
+        var start = BeginSpeculativeParse();
         try
         {
             int root = NewDocument(contentType);
@@ -106,30 +152,21 @@ internal sealed partial class DomTree
         }
         catch (Exception error) when (error is XmlException or InvalidOperationException or ArgumentException)
         {
-            // No node handles escape this inert parse. Return unpublished slots
-            // and their metadata before publishing an error document.
-            while (Count > checkpoint)
-            {
-                int id = --Count;
-                if (At(id).Attributes is { } attributes)
-                    foreach (var attr in attributes) _attributeNamespaces.Remove((id,attr.Name));
-                _templates?.Remove(id);
-                _qualified.Remove(id);
-                _documents.Remove(id);
-                At(id) = default;
-            }
-            int pages = (Count + PageSize - 1) >> PageBits;
-            if (_pages.Count > pages) _pages.RemoveRange(pages, _pages.Count - pages);
-            _valueChars = values;
-            _attributeCount = attrs;
-            foreach (string name in _provisionalNames) _names.Remove(name);
-            _nameChars = names;
+            DiscardParse(start);
             if (error is not XmlException) return -1;
-            int root = NewDocument(contentType);
-            int parserError = QualifiedElement("http://www.mozilla.org/newlayout/xml/parsererror.xml","parsererror");
-            AppendParsed(root,parserError);
-            AppendParsed(parserError,CreateText("Invalid XML document"));
-            return root;
+            try
+            {
+                int root = NewDocument(contentType);
+                int parserError = QualifiedElement("http://www.mozilla.org/newlayout/xml/parsererror.xml","parsererror");
+                AppendParsed(root,parserError);
+                AppendParsed(parserError,CreateText("Invalid XML document"));
+                return root;
+            }
+            catch (InvalidOperationException)
+            {
+                DiscardParse(start);
+                return -1;
+            }
         }
         finally { _provisionalNames = null; }
     }
@@ -153,15 +190,25 @@ internal sealed partial class DomTree
             switch (reader.NodeType)
             {
                 case XmlNodeType.Element:
-                    if (reader.AttributeCount > MaxAttributesPerElement)
+                    if (reader.AttributeCount > MaxAttributesPerElement || reader.AttributeCount > MaxAttributes - _attributeCount)
                         throw new InvalidOperationException("DOM attribute budget exceeded.");
                     int element = QualifiedElement(reader.NamespaceURI,reader.Name);
                     if (reader.MoveToFirstAttribute())
                     {
+                        // Publish no attribute mutations, resource callbacks or
+                        // disclosure events from a still speculative XML tree.
+                        var attrs = At(element).Attributes = new Attr[reader.AttributeCount];
+                        _attributeCount += attrs.Length;
+                        int index = 0;
                         do
                         {
-                            SetAttribute(element,reader.Name,reader.Value);
-                            SetNamespace(element,reader.Name,reader.NamespaceURI);
+                            if (reader.Name.Length > MaxNameChars - _nameChars)
+                                throw new InvalidOperationException("DOM name budget exceeded.");
+                            _nameChars += reader.Name.Length;
+                            ReserveValues(reader.Value.Length);
+                            attrs[index++] = new(reader.Name, reader.Value);
+                            if (reader.NamespaceURI.Length != 0)
+                                _attributeNamespaces.Add((element,reader.Name),reader.NamespaceURI);
                         } while (reader.MoveToNextAttribute());
                         reader.MoveToElement();
                     }

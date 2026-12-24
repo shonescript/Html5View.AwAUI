@@ -5,6 +5,7 @@ internal sealed partial class DomTree
     private readonly Dictionary<int,int> _blankDocuments = [];
     private readonly Dictionary<int,int> _frameOwners = [];
     private readonly Dictionary<int,int> _frameGenerations = [];
+    private readonly Dictionary<int,HtmlParser> _inertWriters = [];
     private int _nextFrameGeneration;
 
     internal bool IsBlankFrame(int id) => Tag(id) == "iframe" && !IsSvg(id) && Connected(id) &&
@@ -37,12 +38,17 @@ internal sealed partial class DomTree
     internal void RetireFrame(int id)
     {
         _frameGenerations.Remove(id);
-        if (_blankDocuments.Remove(id,out int root)) _frameOwners.Remove(root);
+        if (_blankDocuments.Remove(id,out int root))
+        {
+            _frameOwners.Remove(root);
+            _inertWriters.Remove(root);
+        }
     }
 
     internal void RetireAllFrames()
     {
         _frameGenerations.Clear();
+        _inertWriters.Clear();
         _frameOwners.Clear();
         _blankDocuments.Clear();
     }
@@ -51,9 +57,31 @@ internal sealed partial class DomTree
     {
         if (!_documents.TryGetValue(root,out string? type) || type != "text/html")
             throw new InvalidOperationException("Expected an inert HTML document.");
-        int fragment = CreateFragment();
-        new HtmlParser(this, "", document:true, root:fragment).Read(false);
-        ValidateTransfer(root,fragment);
-        Transfer(root,fragment,true,-1);
+        SetText(root, "");
+        _inertWriters[root] = new HtmlParser(this, "", document:true, root:root);
+    }
+
+    internal bool WritingDocument(int root) => _inertWriters.ContainsKey(root);
+
+    internal bool WriteDocument(int root, string markup, bool close)
+    {
+        if (markup.Length > 1_048_576) return false;
+        if (!WritingDocument(root))
+        {
+            if (close) return true;
+            ResetHtmlDocument(root);
+        }
+        try
+        {
+            _inertWriters[root].FeedInert(markup, close);
+            if (close) _inertWriters.Remove(root);
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            _inertWriters.Remove(root);
+            return false;
+        }
+        finally { Changed?.Invoke(root, DomChange.Children, null); }
     }
 }

@@ -24,7 +24,8 @@ internal sealed partial class PageScript
         engine.SetFunction<int,string>("__page_doctypeName", id => dom.DoctypeInfo(id).Name);
         engine.SetFunction<int,string>("__page_doctypePublic", id => dom.DoctypeInfo(id).PublicId);
         engine.SetFunction<int,string>("__page_doctypeSystem", id => dom.DoctypeInfo(id).SystemId);
-        engine.SetFunction<string,string,int>("__page_parseDetached",dom.ParseDetached);
+        engine.SetFunction<string,string,int>("__page_parseDetached",dom.ParseFromString);
+        engine.SetFunction<int>("__page_htmlDocument", () => dom.ParseDetached("<!doctype html>", "text/html"));
         engine.SetFunction<int,int>("__page_frameGeneration",dom.FrameGeneration);
         engine.SetFunction<int,bool>("__page_blankFrame",dom.IsBlankFrame);
         engine.SetFunction<int>("__page_frameCount", () => dom.WindowFrameCount);
@@ -37,18 +38,22 @@ internal sealed partial class PageScript
         engine.SetFunction<int,int>("__page_frameRoot",dom.FrameRoot);
         engine.SetFunction<int,int>("__page_frameOwner",dom.FrameForDocument);
         engine.SetFunction<int>("__page_resetDocument",dom.ResetHtmlDocument);
+        engine.SetFunction<int,bool>("__page_writingDocument",dom.WritingDocument);
+        engine.SetFunction<int,string,bool,bool>("__page_writeDocument",dom.WriteDocument);
     }
 
     private const string DocumentBindings = """
-          const writingDocuments=new WeakSet(),frameViews=new WeakMap();
+          const frameViews=new WeakMap();
           Document.prototype.open=function(){
             if(this===doc||this instanceof XMLDocument)
               throw new DOMException('Cannot replace the active page or XML','InvalidStateError');
             host.resetDocument(idOf(this));
-            writingDocuments.add(this);
             return this;
           };
-          Document.prototype.close=function(){writingDocuments.delete(this)};
+          Document.prototype.close=function(){
+            if(this!==doc&&!host.writeDocument(idOf(this),'',true))
+              throw new DOMException('Cannot finish document stream','InvalidStateError');
+          };
           function frameView(frame){
             const id=idOf(frame),version=host.frameGeneration(id);
             if(!version)return null;
@@ -146,7 +151,7 @@ internal sealed partial class PageScript
             constructor(){throw new TypeError('Illegal constructor')}
             hasFeature(){return true}
             createHTMLDocument(title){
-              const result=node(host.parseDetached('<!doctype html><html><head></head><body></body></html>','text/html'));
+              const result=node(host.htmlDocument());
               if(!result)throw new TypeError('Document limit exceeded');
               if(title!==undefined)result.title=String(title);
               return result;

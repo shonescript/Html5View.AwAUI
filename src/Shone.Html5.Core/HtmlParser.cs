@@ -147,7 +147,28 @@ internal sealed partial class DomTree
             (_writes ??= new()).Append(markup);
         }
 
-        internal bool Read(bool pause)
+        // The same open-element stack spans successive child document writes.
+        // Drop each consumed source chunk. Never resume into the main document
+        // if the parent script adopted an open element between calls.
+        internal void FeedInert(string markup, bool close)
+        {
+            if (_root == 0 || !document || !Local(_parent) || !Local(_html) || !Local(_head) || !Local(_body))
+                throw new InvalidOperationException("Document stream lost its context.");
+            for (int i = 0; i < _depth; i++)
+                if (!Local(_ancestors[i])) throw new InvalidOperationException("Document stream lost its context.");
+            int bytes = Encoding.UTF8.GetByteCount(markup);
+            if (bytes > 1_048_576 - _written) throw new InvalidOperationException("Document write budget exceeded.");
+            _written += bytes;
+            html = NormalizeInput(markup);
+            _pos = 0;
+            Read(false, close);
+            html = "";
+            _attrs.AsSpan().Clear();
+
+            bool Local(int node) => node < 0 || node == _root || tree.DocumentOwner(node) == _root;
+        }
+
+        internal bool Read(bool pause, bool endOfInput = true)
         {
             if (_root != 0 && (IsRaw(context) || context is "textarea" or "title"))
             {
@@ -196,7 +217,7 @@ internal sealed partial class DomTree
                 if (pause && _scripts != null && _scripts.Count > prior) { paused = true; break; }
             }
             FlushMergedText();
-            if (!paused && document && _body < 0) EnsureBody();
+            if (!paused && endOfInput && document && _body < 0) EnsureBody();
             if (prior == 0 && _root == 0)
             {
                 tree.StyleText = _styles?.ToString() ?? string.Empty;

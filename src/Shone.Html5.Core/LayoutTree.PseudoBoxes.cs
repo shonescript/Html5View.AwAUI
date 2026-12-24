@@ -1,6 +1,5 @@
 using AwAUI;
 using AwAUI.Graphics;
-using System.Numerics;
 
 namespace Shone.Html5;
 
@@ -36,7 +35,7 @@ internal sealed partial class LayoutTree
             if (_generatedBoxes.Count >= 4096) return;
             _generatedBoxes.Add(key, pseudo = new());
         }
-        if (style.Animation != null && (pseudo.Playback != null || _activePseudos < MaxTransitions))
+        if (style.Animation != null && _activePseudos < MaxTransitions)
         {
             var playback = pseudo.Playback ??= new();
             playback.Sync(style, _transitionTime, ref _animationSerial);
@@ -103,7 +102,12 @@ internal sealed partial class LayoutTree
         if (rect.IsEmpty || !rect.IsFinite) return;
         var matrix = BoxMatrix(s, rect);
         if (s.Motion?.Path != null) matrix *= PathMatrix(s, rect, reference, _boxes[id].Style.Radius);
-        if (!Matrix3x2.Invert(matrix, out _) || !(s.Filter?.Inflate(rect) ?? rect).TransformBounds(matrix).Intersects(clip)) return;
+        if (!TryInverse(matrix, out var inverse) || !(s.Filter?.Inflate(rect) ?? rect).TransformBounds(matrix).Intersects(clip)) return;
+        var output = clip.TransformBounds(inverse);
+        if (s.Mask != null) output = output.Intersect(rect);
+        if (!output.IsFinite || output.IsEmpty) return;
+        var input = FilterInput(s.Filter, output).Intersect(rect);
+        if (!input.IsFinite || input.IsEmpty) return;
         Flush(dc);
         dc.Save();
         try
@@ -112,12 +116,13 @@ internal sealed partial class LayoutTree
             if (s.ClipPath != null)
             {
                 var shape = s.ClipPath.Resolve(rect);
-                if (shape.Rect.IsEmpty) return;
+                if (!shape.Rect.IsFinite || shape.Rect.IsEmpty) return;
                 dc.ClipRoundRect(shape);
             }
             bool layer = s.Filter != null || s.Opacity < 1 || s.Mask != null;
-            if (layer) dc.PushLayer(new LayerOptions(s.Opacity, BlendMode.SrcOver, rect, s.Mask == null ? s.Filter : null));
-            if (s.Mask != null && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, rect, s.Filter));
+            if (layer) dc.PushLayer(new LayerOptions(s.Opacity, BlendMode.SrcOver,
+                s.Mask == null ? input : output, s.Mask == null ? s.Filter : null));
+            if (s.Mask != null && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, input, s.Filter));
             var rounded = CssMotion.RoundBox(rect, s.Radius);
             if (!s.Background.IsTransparent) dc.FillRoundRect(rounded, s.Background);
             if (s.Image != null) dc.FillRoundRect(rounded, new Paint(s.Image.BrushFor(rect)));

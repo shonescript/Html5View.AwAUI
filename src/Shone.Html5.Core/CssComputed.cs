@@ -101,12 +101,12 @@ internal sealed partial class CssCascade
         BoxShadow shadow = shadowValue.Unit switch
         {
             Unit.Inherit => parent.Shadow,
-            Unit.Px or Unit.CurrentColor when shadowValue.Rank != 0 => new(shadowValue.Number, shadowValue.Y, Ink(shadowValue, foreground), true),
+            Unit.Px or Unit.CurrentColor when shadowValue.Rank != 0 => ComputedShadow(shadowValue, foreground),
             _ => default
         };
         var ts = values[(int)Property.TextShadow];
         BoxShadow textShadow = ts.Rank == 0 || ts.Unit == Unit.Inherit ? parent.TextShadow :
-            ts.Unit == Unit.Initial ? default : new(ts.Number, ts.Y, Ink(ts, foreground), true);
+            ts.Unit == Unit.Initial ? default : ComputedShadow(ts, foreground);
         Color EffectColor(Declaration value, Color inherited) => value.Rank == 0 || value.Unit == Unit.Initial ? foreground :
             value.Unit == Unit.Inherit ? inherited : Ink(value, foreground);
         var objectPosition = values[(int)Property.ObjectPosition];
@@ -142,6 +142,13 @@ internal sealed partial class CssCascade
         float ratio = values[(int)Property.AspectRatio].Number;
         if (ratio > 0 && height.Unit == SizeUnit.Auto && width.Unit == SizeUnit.Pixels)
             height = new(width.Value / ratio, SizeUnit.Pixels);
+        var overflowX = (OverflowMode)Scalar(values, Property.ClipX, 0, (int)parent.OverflowX);
+        var overflowY = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.OverflowY);
+        if (overflowX >= OverflowMode.Hidden || overflowY >= OverflowMode.Hidden)
+        {
+            if (overflowX < OverflowMode.Hidden) overflowX = overflowX == OverflowMode.Clip ? OverflowMode.Hidden : OverflowMode.Auto;
+            if (overflowY < OverflowMode.Hidden) overflowY = overflowY == OverflowMode.Clip ? OverflowMode.Hidden : OverflowMode.Auto;
+        }
         return new()
         {
             Display = special ? BoxDisplay.None : display,
@@ -177,9 +184,14 @@ internal sealed partial class CssCascade
             Family = (GenericFamily)Scalar(values, Property.Family, (int)family, (int)parent.Family),
             WhiteSpace = (WhiteSpace)Scalar(values, Property.WhiteSpace, (int)space, (int)parent.WhiteSpace),
             Decoration = (TextDecorationLine)Scalar(values, Property.Decoration, (int)decoration, (int)parent.Decoration),
+            DecorationStyle = (TextDecorationStyle)Scalar(values, Property.DecorationStyle, 0, (int)parent.DecorationStyle),
+            LetterSpacing = Scalar(values, Property.LetterSpacing, parent.LetterSpacing, parent.LetterSpacing, em: font),
+            WordSpacing = Scalar(values, Property.WordSpacing, parent.WordSpacing, parent.WordSpacing, em: font),
             TextShadow = textShadow,
             DecorationColor = EffectColor(values[(int)Property.DecorationColor], parent.DecorationColor),
             OutlineColor = EffectColor(values[(int)Property.OutlineColor], parent.OutlineColor),
+            OutlineStyle = (OutlineStroke)Scalar(values, Property.OutlineStyle, 0, (int)parent.OutlineStyle),
+            OutlineOffset = Scalar(values, Property.OutlineOffset, 0, parent.OutlineOffset, em: font),
             OutlineWidth = Flag(values, Property.OutlineStyle, parent.OutlineWidth > 0)
                 ? SnapBorder(Scalar(values, Property.OutlineWidth, 3, parent.OutlineWidth, 3, font)) : 0,
             ImportantOpacity = (values[(int)Property.Opacity].Rank & Important) != 0,
@@ -204,7 +216,7 @@ internal sealed partial class CssCascade
             Image = values[(int)Property.Image].Unit == Unit.Inherit ? parent.Image :
                 values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
             Backdrop = ComputeBackdrop(values,parent.Backdrop),
-            Overflow = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.Overflow), Flow = flow,
+            OverflowX = overflowX, OverflowY = overflowY, Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table"),
             IgnorePointer = Flag(values, Property.PointerEvents, parent.IgnorePointer, parent.IgnorePointer),
             Invisible = Flag(values, Property.Visibility, parent.Invisible, parent.Invisible),

@@ -94,7 +94,7 @@ internal sealed partial class DomTree
 
     private int Add(string tag, string? text)
     {
-        if (Count >= MaxNodes) throw new InvalidOperationException("DOM node budget exceeded.");
+        if (Count >= _parseEnd) throw new InvalidOperationException("DOM node budget exceeded.");
         ReserveValues(text?.Length ?? 0);
         if ((Count & (PageSize - 1)) == 0) _pages.Add(new Node[PageSize]);
         At(Count) = new Node(tag, text);

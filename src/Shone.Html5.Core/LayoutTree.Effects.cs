@@ -1,0 +1,150 @@
+using AwAUI;
+using AwAUI.Graphics;
+using AwAUI.Text;
+
+namespace Shone.Html5;
+
+internal sealed partial class LayoutTree
+{
+    private static Rect EffectBounds(Rect rect, in BoxStyle style)
+    {
+        var bounds = style.Shadow.Bounds(rect);
+        if (style.TextShadow.Enabled) bounds = bounds.Union(style.TextShadow.Bounds(rect));
+        if (style.OutlineExtent > 0) bounds = bounds.Union(rect.Inflate(style.OutlineExtent));
+        return bounds;
+    }
+
+    private static float EffectOverflow(in BoxStyle style)
+    {
+        float size = style.OutlineExtent;
+        if (style.Shadow.Enabled && style.Shadow.Effect?.Inset != true)
+            size = Math.Max(size, Math.Abs(style.Shadow.Y) + style.Shadow.Outset);
+        if (style.TextShadow.Enabled)
+            size = Math.Max(size, Math.Abs(style.TextShadow.Y) + style.TextShadow.Outset);
+        return size;
+    }
+
+    private void PaintShadow(DrawingContext dc, Rect rect, in BoxStyle style)
+    {
+        var shadow = style.Shadow;
+        if (!shadow.Enabled || shadow.Color.IsTransparent || rect.IsEmpty ||
+            style.Display is BoxDisplay.Row or BoxDisplay.RowGroup or BoxDisplay.HeaderGroup or BoxDisplay.FooterGroup) return;
+        _paintedBottom = Math.Max(_paintedBottom, shadow.Bounds(rect).Bottom);
+        Flush(dc);
+        var effect = shadow.Effect;
+        dc.DrawBoxShadow(CssMotion.RoundBox(rect, style.Radius), new AwAUI.Graphics.BoxShadow(
+            shadow.X, shadow.Y, effect?.Blur ?? 0, effect?.Spread ?? 0, shadow.Color, effect?.Inset == true));
+    }
+
+    // Overlay the existing scroll port. Painting never realizes deferred text
+    // or feeds scrollbar dimensions back into the layout pass.
+    private void PaintVerticalScrollBar(DrawingContext dc, int id, Rect port, Rect clip)
+    {
+        if (port.IsEmpty) return;
+        ref readonly var box = ref _boxes[id];
+        float range = MeasuredScrollExtent(box) - box.Local.Height;
+        if (range <= 0 && box.Style.OverflowY != OverflowMode.Scroll) return;
+        float width = Math.Min(16, port.Width);
+        var bar = new Rect(port.Right - width, port.Top, width, port.Height);
+        if (!bar.Intersects(clip)) return;
+        _paintedBottom = Math.Max(_paintedBottom, bar.Bottom);
+        Fill(dc, bar, Color.FromRgb(240, 240, 240));
+        var ink = Color.FromRgb(139, 139, 139);
+        float button = Math.Min(width, bar.Height / 3);
+        float center = bar.Left + width / 2;
+        float unit = button / 16;
+        for (int row = 0; row < 4; row++)
+        {
+            float radius = (1 + row) * unit;
+            float offset = (6 + row) * unit;
+            Fill(dc, new Rect(center - radius, bar.Top + offset, 2 * radius, unit), ink);
+            Fill(dc, new Rect(center - radius, bar.Bottom - offset - unit, 2 * radius, unit), ink);
+        }
+        if (range <= 0) return;
+        float track = bar.Height - 2 * button;
+        float thumb = Math.Clamp(track * (port.Height / (port.Height + range)), Math.Min(8, track), track);
+        float position = Math.Clamp(ScrollOffset(id) / range, 0, 1);
+        float inset = width * .125f;
+        Fill(dc, new Rect(bar.Left + inset, bar.Top + button + (track - thumb) * position,
+            width - 2 * inset, thumb), ink);
+    }
+
+    private void PaintDecoration(DrawingContext dc, in BoxStyle style, Rect line, Rect clip)
+    {
+        Color ink = style.DecorationColor;
+        if (ink.IsTransparent || line.IsEmpty) return;
+        float t = line.Height;
+        if (style.DecorationStyle is TextDecorationStyle.Solid or TextDecorationStyle.Double)
+        {
+            Fill(dc, line, ink);
+            if (style.DecorationStyle == TextDecorationStyle.Double) Fill(dc, line.Offset(0, 2 * t), ink);
+            return;
+        }
+        if (!line.Inflate(3 * t).Intersects(clip)) return;
+        bool wave = style.DecorationStyle == TextDecorationStyle.Wavy;
+        bool dots = style.DecorationStyle == TextDecorationStyle.Dotted;
+        float step = (dots ? 2 : wave ? 4 : 6) * t;
+        int first = Math.Max(0, (int)Math.Floor((clip.Left - line.Left - t) / step));
+        float end = Math.Min(line.Right, clip.Right + t);
+        float y = line.Top + t / 2;
+        float start = line.Left + first * step;
+        if (start >= end) return;
+        if (!wave)
+        {
+            float dash = dots ? t : 3 * t;
+            for (int i = 0; i < 4096 && start + i * step < end; i++)
+            {
+                float x = start + i * step;
+                Fill(dc, new Rect(x, line.Top, Math.Min(dash, line.Right - x), t), ink);
+            }
+            return;
+        }
+        var path = new PathBuilder().MoveTo(start, y);
+        for (int i = 0; i < 4096 && start + i * step < end; i++)
+        {
+            float x = start + i * step;
+            float part = Math.Min(step, line.Right - x);
+            float amplitude = ((first + i) % 2 == 0 ? -1 : 1) * part * .75f;
+            path.QuadTo(new Point(x + part / 2, y + amplitude), new Point(x + part, y));
+        }
+        Flush(dc);
+        dc.StrokePath(path.ToPath(), ink, new Stroke(t, join: StrokeJoin.Round));
+    }
+
+    private void PaintOutline(DrawingContext dc, Rect rect, in BoxStyle style, Rect clip)
+    {
+        float width = style.OutlineWidth;
+        var color = style.OutlineColor;
+        if (width <= 0 || color.IsTransparent || rect.IsEmpty) return;
+        var inner = rect.Inflate(Math.Max(style.OutlineOffset, -.5f * Math.Min(rect.Width, rect.Height)));
+        var outer = inner.Inflate(width);
+        if (!outer.Intersects(clip)) return;
+        _paintedBottom = Math.Max(_paintedBottom, outer.Bottom);
+        float dash = style.OutlineStyle switch { OutlineStroke.Dashed => 3 * width, OutlineStroke.Dotted => width, _ => 0 };
+        Edge(new(outer.Left, outer.Top, outer.Width, width), true);
+        Edge(new(outer.Left, inner.Bottom, outer.Width, width), true);
+        Edge(new(outer.Left, inner.Top, width, inner.Height), false);
+        Edge(new(inner.Right, inner.Top, width, inner.Height), false);
+
+        void Edge(Rect strip, bool horizontal)
+        {
+            if (!strip.Intersects(clip)) return;
+            if (dash == 0) { Fill(dc, strip, color); return; }
+            // Preserve the phase across tiles and skip all off-screen dashes.
+            float start = horizontal ? strip.Left : strip.Top;
+            float end = horizontal ? strip.Right : strip.Bottom;
+            float low = Math.Max(start, horizontal ? clip.Left : clip.Top);
+            float high = Math.Min(end, horizontal ? clip.Right : clip.Bottom);
+            double step = 2d * dash;
+            double first = start + Math.Floor((low - start) / step) * step;
+            for (int i = 0; i < 4096; i++)
+            {
+                float pos = (float)(first + i * step);
+                if (pos >= high) break;
+                float length = Math.Min(end - pos, dash);
+                Fill(dc, horizontal ? new Rect(pos, strip.Top, length, width) :
+                    new Rect(strip.Left, pos, width, length), color);
+            }
+        }
+    }
+}

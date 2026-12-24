@@ -87,8 +87,14 @@ internal sealed partial class DomTree
 
     private void CheckAncestry(int parent, int child)
     {
+        if (InsertionCycle(parent, child)) throw new InvalidOperationException("DOM cycle or depth budget exceeded.");
+    }
+
+    internal bool InsertionCycle(int parent, int child)
+    {
         for (int i = parent, depth = 0; i >= 0; i = ParentIncludingHost(i))
-            if (i == child || ++depth > MaxDepth) throw new InvalidOperationException("DOM cycle or depth budget exceeded.");
+            if (i == child || ++depth > MaxDepth) return true;
+        return false;
     }
 
     internal void PrepareCanvas(int id)
@@ -116,7 +122,7 @@ internal sealed partial class DomTree
     private void AppendParsed(int parent, int id, int before = -1)
     {
         ref var target = ref At(parent);
-        if (target.Depth >= MaxDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
+        if (target.Depth >= _parseDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
         ref var node = ref At(id);
         node.Depth = target.Depth + 1;
         node.Parent = parent;
@@ -176,11 +182,12 @@ internal sealed partial class DomTree
     {
         // Build under a detached root in this same arena. Never schedule fragment scripts,
         // collect styles or initialize resources before the entire insertion is validated.
-        int checkpoint = Count, values = _valueChars, attrs = _attributeCount;
-        int fragment = _scratchFragment >= 0 ? _scratchFragment : CreateFragment();
+        var checkpoint = BeginSpeculativeParse();
+        int fragment = _scratchFragment;
         _scratchFragment = -1;
         try
         {
+            if (fragment < 0) fragment = CreateFragment();
             new HtmlParser(this, markup, root: fragment, context: tag, svgContext: IsSvg(parent)).Read(false);
             ValidateTransfer(parent, fragment);
         }
@@ -188,23 +195,15 @@ internal sealed partial class DomTree
         {
             // No notifications or handles can escape speculative parsing. Discard just
             // those unpublished slots; published handles are never recycled.
-            if (fragment < checkpoint)
+            if (fragment >= 0 && fragment < checkpoint.Nodes)
             {
                 At(fragment).First = At(fragment).Last = -1;
                 _scratchFragment = fragment;
             }
-            while (Count > checkpoint)
-            {
-                --Count;
-                _templates?.Remove(Count);
-                At(Count) = default;
-            }
-            int pages = (Count + PageSize - 1) >> PageBits;
-            if (_pages.Count > pages) _pages.RemoveRange(pages, _pages.Count - pages);
-            _valueChars = values;
-            _attributeCount = attrs;
+            DiscardParse(checkpoint);
             throw;
         }
+        finally { _provisionalNames = null; }
         try { Transfer(parent, fragment, replace, before, replaceOne); }
         finally { if (FirstChild(fragment) < 0) _scratchFragment = fragment; }
     }

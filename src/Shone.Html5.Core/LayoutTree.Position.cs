@@ -142,7 +142,7 @@ internal sealed partial class LayoutTree
     }
 
     // Clamp at consumption time. Scrolling does not mutate layout or rebuild the index.
-    private Point StickyShift(int id, FlowIndex flow, float x, float y)
+    private Point StickyShift(int id, FlowIndex flow, float x, float y, Rect? ancestorPort = null)
     {
         ref var box = ref _boxes[id];
         if (box.Style.Flow is not { Position: BoxPosition.Sticky } sticky || flow is not IndexedFlow) return default;
@@ -154,12 +154,15 @@ internal sealed partial class LayoutTree
         else height = Math.Max(height, flow.Total);
         if (sticky.Left.Unit != SizeUnit.Auto || sticky.Right.Unit != SizeUnit.Auto)
             width = Math.Max(width, flow is FragmentFlow f ? f.ContentWidth : width);
-        var port = Screen;
-        for (int p = box.Owner; p > 0 && p != _html && p != _documentRoot; p = _boxes[p].Owner)
+        var port = ancestorPort ?? Screen;
+        for (int p = ancestorPort.HasValue ? 0 : box.Owner, budget = _boxes.Length;
+            p > 0 && p != _html && p != _documentRoot && budget-- > 0; p = _boxes[p].Owner)
         {
+            if ((uint)p >= _boxes.Length) return default;
             if (_boxes[p].Style.Overflow >= OverflowMode.Hidden) { port = ScrollPort(p); break; }
             if (_boxes[p].Style.Fixed || _boxes[p].Owner == p) break;
         }
+        if ((uint)box.Slot >= flow.Rows.Count) return default;
         float left = flow.Left(box.Slot) + box.Local.X, top = flow.Top(box.Slot) + box.Local.Y;
         return new Point(
             ClampSticky(sticky.Left, sticky.Right, port.Left, port.Width, x + left, box.Local.Width,

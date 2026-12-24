@@ -13,9 +13,19 @@ internal readonly record struct CssTransform(Matrix3x2 Pixels, Vector2 Width, Ve
     internal static CssTransform Translation(float x, float y, float fx, float fy) =>
         new(Matrix3x2.CreateTranslation(x, y), new(fx, 0), new(0, fy));
 
-    internal CssTransform Then(in CssTransform next) => new(Pixels * next.Pixels,
-        Vector2.TransformNormal(Width, next.Pixels) + next.Width,
-        Vector2.TransformNormal(Height, next.Pixels) + next.Height, Rotation + next.Rotation);
+    internal CssTransform Then(in CssTransform next)
+    {
+        var m = Pixels * next.Pixels;
+        var width = Vector2.TransformNormal(Width, next.Pixels) + next.Width;
+        var height = Vector2.TransformNormal(Height, next.Pixels) + next.Height;
+        // Repeated transform:inherit plus large individual scales can overflow
+        // despite each declaration being finite. A singular result is skipped
+        // by both drawing and hit testing and keeps infinities out of indices.
+        if (!float.IsFinite(m.M11) || !float.IsFinite(m.M12) || !float.IsFinite(m.M21) || !float.IsFinite(m.M22) ||
+            !float.IsFinite(m.M31) || !float.IsFinite(m.M32) || !float.IsFinite(width.X) || !float.IsFinite(width.Y) ||
+            !float.IsFinite(height.X) || !float.IsFinite(height.Y)) return default;
+        return new(m, width, height, Rotation + next.Rotation);
+    }
 
     internal Matrix3x2 Resolve(Rect rect)
     {

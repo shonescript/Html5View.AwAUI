@@ -120,6 +120,18 @@ internal sealed partial class CssCascade
 internal sealed partial class LayoutTree
 {
     internal IReadOnlyList<CssWebFont> ActiveFonts => _css.ActiveFonts;
+    internal Action? FontsChanged;
+    private IReadOnlyList<CssWebFont> _lastFonts = Array.Empty<CssWebFont>();
+
+    private void RefreshFontSelection()
+    {
+        if (FontsChanged == null || ReferenceEquals(ActiveFonts, _lastFonts)) return;
+        var previous = _lastFonts;
+        _lastFonts = ActiveFonts;
+        if (previous.SequenceEqual(ActiveFonts)) return;
+        _controlText.Clear();
+        FontsChanged();
+    }
 
     internal void FontAvailable(string family)
     {

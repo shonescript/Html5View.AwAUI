@@ -12,7 +12,11 @@ internal sealed partial class PageScript
                 enqueue:value=>{
                   if(this._closed)throw new TypeError('Closed stream');
                   const next=this._pending.shift();
-                  if(next)next.resolve({done:false,value});
+                  if(next){
+                    next.resolve({done:false,value});
+                    // Enqueue may arrive from a task after pull() already returned.
+                    if(this._pending.length)this._pull();
+                  }
                   else {
                     if(this._queue.length>=4096)throw new RangeError('Stream queue limit exceeded');
                     this._queue.push(value);
@@ -39,7 +43,7 @@ internal sealed partial class PageScript
               if(!this._ready||this._pulling||this._closed||!this._pending.length||!this._source.pull)return;
               this._pulling=true;
               const first=this._pending[0];
-              Promise.resolve().then(()=>this._closed?undefined:this._source.pull(this._controller)).then(()=>{
+              Promise.resolve().then(()=>this._closed||!this._pending.length?undefined:this._source.pull(this._controller)).then(()=>{
                 this._pulling=false;
                 if(this._pending[0]!==first)this._pull();
               },this._controller.error);
@@ -106,28 +110,35 @@ internal sealed partial class PageScript
             [Symbol.asyncIterator](options){return this.values(options)}
             async pipeTo(destination,options={}){
               if(!(destination instanceof WritableStream)||destination.locked)throw new TypeError('Invalid destination');
-              const signal=options.signal,state=signal==null?null:signals.get(signal);
+              const signal=options?.signal,state=signal==null?null:signals.get(signal);
               if(signal!=null&&!state)throw new TypeError('Expected AbortSignal');
+              const preventClose=!!options?.preventClose,preventCancel=!!options?.preventCancel,preventAbort=!!options?.preventAbort;
               const reader=this.getReader();
-              let writer,abort,aborted=false;
-              const stopped=state?new Promise((_,reject)=>{
-                abort=()=>{aborted=true;reject(state.reason)};
-                state.actions.add(abort);
-              }):null;
-              const wait=operation=>state?Promise.race([operation,stopped]):operation;
+              let writer,rejectPending;
+              const abort=()=>rejectPending?.(state.reason);
+              // Keep only the current read or write subscribed. Reusing a pending
+              // Promise.race branch would retain a handler for every earlier chunk.
+              const wait=operation=>!state?operation:new Promise((resolve,reject)=>{
+                rejectPending=reject;
+                Promise.resolve(operation).then(resolve,reject);
+                if(state.aborted)abort();
+              });
               try{
+                state?.actions.add(abort);
                 writer=destination.getWriter();
                 if(state?.aborted)throw state.reason;
                 for(;;){
-                  const item=await wait(reader.read());if(item.done)break;
-                  if(aborted)throw state.reason;
+                  const item=await wait(reader.read());
+                  if(state?.aborted)throw state.reason;
+                  if(item.done)break;
                   await wait(writer.write(item.value));
+                  if(state?.aborted)throw state.reason;
                 }
-                if(!options.preventClose)await wait(writer.close());
+                if(!preventClose)await wait(writer.close());
               }catch(error){
                 const cleanup=[];
-                if(!options.preventCancel)cleanup.push(reader.cancel(error).catch(()=>{}));
-                if(writer&&!options.preventAbort)cleanup.push(writer.abort(error).catch(()=>{}));
+                if(!preventCancel)cleanup.push(reader.cancel(error).catch(()=>{}));
+                if(writer&&!preventAbort)cleanup.push(writer.abort(error).catch(()=>{}));
                 await Promise.all(cleanup);
                 throw error;
               }finally{state?.actions.delete(abort);reader.releaseLock();writer?.releaseLock()}

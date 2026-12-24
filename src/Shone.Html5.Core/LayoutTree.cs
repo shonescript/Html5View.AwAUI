@@ -126,6 +126,7 @@ internal sealed partial class LayoutTree
         dom.ScopeSheetsChanged += root =>
         {
             if (root == 0) _newSheet = true;
+            else if (_dom.Tag(root) == "#document") return;
             else _scopes.Remove(root);
             _all = _fullDamage = true;
         };
@@ -141,6 +142,8 @@ internal sealed partial class LayoutTree
 
     internal void FrameChanged(int id, DomChange kind, string? name)
     {
+        if (!InViewportTree(id)) return;
+        if (_boxes.Length < _dom.Count) _boxes.Grow(_dom.Count);
         if (kind == DomChange.Children || _dom.Tag(id) == "style" || _dom.Tag(_dom.Parent(id)) == "style")
         {
             _scopes.Clear();
@@ -395,12 +398,7 @@ internal sealed partial class LayoutTree
             if (Slices(id) != null) _fullDamage = true;
             else
             {
-                var bounds = Bounds(id);
-                var shadow = _boxes[id].Style.Shadow;
-                var textShadow = _boxes[id].Style.TextShadow;
-                if (textShadow.Enabled) bounds = bounds.Union(bounds.Offset(textShadow.X, textShadow.Y));
-                if (_boxes[id].Style.OutlineWidth > 0) bounds = bounds.Inflate(_boxes[id].Style.OutlineWidth);
-                if (shadow.Enabled) bounds = bounds.Union(new Rect(bounds.X + shadow.X, bounds.Y + shadow.Y, bounds.Width, bounds.Height));
+                var bounds = EffectBounds(Bounds(id), _boxes[id].Style);
                 for (int i = id; (uint)i < _boxes.Length && _boxes[i].Measured; i = _boxes[i].Owner)
                 {
                     ref readonly var parent = ref _boxes[i];
@@ -475,9 +473,9 @@ internal sealed partial class LayoutTree
     {
         ClipPath = null, Motion = null, Radius = default,
         Fit = default, Placement = default, ImportantOpacity = false, ImportantTransform = false, HasTransform = false,
-        OutlineWidth = 0, OutlineColor = default, DecorationColor = default, TextShadow = default,
+        OutlineWidth = 0, OutlineOffset = 0, OutlineStyle = default, OutlineColor = default, DecorationColor = default, DecorationStyle = default, TextShadow = default,
         Invisible = false, IgnorePointer = false, Foreground = default, Background = default, Image = null, Backdrop = null, Mask = null, Filter = null, Animation = null, Decoration = default, Shadow = default, Opacity = 1,
-        Transform = default, TransformOrigin = default, Transitions = null, Overflow = default
+        Transform = default, TransformOrigin = default, Transitions = null, OverflowX = default, OverflowY = default
     };
 
     private CssCascade ShadowCascade(int root)
@@ -594,6 +592,11 @@ internal sealed partial class LayoutTree
         if (after.Fixed) _fixed.Add(id); else _fixed.Remove(id);
         if (!_all && before != after)
         {
+            if (before.Shadow != after.Shadow || before.TextShadow != after.TextShadow || before.OutlineExtent != after.OutlineExtent)
+            {
+                PropagateOverflow(id);
+                _refreshVisible = true;
+            }
             if (before.Filter != after.Filter || before.ClipPath != after.ClipPath || before.Motion != after.Motion || before.Radius != after.Radius)
             {
                 _fullDamage = _refreshVisible = true;
@@ -615,12 +618,14 @@ internal sealed partial class LayoutTree
             before.MarginLeft != after.MarginLeft || before.MarginRight != after.MarginRight ||
             before.BorderBox != after.BorderBox || before.MinWidthSize != after.MinWidthSize || before.MaxWidthSize != after.MaxWidthSize);
         bool cascade = descend || reanchor || before.Backdrop!=after.Backdrop && cascadeForNode.InheritsBackground ||
-            before.Overflow != after.Overflow || IsGrid(before.Display) != IsGrid(after.Display) || IsFlex(before.Display) != IsFlex(after.Display) ||
+            before.OverflowX != after.OverflowX || before.OverflowY != after.OverflowY ||
+            IsGrid(before.Display) != IsGrid(after.Display) || IsFlex(before.Display) != IsFlex(after.Display) ||
             before.Flow != after.Flow && _css.FlowMayInherit ||
             before.ContainerInline != after.ContainerInline || before.WidthSize != after.WidthSize ||
             _css.GridMayInherit && before.Grid != after.Grid ||
             before.TextShadow != after.TextShadow || before.Invisible != after.Invisible || before.IgnorePointer != after.IgnorePointer || before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
             before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.FontWeight != after.FontWeight || before.FontList != after.FontList ||
+            before.LetterSpacing != after.LetterSpacing || before.WordSpacing != after.WordSpacing ||
             before.FontStyle != after.FontStyle || before.Family != after.Family || before.WhiteSpace != after.WhiteSpace || before.Marker != after.Marker ||
             before.Align != after.Align || before.Vertical != after.Vertical || before.CaptionBelow != after.CaptionBelow ||
             before.Collapse != after.Collapse || before.SpacingX != after.SpacingX || before.SpacingY != after.SpacingY;
@@ -632,7 +637,12 @@ internal sealed partial class LayoutTree
     // A geometry getter drains dirty dependencies, but never executes tasks or submits a frame.
     internal void Ensure(bool synchronous = false)
     {
-        if (!_all && _style.Count == 0 && _layout.Count == 0) return;
+        if (!_all && _style.Count == 0 && _layout.Count == 0)
+        {
+            // A paint-only animation can bring deferred text into view.
+            if (_refreshVisible) RevealViewport();
+            return;
+        }
         _pseudoTextWork = 0;
         if (synchronous) _barriers++;
         _flowWork = 8_000_000;
@@ -653,6 +663,7 @@ internal sealed partial class LayoutTree
                 _css.UpdateMedia(Media);
                 _newSheet = false;
             }
+            RefreshFontSelection();
             _fixed.Clear();
             _usesFilters = false;
             _refreshVisible = true;
@@ -764,7 +775,7 @@ internal sealed partial class LayoutTree
         return extra;
     }
 
-    private static float Overflow(in Box b) => TransformOverflow(b) +
+    private static float Overflow(in Box b) => TransformOverflow(b) + EffectOverflow(b.Style) +
         (b.Style.Filter is { } filter ? Math.Max(0,filter.Inflate(b.Local).Height-b.Local.Height) : 0) +
         Math.Abs(b.Style.TranslateY + b.Style.TranslateYFraction * b.Local.Height) + Math.Abs(Math.Min(0, b.Style.MarginTop)) +
         Math.Abs(Math.Min(0, b.Style.MarginBottom)) + (b.Style.Clip ? 0 : b.Flow is null ? b.DeferredExtent :
@@ -960,32 +971,43 @@ internal sealed partial class LayoutTree
             foreach (int id in _realized)
             {
                 ref var box = ref _boxes[id];
-                if (box.DeferredExtent <= 0 || !_dom.ComposedConnected(id)) { _evicted.Add(id); continue; }
+                if (box.DeferredExtent <= 0 || !InViewportTree(id)) { _evicted.Add(id); continue; }
                 var bounds = Bounds(id);
                 if (bounds.Y < _viewport.Height * 3 && bounds.Bottom + box.DeferredExtent > -2 * _viewport.Height) continue;
+                var ink = VisualBounds(id, new Rect(bounds.X, bounds.Y, bounds.Width, Math.Max(bounds.Height, box.DeferredExtent)));
+                if (ink.Intersects(Screen)) continue;
                 box.Flow = null;
                 _evicted.Add(id);
             }
             foreach (int id in _evicted) _realized.Remove(id);
         }
-        Reveal(_documentRoot, -ScrollY);
+        Reveal(_documentRoot, -ScrollY, Screen);
         foreach (int id in _fixed)
-            if (_dom.ComposedConnected(id)) Reveal(id, 0);
+            if (InViewportTree(id)) Reveal(id, 0, Screen);
     }
 
-    private void Reveal(int id, float y)
+    private void Reveal(int id, float y, Rect clip)
     {
         ref var box = ref _boxes[id];
         ref readonly var s = ref box.Style;
+        if (s.Display == BoxDisplay.None) return;
+        if (s.MatrixRequired)
+        {
+            if (!TryInverse(LocalMatrix(id, Bounds(id)), out var inverse)) return;
+            clip = clip.TransformBounds(inverse);
+            if (!clip.IsFinite) return;
+        }
+        if (s.Filter != null) clip = FilterInput(s.Filter, clip);
+        if (s.TextShadow.Enabled) clip = clip.Inflate(Math.Abs(s.TextShadow.Y) + s.TextShadow.Outset);
         y += box.Local.Y + s.TranslateY + s.TranslateYFraction * box.Local.Height;
-        if (s.Display == BoxDisplay.None || (s.Clip && (y > _viewport.Height || y + box.Local.Height < 0))) return;
-        if (_dom.Tag(id) == "details" && y <= _viewport.Height && y + s.PaddingTop >= 0 && _dom.HasDefaultSummary(id))
+        if (s.Clip && (y > clip.Bottom || y + box.Local.Height < clip.Top)) return;
+        if (_dom.Tag(id) == "details" && y <= clip.Bottom && y + s.PaddingTop >= clip.Top && _dom.HasDefaultSummary(id))
             PrepareDisclosure(id, s);
         if (s.Marker != MarkerType.None && _dom.Tag(id) == "li" && s.Display == BoxDisplay.Block &&
-            y <= _viewport.Height && y + Math.Max(box.Local.Height, s.LineHeight) >= 0) PrepareMarker(id, box);
+            y <= clip.Bottom && y + Math.Max(box.Local.Height, s.LineHeight) >= clip.Top) PrepareMarker(id, box);
         if (box.DeferredExtent > 0)
         {
-            if (y > _viewport.Height + s.FontSize || y + Math.Max(box.Local.Height, box.DeferredExtent) < 0) return;
+            if (y > clip.Bottom + s.FontSize || y + Math.Max(box.Local.Height, box.DeferredExtent) < clip.Top) return;
             if (box.Flow != null) return;
             BuildRows(id, Math.Max(0, box.Local.Width - s.PaddingLeft - s.PaddingRight), box.Local.Height);
             _realized.Add(id);
@@ -993,11 +1015,11 @@ internal sealed partial class LayoutTree
         }
         if (box.Flow is not { } flow) return;
         y += s.PaddingTop + flow.ContentOffset - ScrollOffset(id);
-        foreach (var (i, offset) in flow.Visible(-y, _viewport.Height - y))
+        foreach (var (i, offset) in flow.Visible(clip.Top - y, clip.Bottom - y))
         {
             var row = flow.Rows[i];
-            if (row.Inline == null) Reveal(row.Node, y + offset + StickyShift(row.Node, flow, 0, y).Y);
-            else foreach (int obj in row.Inline.Objects) Reveal(obj, y + offset);
+            if (row.Inline == null) Reveal(row.Node, y + offset + StickyShift(row.Node, flow, 0, y).Y, clip);
+            else foreach (int obj in row.Inline.Objects) Reveal(obj, y + offset, clip);
         }
     }
 
@@ -1061,6 +1083,7 @@ internal sealed partial class LayoutTree
     private static TextStyle Font(in BoxStyle s) => new()
     {
         FontSize = s.FontSize, LineHeight = LineHeight.Pixels(s.LineHeight),
+        LetterSpacing = s.LetterSpacing, WordSpacing = s.WordSpacing,
         FontWeight = new FontWeight(Math.Clamp(s.FontWeight, 1, 1000)), FontStyle = s.FontStyle,
         FontFamilies = s.FontList?.Names ?? s.Family switch
         {
@@ -1072,6 +1095,7 @@ internal sealed partial class LayoutTree
     };
 
     private static bool SameFont(in BoxStyle a, in BoxStyle b) => a.Family == b.Family && a.FontStyle == b.FontStyle &&
+        a.LetterSpacing == b.LetterSpacing && a.WordSpacing == b.WordSpacing &&
         a.FontWeight == b.FontWeight && a.FontList == b.FontList && a.FontSize == b.FontSize && a.LineHeight == b.LineHeight;
 
     private ParagraphStyle? _lastFormat;

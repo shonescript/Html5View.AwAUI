@@ -72,7 +72,15 @@ internal readonly record struct BoxSize(float Value, SizeUnit Unit, float Offset
     };
 }
 
-internal readonly record struct BoxShadow(float X, float Y, Color Color, bool Enabled);
+internal sealed record ShadowEffect(float Blur, float Spread, bool Inset, Filter? TextFilter);
+internal readonly record struct BoxShadow(float X, float Y, Color Color, bool Enabled, ShadowEffect? Effect = null)
+{
+    internal float Outset => Effect == null ? 0 : Math.Max(0, Effect.Spread) + 1.5f * Effect.Blur + 2;
+    internal Rect Bounds(Rect rect) => !Enabled || Effect?.Inset == true ? rect :
+        rect.Union(rect.Inflate(Outset).Offset(X,Y));
+}
+
+internal enum OutlineStroke : byte { None, Solid, Dashed, Dotted }
 
 internal sealed record FontFamilyList(string Source, string[] Names);
 
@@ -85,6 +93,9 @@ internal readonly record struct BoxStyle
     internal MarkerType Marker { get; init; }
     internal WhiteSpace WhiteSpace { get; init; }
     internal TextDecorationLine Decoration { get; init; }
+    internal TextDecorationStyle DecorationStyle { get; init; }
+    internal float LetterSpacing { get; init; }
+    internal float WordSpacing { get; init; }
     internal BoxDisplay Display { get; init; }
     internal GridStyle? Grid { get; init; }
     internal TextAlign Align { get; init; }
@@ -125,6 +136,9 @@ internal readonly record struct BoxStyle
     internal Color DecorationColor { get; init; }
     internal Color OutlineColor { get; init; }
     internal float OutlineWidth { get; init; }
+    internal float OutlineOffset { get; init; }
+    internal OutlineStroke OutlineStyle { get; init; }
+    internal float OutlineExtent => OutlineWidth <= 0 ? 0 : Math.Max(0, OutlineOffset + OutlineWidth);
     internal bool WidthSpecified { get; init; }
     internal bool HeightSpecified { get; init; }
     internal ObjectFit Fit { get; init; }
@@ -149,7 +163,9 @@ internal readonly record struct BoxStyle
     internal bool MatrixRequired => Motion?.Path != null || HasTransform && !Transform.IsTranslation;
     internal Filter? Filter { get; init; }
     internal CssAnimation? Animation { get; init; }
-    internal OverflowMode Overflow { get; init; }
+    internal OverflowMode OverflowX { get; init; }
+    internal OverflowMode OverflowY { get; init; }
+    internal OverflowMode Overflow => OverflowX > OverflowY ? OverflowX : OverflowY;
     internal bool Clip => Overflow != OverflowMode.Visible;
     internal FlowStyle? Flow { get; init; }
     internal bool Fixed => Flow?.Position == BoxPosition.Fixed;
@@ -163,7 +179,7 @@ internal readonly record struct BoxStyle
     public BoxStyle() { }
 }
 
-internal enum OverflowMode : byte { Visible, Clip, Hidden, Scroll }
+internal enum OverflowMode : byte { Visible, Clip, Hidden, Auto, Scroll }
 
 internal enum CanvasAction
 {

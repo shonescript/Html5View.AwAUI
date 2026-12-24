@@ -22,7 +22,8 @@ internal sealed partial class CssCascade
         TransformOrigin, Translate, Rotate, Scale, TransitionDelay, TransitionTiming, TextShadow, DecorationColor,
         OutlineColor, OutlineWidth, OutlineStyle, BorderRightColor, BorderBottomColor, BorderLeftColor, ClipPath,
         BackgroundX, BackgroundY, BackgroundRepeat, BackgroundSize, BorderRightStyle, BorderBottomStyle, BorderLeftStyle,
-        OffsetPath, OffsetDistance, OffsetRotate, OffsetAnchor, BorderRadius, Count
+        OffsetPath, OffsetDistance, OffsetRotate, OffsetAnchor, BorderRadius, OutlineOffset,
+        DecorationStyle, LetterSpacing, WordSpacing, ClipX, Count
     }
 
     private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, FitContent, MinContent, MaxContent, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression }
@@ -52,14 +53,38 @@ internal sealed partial class CssCascade
             "initial" => Unit.Initial,
             "inherit" => Unit.Inherit,
             "unset" => name is "font" or "font-size" or "line-height" or "font-weight" or "font-style" or "font-family" or
-                "white-space" or "pointer-events" or "visibility" or "color" or "list-style-type" or "list-style" or "border-spacing" or "border-collapse" or
-                "text-align" or "caption-side" ? Unit.Inherit : Unit.Initial,
+                "white-space" or "pointer-events" or "visibility" or "color" or "text-shadow" or "list-style-type" or "list-style" or "border-spacing" or "border-collapse" or
+                "text-align" or "caption-side" or "letter-spacing" or "word-spacing" ? Unit.Inherit : Unit.Initial,
             _ => Unit.Px
         };
         if (name is "transition")
         {
             ParseTransition(s, rank, wide, block, owner);
             return;
+        }
+        if (name is "overflow" or "overflow-x" or "overflow-y")
+        {
+            Declaration x = new() { Unit = wide }, y = x;
+            if (wide == Unit.Px)
+            {
+                int split = name is "overflow" ? s.IndexOfAny(Whitespace) : -1;
+                x.Number = Mode(split < 0 ? s : s[..split]);
+                y.Number = split < 0 ? x.Number : Mode(s[split..].TrimStart());
+                if (x.Number < 0 || y.Number < 0) return;
+            }
+            if (name is not "overflow-y") Put(block, Property.ClipX, rank, x);
+            if (name is not "overflow-x") Put(block, Property.Clip, rank, y);
+            return;
+
+            static int Mode(ReadOnlySpan<char> value) => value switch
+            {
+                "clip" => (int)OverflowMode.Clip,
+                "hidden" => (int)OverflowMode.Hidden,
+                "scroll" => (int)OverflowMode.Scroll,
+                "auto" => (int)OverflowMode.Auto,
+                "visible" => (int)OverflowMode.Visible,
+                _ => -1
+            };
         }
         if (name is "border-spacing")
         {
@@ -83,6 +108,13 @@ internal sealed partial class CssCascade
             ParseBorder(name.EndsWith("-style") ? "border-style" : "border", s, wide, rank, block, owner, index);
             return;
         }
+        if (name is "outline-offset")
+        {
+            Declaration distance = new() { Unit = wide };
+            if (wide != Unit.Px || Length(s, Property.OutlineOffset, out distance, owner))
+                Put(block, Property.OutlineOffset, rank, distance);
+            return;
+        }
         if (name is "border" or "border-style" or "border-color" or "outline" or "outline-style" or "outline-width")
         {
             ParseBorder(name, s, wide, rank, block, owner);
@@ -90,17 +122,17 @@ internal sealed partial class CssCascade
         }
         if (name is "text-decoration")
         {
-            Declaration line = new() { Unit = wide }, ink = new() { Unit = wide == Unit.Px ? Unit.CurrentColor : wide };
+            Declaration line = new() { Unit = wide }, ink = new() { Unit = wide == Unit.Px ? Unit.CurrentColor : wide }, pattern = line;
             if (wide == Unit.Px)
             {
-                bool hasColor = false, none = false;
+                bool hasColor = false, hasStyle = false, none = false;
                 while (!s.IsEmpty)
                 {
                     int end = FindTopLevel(s, Whitespace);
                     var token = s[..end];
                     s = s[end..].TrimStart();
-                    if (token is "solid") continue;
-                    if (Decoration(token, out var bit))
+                    if (!hasStyle && DecorationPattern(token, out float style)) { pattern.Number = style; hasStyle = true; }
+                    else if (Decoration(token, out var bit))
                     {
                         if (none || bit == 0 && line.Number != 0 || ((int)line.Number & (int)bit) != 0) return;
                         none = bit == 0;
@@ -112,6 +144,7 @@ internal sealed partial class CssCascade
             }
             Put(block, Property.Decoration, rank, line);
             Put(block, Property.DecorationColor, rank, ink);
+            Put(block, Property.DecorationStyle, rank, pattern);
             return;
         }
         if (name is "margin-block" or "margin-inline" or "padding-block" or "padding-inline")
@@ -243,6 +276,9 @@ internal sealed partial class CssCascade
             "box-shadow" => Property.BoxShadow,
             "text-shadow" => Property.TextShadow,
             "text-decoration-color" => Property.DecorationColor,
+            "text-decoration-style" => Property.DecorationStyle,
+            "letter-spacing" => Property.LetterSpacing,
+            "word-spacing" => Property.WordSpacing,
             "outline-color" => Property.OutlineColor,
             "border-top-color" => Property.BorderColor,
             "border-right-color" => Property.BorderRightColor,
@@ -256,7 +292,6 @@ internal sealed partial class CssCascade
             "transform" or "-webkit-transform" or "-moz-transform" or "-ms-transform" or "-o-transform" => Property.Transform,
             "transform-origin" or "-webkit-transform-origin" or "-moz-transform-origin" or "-ms-transform-origin" or "-o-transform-origin" => Property.TransformOrigin,
             "rotate" => Property.Rotate, "scale" => Property.Scale, "translate" => Property.Translate,
-            "overflow" or "overflow-y" or "overflow-x" => Property.Clip,
             "clip-path" => Property.ClipPath,
             "offset-path" => Property.OffsetPath, "offset-distance" => Property.OffsetDistance,
             "offset-rotate" => Property.OffsetRotate, "offset-anchor" => Property.OffsetAnchor,
@@ -377,11 +412,18 @@ internal sealed partial class CssCascade
                 case Property.Decoration:
                     if (!Decoration(s, out value.Number)) return;
                     break;
+                case Property.DecorationStyle:
+                    if (!DecorationPattern(s, out value.Number)) return;
+                    break;
+                case Property.LetterSpacing or Property.WordSpacing:
+                    if (s is "normal") value.Unit = Unit.Initial;
+                    else if (!Length(s, key, out value, owner)) return;
+                    break;
                 case Property.Family:
                     value.Number = (int)Family(s);
                     break;
                 case Property.FixedTable or Property.Collapse or Property.CaptionBelow or Property.Vertical or Property.Align:
-                case Property.PointerEvents or Property.Visibility or Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Clip or Property.Position or Property.BorderBox:
+                case Property.PointerEvents or Property.Visibility or Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Position or Property.BorderBox:
                 case Property.Float or Property.Clear or Property.ColumnFill or Property.ColumnSpan or Property.BreakBefore or Property.BreakAfter or Property.BreakInside:
                     int code = key switch
                     {
@@ -445,14 +487,6 @@ internal sealed partial class CssCascade
                             "right" => (int)TextAlign.Right,
                             "center" => (int)TextAlign.Center,
                             "justify" => (int)TextAlign.Justify,
-                            _ => -1
-                        },
-                        Property.Clip => s switch
-                        {
-                            "clip" => (int)OverflowMode.Clip,
-                            "hidden" => (int)OverflowMode.Hidden,
-                            "scroll" or "auto" => (int)OverflowMode.Scroll,
-                            "visible" => 0,
                             _ => -1
                         },
                         Property.Position => s switch
@@ -997,12 +1031,19 @@ internal sealed partial class CssCascade
     private static bool Integer(ReadOnlySpan<char> s, out int value) =>
         int.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
 
+    private List<ShadowEffect>? _shadowEffects;
+
+    private BoxShadow ComputedShadow(Declaration value, Color foreground) =>
+        new(value.Number, value.Y, Ink(value, foreground), true,
+            value.FractionY == 0 ? null : _shadowEffects![(int)value.FractionY - 1]);
+
     private static bool Shadow(ReadOnlySpan<char> s, CssCascade? owner, bool box, out Declaration result)
     {
         result = new() { Unit = Unit.CurrentColor };
         if (s is "none") { result.Unit = Unit.Initial; return true; }
         Span<float> offsets = stackalloc float[4];
-        bool colored = false;
+        offsets.Clear();
+        bool colored = false, inset = false;
         int count = 0;
         while (!s.IsEmpty)
         {
@@ -1011,15 +1052,35 @@ internal sealed partial class CssCascade
             s = s[end..].TrimStart();
             if (ShadowOffset(token, out var offset))
             {
-                if (count == (box ? 4 : 3) || Math.Abs(offset) > 128 || count >= 2 && offset != 0) return false;
+                if (count == (box ? 4 : 3) || Math.Abs(offset) > 128 || count == 2 && offset is < 0 or > 64) return false;
                 offsets[count++] = offset;
             }
+            else if (box && !inset && token is "inset") inset = true;
             else if (!colored && ParseInk(token, owner, out result)) colored = true;
             else return false;
         }
         if (count < 2) return false;
         result.Number = offsets[0];
         result.Y = offsets[1];
+        if (owner != null && (offsets[2] != 0 || offsets[3] != 0 || inset))
+        {
+            var effects = owner._shadowEffects ??= [];
+            float blur = offsets[2], spread = offsets[3];
+            int i = 0;
+            for (; i < effects.Count; i++)
+            {
+                var effect = effects[i];
+                if (effect.Blur == blur && effect.Spread == spread && effect.Inset == inset &&
+                    (effect.TextFilter != null) == !box) break;
+            }
+            if (i == effects.Count)
+            {
+                if (i >= 512) return false;
+                effects.Add(new(blur, spread, inset, box ? null :
+                    new AwAUI.Graphics.Filter([AwAUI.Graphics.FilterOperation.Blur(blur * .5f)])));
+            }
+            result.FractionY = i + 1;
+        }
         return true;
     }
     private static bool ShadowOffset(ReadOnlySpan<char> token, out float value)
@@ -1066,7 +1127,7 @@ internal sealed partial class CssCascade
         else if (key == Property.LineHeight) result.Unit = Unit.Multiple;
         else unitless = true;
         if (!Number(s, out float raw) || (unitless && raw != 0)) return false;
-        if (raw < 0 && key is not (>= Property.MarginTop and <= Property.MarginLeft or Property.Left or Property.Top or Property.Right or Property.Bottom)) return false;
+        if (raw < 0 && key is not (>= Property.MarginTop and <= Property.MarginLeft or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.OutlineOffset or Property.LetterSpacing or Property.WordSpacing)) return false;
         result.Number = result.Unit == Unit.Fraction ? raw / 100 : raw * scale;
         return true;
     }
@@ -1079,6 +1140,17 @@ internal sealed partial class CssCascade
         if (!Number(s, out float weight) || weight is < 1 or > 1000) return false;
         bold = weight;
         return true;
+    }
+
+    private static bool DecorationPattern(ReadOnlySpan<char> s, out float value)
+    {
+        value = s switch
+        {
+            "solid" => (int)TextDecorationStyle.Solid, "dashed" => (int)TextDecorationStyle.Dashed,
+            "dotted" => (int)TextDecorationStyle.Dotted, "double" => (int)TextDecorationStyle.Double,
+            "wavy" => (int)TextDecorationStyle.Wavy, _ => -1
+        };
+        return value >= 0;
     }
 
     private static bool Decoration(ReadOnlySpan<char> s, out float value)

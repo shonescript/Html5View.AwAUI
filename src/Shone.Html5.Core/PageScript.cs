@@ -817,6 +817,10 @@ internal sealed partial class PageScript : IDisposable
             get parentNode() { return node(host.parent(idOf(this))); }
             get parentElement() { const p = this.parentNode; return p instanceof Element ? p : null; }
             get ownerDocument() { return node(host.documentOwner(idOf(this))); }
+            get baseURI() {
+              const owner=this instanceof Document?this:this.ownerDocument;
+              return owner===doc||owner?.defaultView?host.environment('base'):owner?.URL??'about:blank';
+            }
             get nodeType() {
               switch (host.tag(idOf(this))) {
                 case '#document': return 9; case '#document-fragment': return 11; case '#doctype': return 10;
@@ -858,9 +862,8 @@ internal sealed partial class PageScript : IDisposable
             set textContent(value) { host.setText(idOf(this), String(value ?? '')); }
             appendChild(child) {
               if(!(child instanceof Node))throw new TypeError('Expected a node');
-              if(insertionCycle(this,child))throw new DOMException('Cannot insert an ancestor','HierarchyRequestError');
               if(this.nodeType===9)insertSequence(this,null,[child]);
-              else host.append(idOf(this),idOf(child));
+              else {validateInsertion(this,child);host.append(idOf(this),idOf(child))}
               return child;
             }
             insertBefore(child, reference) {
@@ -868,9 +871,8 @@ internal sealed partial class PageScript : IDisposable
               if(!(child instanceof Node))throw new TypeError('Expected a node');
               if(reference!==null&&!(reference instanceof Node))throw new TypeError('Expected a reference node');
               if(reference!==null&&reference.parentNode!==this)throw new DOMException('Not a child','NotFoundError');
-              if(insertionCycle(this,child))throw new DOMException('Cannot insert an ancestor','HierarchyRequestError');
               if(this.nodeType===9)insertSequence(this,reference,[child]);
-              else host.insert(idOf(this),idOf(child),reference===null?-1:idOf(reference));
+              else {validateInsertion(this,child);host.insert(idOf(this),idOf(child),reference===null?-1:idOf(reference))}
               return child;
             }
             replaceChild(child, oldChild) {
@@ -989,11 +991,12 @@ internal sealed partial class PageScript : IDisposable
             'content','backgroundImage','backgroundPosition','backgroundPositionX','backgroundPositionY','backgroundSize','backgroundRepeat',
             'animation','animationName','animationDuration','animationIterationCount','animationFillMode',
             'animationDelay','animationDirection','animationTimingFunction','animationPlayState',
-            'transformOrigin','userSelect','borderTopLeftRadius','offsetPath','filter','mask','maskImage','visibility','aspectRatio','container','containerName','containerType',
+            'transformOrigin','userSelect','borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius',
+            'offsetPath','offsetAnchor','offsetDistance','offsetRotate','clipPath','filter','mask','maskImage','visibility','aspectRatio','container','containerName','containerType',
             'borderRadius','objectFit','objectPosition','overflowX','textOverflow','letterSpacing','wordSpacing',
-            'cursor','pointerEvents','boxShadow','textShadow','outline','transition','transitionDuration','transitionProperty',
-            'display','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
-            'textDecorationLine','listStyleType','overflow','overflowY','position','top','left','boxSizing',
+            'cursor','pointerEvents','boxShadow','textShadow','outline','outlineOffset',
+            'display','font','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
+            'textDecorationLine','textDecorationStyle','listStyleType','overflow','overflowY','position','top','left','boxSizing',
             'textDecorationColor','outlineWidth','outlineStyle','outlineColor','borderTopColor','borderBottomColor','borderLeftColor','borderRightColor',
             'tableLayout','borderSpacing','borderCollapse','verticalAlign','textAlign','captionSide',
             'float','cssFloat','clear','right','bottom','inset','columns','columnCount','columnWidth','columnFill','columnSpan',
@@ -1003,6 +1006,7 @@ internal sealed partial class PageScript : IDisposable
             'gridArea','gridColumn','gridColumnStart','gridColumnEnd','gridRow','gridRowStart','gridRowEnd',
             'gap','columnGap','rowGap','gridGap','gridColumnGap','gridRowGap','order','zIndex','minWidth','minHeight','maxWidth','maxHeight',
             'border','borderStyle','borderWidth','borderColor','borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth',
+            'borderTop','borderRight','borderBottom','borderLeft','borderTopStyle','borderRightStyle','borderBottomStyle','borderLeftStyle',
             'justifyContent','justifyItems','justifySelf','alignContent','alignItems','alignSelf','placeContent','placeItems','placeSelf',
             'padding','paddingTop','paddingRight','paddingBottom','paddingLeft',
             'margin','marginTop','marginRight','marginBottom','marginLeft']) {
@@ -1071,6 +1075,9 @@ internal sealed partial class PageScript : IDisposable
           for (const type of [Node, Attr, NamedNodeMap, Element, Document, DocumentType, DocumentFragment, Text, Comment, HTMLTemplateElement,
             HTMLCanvasElement, HTMLTitleElement, Event, CustomEvent, EventTarget, CSSStyleDeclaration, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, ImageData, Path2D])
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
+          // Installing document members (including getAnimations) asks the
+          // proxy for own descriptors before XMLDocument and frame types exist.
+          let namedPropertiesReady=false;
           const doc = namedWrapper(new Document());
           nodes.set(0, doc);
           ids.set(doc, 0);
@@ -1088,6 +1095,7 @@ internal sealed partial class PageScript : IDisposable
           });
         """ + HandlerBindings + MediaBindings + ObserverBindings + DataBindings + StreamBindings + URLBlobBindings + FetchBindings + NavigationBindings +
             ShadowBindings + WebAnimationBindings + ChannelBindings + EnvironmentBindings + CollectionBindings + TimingBindings + InputEventBindings + StyleBindings + MessagingBindings + ComponentBindings + DocumentBindings + """
+          namedPropertiesReady=true;
           function notifyWindowLoad(){
             try {
               const bus=globalThis.sj_evt;
@@ -1116,7 +1124,8 @@ internal sealed partial class PageScript : IDisposable
             const input = type === 'click' || type === 'wheel' || type === 'keydown' || type === 'keyup';
             const crossing=type==='mouseenter'||type==='mouseleave'||type==='pointerenter'||type==='pointerleave';
             const cancelable = input || type === 'beforeinput' || pointerTypes.has(type)&&!crossing&&type!=='pointercancel';
-            const bubbles = input || cancelable || type==='pointercancel' || type === 'input' || type === 'change' || type.startsWith('composition') || (type === 'scroll' && id === 0);
+            const bubbles = input || cancelable || type==='pointercancel' || type === 'input' || type === 'change' || type.startsWith('composition') ||
+              (type === 'scroll' && (id === 0 || id > 0 && host.tag(id)==='#document'));
             const steps = dispatch(type, id, bubbles, cancelable, null, null, deltaY, inputType, data, true);
             // Keep host activation on one JS stack until currentTarget is cleared.
             if (type === 'click') {

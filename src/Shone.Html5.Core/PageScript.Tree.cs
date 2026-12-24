@@ -20,6 +20,7 @@ internal sealed partial class PageScript
         engine.SetFunction<int>("__page_doctype", () => dom.Doctype);
         engine.SetFunction<int, bool, int>("__page_clone", dom.Clone);
         engine.SetFunction<int, int, bool>("__page_equal", dom.EqualNode);
+        engine.SetFunction<int, int, bool>("__page_insertionCycle", dom.InsertionCycle);
         engine.SetFunction<int, int, string, JsValue>("__page_markup", (parent, before, html) => { dom.InsertMarkup(parent, before, html); return default; });
         engine.SetFunction<int, string, int>("__page_query", dom.QueryWithin);
         engine.SetFunction<int, string, int>("__page_scopedId", dom.ScopedId);
@@ -168,15 +169,15 @@ internal sealed partial class PageScript
           }
           semanticTypes.title = HTMLTitleElement;
           class Document extends Node {
-            get readyState() { return this===doc?readyState:writingDocuments.has(this)?'loading':'complete'; }
+            get readyState() { return this===doc?readyState:host.writingDocument(idOf(this))?'loading':'complete'; }
             get currentScript(){return this===doc?node(host.currentScript()):null}
             write(...values){
               const markup=values.map(semanticString).join('');
               if(this===doc)host.write(markup);
               else {
                 if(this instanceof XMLDocument)throw new DOMException('XML document','InvalidStateError');
-                if(!writingDocuments.has(this))this.open();
-                if(this.body)this.body.insertAdjacentHTML('beforeend',markup);
+                if(!host.writeDocument(idOf(this),markup,false))
+                  throw new DOMException('Document stream limit or invalid context','InvalidStateError');
               }
             }
             writeln(...values){this.write(...values,'\n')}
@@ -294,10 +295,11 @@ internal sealed partial class PageScript
             dataset:{get(){if(!dataMaps.has(this))dataMaps.set(this,dataAttributes(this));return dataMaps.get(this)}}
           });
           const childLists = new WeakMap(), elementLists = new WeakMap();
-          function insertionCycle(parent,child){
-            const childId=idOf(child);
-            for(let id=idOf(parent);id>=0;id=host.parent(id))if(id===childId)return true;
-            return false;
+          function validateInsertion(parent,child){
+            if(!(parent instanceof Document||parent instanceof Element||parent instanceof DocumentFragment)||
+              child instanceof Attr||child instanceof ShadowRoot||child instanceof Document||
+              child instanceof DocumentType&&!(parent instanceof Document)||host.insertionCycle(idOf(parent),idOf(child)))
+              throw new DOMException('Invalid insertion','HierarchyRequestError');
           }
           function collection(parent, elements, selector, snapshot) {
             const root = idOf(parent);
@@ -323,11 +325,7 @@ internal sealed partial class PageScript
           }
           function insertSequence(parent, before, values, remove, replace=false) {
             const incoming = values.map(x => x instanceof Node ? x : doc.createTextNode(String(x)));
-            for (const child of incoming) {
-              if (child instanceof Attr || child instanceof ShadowRoot || child.nodeType === 9 ||
-                  child.nodeType===10 && parent.nodeType!==9 || insertionCycle(parent,child))
-                throw new DOMException('Invalid insertion','HierarchyRequestError');
-            }
+            for (const child of incoming) validateInsertion(parent,child);
             const moving = new Set(incoming);
             while (before && moving.has(before)) before = before.nextSibling;
             if(parent.nodeType===9){

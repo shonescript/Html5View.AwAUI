@@ -110,15 +110,15 @@ internal sealed partial class LayoutTree
     }
 
     private readonly Dictionary<int,Playback> _animations = [];
-    private bool _playing;
-    internal bool HasTransitions => _transitions.Count != 0 || _playing || _activePseudos != 0;
+    private int _playing;
+    internal bool HasTransitions => _transitions.Count != 0 || _playing != 0 || _activePseudos != 0;
     internal void ClearTransitions()
     {
         _transitions.Clear();
         _animations.Clear();
         _generatedBoxes.Clear();
         _activePseudos = 0;
-        _playing = false;
+        _playing = 0;
     }
 
     // Called by the document owner at each controlled AdvanceFrame; no independent timer is armed.
@@ -136,12 +136,13 @@ internal sealed partial class LayoutTree
                 if (_animations.Count >= MaxTransitions) return target;
                 _animations[id] = playback = new();
             }
+            else if (!playback.Done) _playing--;
             playback.Sync(target, _transitionTime, ref _animationSerial);
             var result = playback.Sample(_transitionTime);
-            _playing |= !playback.Done;
+            if (!playback.Done) _playing++;
             return result;
         }
-        _animations.Remove(id);
+        if (_animations.Remove(id, out var removed) && !removed.Done) _playing--;
         if ((!_hasResolved && !starting) || before.Display == BoxDisplay.None || target.Display == BoxDisplay.None ||
             target.Transitions is not { } config)
         {
@@ -178,21 +179,22 @@ internal sealed partial class LayoutTree
         _transitionTime = timestamp;
         if (!HasTransitions) return false;
         bool changed = AdvancePseudoBoxes(timestamp);
-        _playing = false;
+        if (changed) _fullDamage = true;
+        _playing = 0;
         foreach (var (id, playback) in _animations)
         {
             if (!InViewportTree(id)) { _animations.Remove(id); continue; }
             if (playback.Done) continue;
             ref var style = ref _boxes[id].Style;
             var next = ApplyWebEffect(id, playback.Sample(timestamp));
-            _playing |= !playback.Done;
-            if (next.Opacity == style.Opacity && next.Transform == style.Transform &&
-                next.HasTransform == style.HasTransform && Equals(next.Filter, style.Filter) && next.ClipPath == style.ClipPath &&
-                next.Motion == style.Motion) continue;
+            if (!playback.Done) _playing++;
+            bool geometry = next.Transform != style.Transform || next.HasTransform != style.HasTransform ||
+                !Equals(next.Filter, style.Filter) || next.Motion != style.Motion;
+            if (!geometry && next.Opacity == style.Opacity && next.ClipPath == style.ClipPath) continue;
             _usesFilters |= next.Filter != null;
             style = style with { Opacity = next.Opacity, Transform = next.Transform, HasTransform = next.HasTransform,
                 Filter = next.Filter, ClipPath = next.ClipPath, Motion = next.Motion };
-            PropagateOverflow(id);
+            EffectDamage(id, geometry);
             changed = true;
         }
         List<int>? completed = null;
@@ -204,27 +206,40 @@ internal sealed partial class LayoutTree
                 (completed ??= []).Add(id);
                 continue;
             }
-            var box = _boxes[id];
+            ref var box = ref _boxes[id];
             var style = ApplyWebEffect(id, Sample(box.Style, pair.Value, timestamp, out bool done));
-            if (style.Opacity != box.Style.Opacity || style.Transform != box.Style.Transform || style.HasTransform != box.Style.HasTransform)
+            bool geometry = style.Transform != box.Style.Transform || style.HasTransform != box.Style.HasTransform;
+            if (geometry || style.Opacity != box.Style.Opacity)
             {
                 box.Style = style;
-                _boxes[id] = box;
-                PropagateOverflow(id);
+                EffectDamage(id, geometry);
                 changed = true;
             }
             if (done) (completed ??= []).Add(id);
         }
         if (completed != null)
             foreach (int id in completed) _transitions.Remove(id);
-        if (changed)
-        {
-            _horizontalExtent = null;
-            // Conservative damage also refreshes paint order/bounds without re-running layout.
-            _fullDamage = true;
-            _refreshVisible = true;
-        }
         return changed;
+    }
+
+    private void EffectDamage(int id, bool geometry)
+    {
+        if (geometry)
+        {
+            PropagateOverflow(id);
+            _horizontalExtent = null;
+            _refreshVisible = _fullDamage = true;
+            return;
+        }
+        // Changing alpha or a hard clip does not move the scrollable bounds.
+        // A clipped subtree or a plain empty block fits inside its known ink
+        // extent. Keep the conservative fallback for overflowing descendants.
+        ref readonly var b = ref _boxes[id];
+        if (!b.Inline && b.Measured && b.Style.Display == BoxDisplay.Block && b.Style.Marker == MarkerType.None &&
+            (b.Style.Clip || b.Flow == null && b.DeferredExtent == 0 && _dom.FlatFirst(id) < 0 &&
+                !_generatedBoxes.ContainsKey((id, true)) && !_generatedBoxes.ContainsKey((id, false))))
+            ChangedPixels(id);
+        else _fullDamage = true;
     }
 
     private static BoxStyle Sample(BoxStyle target, StyleTransition transition, double timestamp, out bool done)

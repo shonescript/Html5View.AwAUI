@@ -24,6 +24,18 @@ internal sealed partial class LayoutTree
         if (flow.Slices(slot) is { } slices)
         {
             float start = y + box.Style.TranslateY + box.Style.TranslateYFraction * box.Local.Height;
+            if (box.Style.MatrixRequired)
+            {
+                if (box.Style.Motion?.Path != null)
+                {
+                    var spread = Overflow(box) + slices[^1].Right;
+                    return (start + slices[^1].Y - spread, start + slices[0].Height + spread);
+                }
+                var rect = box.Local.Offset(box.Style.TranslateX + box.Style.TranslateXFraction * box.Local.Width, start);
+                var region = new Rect(rect.X, rect.Y + slices[^1].Y, slices[^1].Right, slices[0].Height - slices[^1].Y);
+                var projected = region.TransformBounds(BoxMatrix(box.Style, rect));
+                if (projected.IsFinite) return (projected.Top, projected.Bottom);
+            }
             return (start + slices[^1].Y, start + slices[0].Height);
         }
         var range = GridRange(box);

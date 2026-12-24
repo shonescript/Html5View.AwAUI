@@ -110,9 +110,15 @@ internal sealed partial class PageScript
             function read(key){
               key=cssName(key);
               if(!key.startsWith('--'))key=key.toLowerCase();
-              if(['padding','margin','border-width'].includes(key)){
-                const [t,r,b,l]=['top','right','bottom','left'].map(side=>read(key==='border-width'?'border-'+side+'-width':key+'-'+side));
+              if(['padding','margin','border-width','border-color','border-style'].includes(key)){
+                const [t,r,b,l]=['top','right','bottom','left'].map(side=>read(key.startsWith('border-')?'border-'+side+key.slice(6):key+'-'+side));
                 return l!==r?[t,r,b,l].join(' '):t!==b?[t,r,b].join(' '):t!==r?t+' '+r:t;
+              }
+              if(/^border-(?:top|right|bottom|left)$/.test(key))
+                return ['width','style','color'].map(part=>read(key+'-'+part)).join(' ');
+              if(key==='border'){
+                const sides=['top','right','bottom','left'].map(side=>read('border-'+side));
+                return sides.every(side=>side===sides[0])?sides[0]:'';
               }
               return which<0?'':host.computed(id,key,which);
             }

@@ -191,6 +191,7 @@ public sealed partial class HtmlDocument : IDisposable
             {
                 BuildSvg = (id, css) => SvgImage.Build(_dom, id, text, css, _animatedAttributes),
                 PaintEmbedded = PaintEmbedded,
+                FontsChanged = _trusted ? RefreshWebFonts : null,
                 FrameLayout = _trusted ? BlankLayout : null,
                 Published = _canvas.Published
             };

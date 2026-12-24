@@ -60,10 +60,11 @@ internal sealed partial class CssCascade
                 int end = FindTopLevel(value, Whitespace);
                 var token = value[..end];
                 value = value[end..].TrimStart();
-                if (!gotStyle && name is not ("border-color" or "outline-width") && token is "solid" or "none" or "hidden")
+                if (!gotStyle && name is not ("border-color" or "outline-width") &&
+                    (token is "solid" or "none" or "hidden" || outline && token is "dashed" or "dotted"))
                 {
                     gotStyle = true;
-                    style.Number = token is "solid" ? 1 : 0;
+                    style.Number = token switch { "solid" => 1, "dashed" => 2, "dotted" => 3, _ => 0 };
                     style.Y = token is "hidden" ? 1 : 0;
                 }
                 else if (!gotWidth && name is "border" or "outline" or "outline-width" && Length(token, Property.BorderTop, out width)) gotWidth = true;

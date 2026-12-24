@@ -405,7 +405,7 @@ internal sealed partial class CssCascade
                     hasGrid |= (_grid ??= new()).Compile(gridKey, value, rank, !hasGrid);
                 if (gridKey is not (GridKey.MinWidth or GridKey.MinHeight)) continue;
             }
-            if (key.StartsWith("background") && ParseBackground(key,value,rank,buffer)) continue;
+            if (key.StartsWith("background") && ParseBackground(key,value,rank,buffer,this)) continue;
             if (value.Length > valueBuffer.Length) continue;
             if (key.StartsWith("animation"))
             {
@@ -447,11 +447,11 @@ internal sealed partial class CssCascade
             }
             int nv = value.ToLowerInvariant(valueBuffer);
             if (nv > 0 && key is "filter") { ParseFilter(valueBuffer[..nv],rank,buffer); continue; }
-            if (nv > 0 && key is "mask" or "mask-image") { ParseImage(valueBuffer[..nv],rank,buffer,Property.Mask); continue; }
+            if (nv > 0 && key is "mask" or "mask-image") { ParseImage(valueBuffer[..nv],rank,buffer,this,Property.Mask); continue; }
             if (nv > 0 && key is "background" or "background-image")
             {
                 var text = valueBuffer[..nv];
-                if (ParseImage(text, rank, buffer))
+                if (ParseImage(text, rank, buffer, this))
                 {
                     if (key is "background") ParseDeclaration(key, text is "inherit" ? text : "transparent", rank, buffer);
                     continue;

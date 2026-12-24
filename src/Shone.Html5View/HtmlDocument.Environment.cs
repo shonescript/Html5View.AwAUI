@@ -87,6 +87,16 @@ public sealed partial class HtmlDocument
         }
     }
 
+    /// <summary>Lower the per-call DOMParser limits before layout. Input is counted in UTF-8
+    /// bytes, the node count includes the document and depth starts at its children.
+    /// Independent parses still share the document arena's cumulative limits.</summary>
+    public void SetDomParserLimits(int maximumBytes = 1_048_576, int maximumNodes = 1_000_000, int maximumDepth = 256)
+    {
+        Check();
+        if (Initialized || _frameParent != null) throw new InvalidOperationException("Configure DOMParser on the owning page before layout.");
+        _dom.SetDomParserLimits(maximumBytes, maximumNodes, maximumDepth);
+    }
+
     /// <summary>Per-realm timer quota. Can only lower the hard limit before first layout.</summary>
     public int MaximumTimers
     {

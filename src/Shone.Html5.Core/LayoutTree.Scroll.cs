@@ -27,6 +27,11 @@ internal sealed partial class LayoutTree
             BuildRows(id, Math.Max(0, b.Local.Width - b.Style.PaddingLeft - b.Style.PaddingRight), b.Local.Height);
             _realized.Add(id);
         }
+        return MeasuredScrollExtent(b);
+    }
+
+    private static float MeasuredScrollExtent(in Box b)
+    {
         float content = b.Flow?.Total ?? 0;
         if (b.Flow is FragmentFlow f) content = Math.Max(content, f.ScrollBottom);
         return Math.Max(b.Local.Height, content + b.Style.PaddingTop + b.Style.PaddingBottom);
@@ -141,10 +146,11 @@ internal sealed partial class LayoutTree
                 continue;
             }
             if (id == ActiveModal) return false;
-            if (_boxes[id].Style.Overflow != OverflowMode.Scroll) continue;
+            ref readonly var style = ref _boxes[id].Style;
+            if (style.Overflow < OverflowMode.Auto) continue;
             var port = pages ? ScrollPort(id) : default;
-            float dx = pages ? horizontal * port.Width * .875f : horizontal;
-            float dy = pages ? delta * port.Height * .875f : delta;
+            float dx = style.OverflowX < OverflowMode.Auto ? 0 : pages ? horizontal * port.Width * .875f : horizontal;
+            float dy = style.OverflowY < OverflowMode.Auto ? 0 : pages ? delta * port.Height * .875f : delta;
             if (ScrollElement(id, ScrollLeft(id) + dx, ScrollOffset(id) + dy)) return true;
         }
         return ScrollElement(_documentRoot, ScrollX + (pages ? horizontal * _viewport.Width * .875f : horizontal),

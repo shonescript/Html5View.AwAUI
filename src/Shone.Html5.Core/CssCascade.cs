@@ -283,6 +283,7 @@ internal sealed partial class CssCascade
         {
             Display = BoxDisplay.Inline, Invisible = inherited.Invisible, IgnorePointer = inherited.IgnorePointer, Foreground = inherited.Foreground,
             FontSize = inherited.FontSize, LineHeight = inherited.LineHeight, LineScale = inherited.LineScale, TextShadow = inherited.TextShadow,
+            LetterSpacing = inherited.LetterSpacing, WordSpacing = inherited.WordSpacing,
             FontWeight = inherited.FontWeight, FontList = inherited.FontList, FontStyle = inherited.FontStyle, Family = inherited.Family, WhiteSpace = inherited.WhiteSpace
         };
         Span<Declaration> winners = stackalloc Declaration[(int)Property.Count];

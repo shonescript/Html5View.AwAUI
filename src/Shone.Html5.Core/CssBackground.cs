@@ -20,13 +20,14 @@ internal sealed partial class CssCascade
         token.StartsWith("-webkit-image-set(",StringComparison.OrdinalIgnoreCase) ||
         token.StartsWith("-moz-image-set(",StringComparison.OrdinalIgnoreCase);
 
-    private int Picture(ReadOnlySpan<char> token)
+    // A null owner validates CSS.supports without retaining an image slot.
+    private static int Picture(ReadOnlySpan<char> token, CssCascade? owner)
     {
         if (!token.EndsWith(")") || token.Length>524288) return 0;
         string key=token.ToString();
-        if (_imageSetIds.TryGetValue(key,out int slot)) return slot;
+        if (owner != null && owner._imageSetIds.TryGetValue(key,out int slot)) return slot;
         int bytes=System.Text.Encoding.UTF8.GetByteCount(key);
-        if (_imageSets.Count>=1024 || bytes>2097152-_imageSetBytes) return 0;
+        if (owner != null && (owner._imageSets.Count>=1024 || bytes>2097152-owner._imageSetBytes)) return 0;
         bool single=token.StartsWith("url(",StringComparison.OrdinalIgnoreCase);
         var items=single ? token : token[(token.IndexOf('(')+1)..^1];
         List<ImageCandidate> options=[];
@@ -78,18 +79,19 @@ internal sealed partial class CssCascade
             if(valid) options.Add(new(src.ToString(),density));
         }
         if(options.Count==0)return 0;
-        _imageSets.Add(options.ToArray());
-        _imageSetBytes+=bytes;
-        return _imageSetIds[key]=-_imageSets.Count;
+        if (owner == null) return -1;
+        owner._imageSets.Add(options.ToArray());
+        owner._imageSetBytes+=bytes;
+        return owner._imageSetIds[key]=-owner._imageSets.Count;
     }
 
-    private bool ParseBackground(ReadOnlySpan<char> key,ReadOnlySpan<char> value,ulong rank,Span<Declaration> block)
+    private static bool ParseBackground(ReadOnlySpan<char> key,ReadOnlySpan<char> value,ulong rank,Span<Declaration> block,CssCascade? owner)
     {
-        if(value.Equals("inherit",StringComparison.OrdinalIgnoreCase))InheritsBackground=true;
+        if(owner != null && value.Equals("inherit",StringComparison.OrdinalIgnoreCase))owner.InheritsBackground=true;
         if(key is "background-image")
         {
             if(!IsPicture(value))return false;
-            int index=Picture(value);
+            int index=Picture(value,owner);
             if(index!=0)Put(block,Property.Image,rank,new(){Number=index});
             return true;
         }
@@ -123,7 +125,7 @@ internal sealed partial class CssCascade
                 value=value[end..].TrimStart();
                 if(IsPicture(item))
                 {
-                    if(hasImage || (index=Picture(item))==0)return true;
+                    if(hasImage || (index=Picture(item,owner))==0)return true;
                     hasImage=true;continue;
                 }
                 if(item.Length>512)return true;
@@ -146,7 +148,7 @@ internal sealed partial class CssCascade
             Put(block,Property.BackgroundY,rank,pos);
             Put(block,Property.BackgroundSize,rank,dimensions);
             Put(block,Property.BackgroundRepeat,rank,tile);
-            ParseDeclaration("background-color",color,rank,block,this);
+            ParseDeclaration("background-color",color,rank,block,owner);
             return true;
         }
         if(key is not ("background-position" or "background-position-x" or "background-position-y" or

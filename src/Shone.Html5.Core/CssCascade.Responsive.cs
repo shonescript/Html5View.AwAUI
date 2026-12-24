@@ -179,7 +179,14 @@ internal sealed partial class CssCascade
         if (key is "content") return TryContent(value, out _);
         Span<Declaration> buffer = stackalloc Declaration[(int)Property.Count];
         buffer.Clear();
-        ParseDeclaration(key, lower, 0, buffer);
+        if (!key.StartsWith("background") || !ParseBackground(key, value, 0, buffer, null))
+        {
+            buffer.Clear();
+            if (lower.Length > 512) return false;
+            if (key is "mask" or "mask-image" or "background-image") return ParseImage(lower, 0, buffer, null);
+            if (key is "background" && ParseImage(lower, 0, buffer, null)) return true;
+            ParseDeclaration(key, lower, 0, buffer);
+        }
         foreach (var item in buffer) if (item.Rank != 0) return true;
         return false;
     }

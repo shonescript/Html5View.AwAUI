@@ -104,7 +104,7 @@ internal sealed partial class PageScript
           }
           function formList(form){return formIndex(form).list}
           function lookupName(owner,key,windowName=false){
-            if(typeof key!=='string'||!key||owner instanceof XMLDocument)return;
+            if(!namedPropertiesReady||typeof key!=='string'||!key||owner instanceof XMLDocument)return;
             const form=owner instanceof HTMLFormElement;
             if(form&&String(key>>>0)===key)return formList(owner).item(key)??undefined;
             const root=idOf(owner);
