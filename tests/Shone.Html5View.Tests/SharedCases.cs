@@ -12,6 +12,7 @@ internal static partial class Program
         Case("H-0185[2]", () => MarginGap(16, -6, 10));
         Case("H-0185[3]", () => MarginGap(-7, -3, -7));
         Case("H-0186", InlineBorderAspect);
+        Case("H-0182", GeneratedBlockOwnsMetrics);
         Case("H-0188", InlineNoWrap);
         Case("H-0189", MarginBoxClear);
         Case("H-0361", PinNavigation);
@@ -22,6 +23,7 @@ internal static partial class Program
         Case("H-0412", NestedTable);
         Case("H-0516", HiddenDescendants);
         Case("H-0517", EmptyGeneratedScroll);
+        Case("H-0515", PreLineWrap);
         Case("H-0519", HiddenImage);
         Case("H-0520", NestedScrollHit);
         Case("H-0523[1]", () => FlexAuto(false));
@@ -53,6 +55,24 @@ internal static partial class Program
         Require(a.Height == 32 && a.Bottom == b.Bottom && b.Left - a.Right == 8, $"atomic baseline {a}/{b}");
         page.SetAttribute("a", "style", "width:64px;aspect-ratio:4");
         Require(page.GetBoundingClientRect("a").Height == 16, "aspect ratio mutation");
+    }
+
+    private static void GeneratedBlockOwnsMetrics()
+    {
+        using var page = Layout("""
+            <style>
+              #host::before { content:""; display:block; height:18px; margin-bottom:4px; }
+              #host { padding:2px 0; }
+            </style>
+            <div id=host><span id=body>body</span></div><div id=tail style="height:6px"></div>
+            """);
+        var host = page.GetBoundingClientRect("host");
+        var tail = page.GetBoundingClientRect("tail");
+        Require(host.Height >= 24 && tail.Top >= host.Bottom,
+            $"generated block did not reserve its own margin and height {host}/{tail}");
+        page.SetAttribute("host", "style", "padding:2px 0;--unused:1");
+        Require(page.GetBoundingClientRect("host").Height == host.Height &&
+            page.GetBoundingClientRect("tail").Top == tail.Top, "generated box changed owner metrics unexpectedly");
     }
 
     private static void InlineNoWrap()
@@ -148,6 +168,17 @@ internal static partial class Program
             page.GetBoundingClientRect("fill").Top == -54, "generated box replaced scroll owner");
         page.SetAttribute("fill", "style", "height:12px");
         Require(page.Tree.ScrollMetric(id, 0) == 0 && !page.Tree.ScrollElement(id, 3), "stale region after shrink");
+    }
+
+    private static void PreLineWrap()
+    {
+        using var page = Layout("<div id=x style='white-space:pre-line;width:34px'>one   two\nthree</div>");
+        var first = page.GetBoundingClientRect("x");
+        Require(first.Height >= 44 && page.GetText("x").Contains("one   two\nthree"),
+            $"pre-line did not preserve newline or wrap text {first}/{page.GetText("x")}");
+        page.SetText("x", "one two");
+        var second = page.GetBoundingClientRect("x");
+        Require(second.Height < first.Height && second.Width <= 34, "pre-line mutation kept stale line boxes");
     }
 
     private static void HiddenImage()

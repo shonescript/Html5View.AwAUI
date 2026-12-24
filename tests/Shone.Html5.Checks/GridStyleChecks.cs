@@ -151,7 +151,7 @@ internal static class GridStyleChecks
         var first = css.Compute(id, new());
         dom.SetAttribute(id, "style", original + "transform:translateX(5px)");
         var moved = css.Compute(id, new());
-        Require(ReferenceEquals(first.Grid, moved.Grid) && moved == (first with { TranslateX = 5 }), "animation must reuse inline grid values");
+        Require(ReferenceEquals(first.Grid, moved.Grid) && moved == (first with { TranslateX = 5, HasTransform = true }), "animation must reuse inline grid values");
         for (int n = 0; n < 300; n++)
         {
             dom.SetAttribute(b, "style", $"order:{n}");

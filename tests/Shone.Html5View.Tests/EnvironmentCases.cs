@@ -50,7 +50,7 @@ internal static partial class Program
             function sample(){log.textContent=preferences.join('/')+'@'+screen.availWidth+'x'+screen.availHeight}
             sample();
             """);
-        Require(page.GetText("log") == "zh-CN/zh/en@0x0", "defaults");
+        Require(page.GetText("log") == "zh-CN/zh/en@320x150", "defaults");
         page.AvailableScreen = new Size(1440, 880);
         page.Evaluate("sample()");
         Require(page.GetText("log") == "zh-CN/zh/en@1440x880", "screen not live");

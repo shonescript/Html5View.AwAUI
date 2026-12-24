@@ -38,7 +38,7 @@ public class Html5Viewer : Component
     public void LoadUntrustedHtml(string html)
     {
         ArgumentNullException.ThrowIfNull(html);
-        var next = HtmlDocument.Parse(html);
+        var next = HtmlDocument.ParseUntrusted(html);
         next.NavigationRequested += _navigation;
         ReplaceDocument(next);
     }

@@ -12,6 +12,7 @@ public sealed partial class HtmlDocument : IDisposable
     private readonly int _owner = Environment.CurrentManagedThreadId;
     private readonly bool _trusted;
     private readonly bool _inlineModules;
+    private bool _scriptsDisabled;
     private readonly DomTree _dom;
     private long _frames;
     private bool _disposed, _pending = true, _updating, _commitDrained, _queuedDuringCommit, _refreshSheets;
@@ -42,9 +43,16 @@ public sealed partial class HtmlDocument : IDisposable
         _dom = DomTree.Parse(html, pauseForScripts: trusted, document: true, trustedDocumentNodes: trusted);
         _trusted = trusted;
         _inlineModules = inlineModules;
+        if (trusted) _allowStyleResources = true;
     }
 
-    public static HtmlDocument Parse(string html) => new(html, false);
+    /// <summary>Parses trusted page content. Scripts and host-backed network capabilities are
+    /// enabled by default. Use <see cref="ParseUntrusted"/> for inert external content.</summary>
+    public static HtmlDocument Parse(string html) => new(html, true);
+
+    /// <summary>Parses inert host content. Scripts remain disabled and external CSS resources
+    /// stay blocked unless explicitly enabled by the host.</summary>
+    public static HtmlDocument ParseUntrusted(string html) => new(html, false);
 
     /// <summary>Evaluates document node expressions at parse time and inline scripts at first layout.
     /// Only for trusted application content on the owner thread; not a sandbox.</summary>
@@ -52,6 +60,25 @@ public sealed partial class HtmlDocument : IDisposable
 
     /// <summary>Opt into deferred, inline JavaScript modules for trusted markup. No external module loader.</summary>
     public static HtmlDocument ParseTrusted(string html, bool enableInlineModules) => new(html, true, enableInlineModules);
+
+    /// <summary>Disables script execution for this document while retaining trusted DOM and
+    /// resource behavior. Call before the first layout. Use <see cref="ParseUntrusted"/> when
+    /// external resources should also remain disabled.</summary>
+    public void DisableScripts()
+    {
+        Check();
+        if (Initialized) throw new InvalidOperationException("Configure scripts before first layout.");
+        _scriptsDisabled = true;
+    }
+
+    /// <summary>Restores script execution for a trusted document before its first layout.</summary>
+    public void EnableScripts()
+    {
+        Check();
+        if (!_trusted) throw new InvalidOperationException("Untrusted documents cannot enable scripts.");
+        if (Initialized) throw new InvalidOperationException("Configure scripts before first layout.");
+        _scriptsDisabled = false;
+    }
 
     private float _zoom = 1;
     /// <summary>Logical magnification used by the attached view. Layout and input APIs use CSS pixels.</summary>
@@ -207,7 +234,7 @@ public sealed partial class HtmlDocument : IDisposable
                 if (_dom.Connected(i) && _dom.Tag(i) is "canvas" or "img" or "video") InitializeResource(i);
             _dom.StyleLinkChanged += ChangeStyleLink;
             _dom.ScopeSheetsChanged += ChildSheetChanged;
-            if (_trusted)
+            if (_trusted && !_scriptsDisabled)
             {
                 _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, RequestTask, Tree.Media, Tree,
                     Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength,
@@ -246,7 +273,14 @@ public sealed partial class HtmlDocument : IDisposable
                 if (_inlineModules && _dom.InlineModules is { } modules)
                     _script?.RunInlineModules(modules);
             }
-            else CollectStyleLinks();
+            else
+            {
+                // A trusted parser pauses at script nodes. A host that explicitly disables
+                // scripts must still release those parser barriers without creating a realm.
+                if (_trusted)
+                    for (int i = 0; i < _dom.Scripts.Count; i++) _dom.ContinueAfterScript();
+                CollectStyleLinks();
+            }
             SendStyleRequests();
             SendImageRequests();
             SampleSvg();

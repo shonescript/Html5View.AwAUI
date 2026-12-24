@@ -146,8 +146,10 @@ internal sealed partial class PageScript
           });
           class DOMRectReadOnly {
             constructor(x=0,y=0,width=0,height=0){
-              for(const [name,value] of Object.entries({x,y,width,height}))
-                Object.defineProperty(this,name,{value:+value,writable:this instanceof DOMRect,enumerable:true});
+              for(const [name,value] of Object.entries({x,y,width,height})) {
+                const captured=+value;
+                Object.defineProperty(this,name,{get(){return captured},enumerable:false,configurable:false});
+              }
             }
             get top(){return Math.min(this.y,this.y+this.height)}
             get bottom(){return Math.max(this.y,this.y+this.height)}

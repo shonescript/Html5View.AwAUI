@@ -184,7 +184,7 @@ internal static class G4FlowChecks
 
     private static void CheckResourcesAndInvalidSyntax()
     {
-        using var bad = HtmlDocument.Parse("<style>#a{float:left;column-count:wat;position:bogus} @@@</style><div id=a>safe</div><script>throw Error('inert')</script>");
+        using var bad = HtmlDocument.ParseUntrusted("<style>#a{float:left;column-count:wat;position:bogus} @@@</style><div id=a>safe</div><script>throw Error('inert')</script>");
         bad.Layout(new TestTextEngine(), new Size(320, 160));
         Check(bad.GetText("a") == "safe", "invalid declaration recovery");
         Check(bad.GetBoundingClientRect("a").Width < 100, "invalid position or column-count changed float sizing");

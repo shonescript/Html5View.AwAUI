@@ -102,7 +102,7 @@ internal static class G3InteractionChecks
         links.KeyDown("Enter");
         links.Evaluate("b.href='javascript:void(0)'; b.click(); b.href='file:///offline'; b.click(); b.removeAttribute('href'); b.click()");
         Check(requests.SequenceEqual(["https://example.invalid/test"]),"only host notification; unsafe schemes rejected");
-        using var inert = HtmlDocument.Parse("<style>body{margin:0}a{display:block;height:30px}</style><a href='#t'>link</a><div style='height:400px'></div><div id=t style='height:30px'></div>");
+        using var inert = HtmlDocument.ParseUntrusted("<style>body{margin:0}a{display:block;height:30px}</style><a href='#t'>link</a><div style='height:400px'></div><div id=t style='height:30px'></div>");
         inert.Layout(text,size);
         Check(inert.KeyDown("Tab") && inert.KeyDown("Enter") && inert.ScrollY>0,"inert keyboard activation");
         using var drag = HtmlDocument.ParseTrusted("""

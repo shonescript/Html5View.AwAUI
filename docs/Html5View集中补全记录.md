@@ -1,8 +1,8 @@
-# Html5View 集中补全记录
+﻿# Html5View 集中补全记录
 
-本轮按[功能差距补全方案](Html5View与ShoneHtml功能差距补全方案.md)的 WP1–WP7 组织。范围以任务指定的 v0.6 集中实现阶段为准。工作期间仓库的开发方案另行修订为 v0.7，本文记录本轮实际代码入口，不把可信网络默认权限的切换计入本轮成果。
+本轮按[功能差距补全方案](Html5View与ShoneHtml功能差距补全方案.md)的 WP1–WP7 组织。当前按已批准的开发方案 v0.7 记录，可信网络默认权限调整已纳入本轮成果。
 
-[差距账本](Html5View差距账本.csv)保留全部 660 个编号及参考文件、案例顺序。静态复核后有 626 项实现存在待核验、19 项部分实现、15 项受约束不适用。这里的分类只反映源码路径和实现限制。新增约束项 H-0275、H-0317–0321 对应公网传输或连接策略，本轮传输由宿主决定。[测试逐项追踪](Html5View测试逐项追踪.csv)的断言和运行记录保持原值。
+[差距账本](Html5View差距账本.csv)保留全部 660 个编号及参考文件、案例顺序。静态复核后有 626 项实现存在待核验、19 项部分实现、15 项受约束不适用。这里的分类只反映源码路径和实现限制。新增约束项 H-0275、H-0317–0321 对应公网传输或连接策略，本轮传输仍由宿主决定。[测试逐项追踪](Html5View测试逐项追踪.csv)当前标记 140 项 Passed、33 项 Partial、487 项 Pending。VerifyCoverage 已核对 257 个编号执行，Html5View 核心程序通过 236 项，AwAUI 程序通过 36 项。
 
 | 工作包 | 记录与复核重点 |
 | --- | --- |
@@ -38,8 +38,8 @@
 
 ### 宿主接入和额度
 
-1. 本轮代码中 `HtmlDocument.Parse` 保持脚本关闭。可信内容通过 `ParseTrusted` 启用，内联模块另由 `enableInlineModules` 控制。未配置宿主传输时不会自行连接公网。
-2. 外链 CSS 需要在首次 `Layout` 前设置文档 `Address` 作为相对地址和同源判定依据，先调用 `SetRequestHandler`，再调用 `EnableStyleResources()`。宿主逐跳授权，重定向后在 `HtmlHostResponse.FinalUrl` 提供最终地址，在文档线程调用 `CompleteHostRequest` 或 `FailHostRequest`。样式异步加载，初始内联脚本和 DOMContentLoaded 不等待外链样式，window.load 等待已登记的样式、图像和帧请求结算。
+1. v0.7 下 `HtmlDocument.Parse` 作为可信入口默认启用脚本。可信文档的外站资源、导航和跨域请求由宿主请求处理器承接，未配置宿主传输时不会自行连接公网。`ParseUntrusted` 保持脚本关闭并阻止外部资源，宿主可在可信文档首次布局前调用 `DisableScripts()` 收紧脚本权限。内联模块仍由 `enableInlineModules` 控制。
+2. 外链 CSS 默认随可信文档启用。首次 `Layout` 前设置文档 `Address` 作为相对地址和同源判定依据，并设置 `SetRequestHandler` 提供宿主传输。宿主若需收紧样式访问，可在布局前调用 `DisableStyleResources()`。宿主逐跳授权，重定向后在 `HtmlHostResponse.FinalUrl` 提供最终地址，在文档线程调用 `CompleteHostRequest` 或 `FailHostRequest`。样式异步加载，初始内联脚本和 DOMContentLoaded 不等待外链样式，window.load 等待已登记的样式、图像和帧请求结算。
 3. `SetMediaPreferences(reducedMotion, darkColorScheme)` 在下次布局或宿主帧更新样式、媒体查询和图片选择。宿主控制的导航保留显示偏好。复杂 Canvas 读回可在首次布局前通过 `SetCanvasReadbackBackend` 提供离屏重放后端。媒体会话由 `SetMediaHandler` 提供播放器，缺少后端时播放请求被拒绝。
 
 | 资源 | 本轮代码中的限制 |
@@ -60,4 +60,4 @@
 
 空白子页布局按需分配稀疏节点页。名称索引、样式请求、字体、图像及效果各保留有上限的缓存。字体到达可能扫描已连接节点，折叠边框需要对边段排序。行内阴影扩大会增加可见行数。波浪线构建路径，连续同阴影文本共用模糊层。变换、硬裁剪、阴影、滤镜、遮罩和离屏读回可能引发批次提交或额外图层。没有新增引擎、DOM 镜像、运行时 WebView 或依赖。
 
-本轮只执行锁定还原、解决方案 Release 编译和静态检查。没有新增或运行单元、回归、对比测试。仍待逐项独立断言覆盖正例、反例、动态变更、异常及取消。实际分配、尾延迟、GPU 断批原因与次数、实际 draws、像素差分、同条件 WebView 屏显、长稳、裁剪发布和 NativeAOT 均未验证。
+本轮已运行两套逐项程序并完成 VerifyCoverage，当前 257 个编号执行已核对，140/660 个参考方法标记 Passed。G1、G2、G3、G4 完整回归及验收仍待全部测试补全后执行。实际分配、尾延迟、GPU 断批原因与次数、实际 draws、像素差分、同条件 WebView 屏显、长稳、裁剪发布和 NativeAOT 均未验证。

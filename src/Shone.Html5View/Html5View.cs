@@ -6,7 +6,9 @@ using Shone.Html5;
 
 namespace Shone;
 
-/// <summary>One native viewport. HTML strings are inert. Use an explicitly trusted document for scripts.</summary>
+/// <summary>One native viewport. HTML strings are trusted by default and execute scripts on the
+/// owner thread. Pass an explicit document created with <see cref="HtmlDocument.ParseUntrusted"/>
+/// when inert content is required.</summary>
 public sealed partial class Html5View : Component
 {
     private readonly Ref<Element> _surface = new();

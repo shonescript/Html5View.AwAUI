@@ -9,12 +9,18 @@ public sealed partial class HtmlDocument
     private readonly Dictionary<long, HtmlHostRequestToken> _hostRequests = [];
     private readonly Queue<(HtmlHostRequestToken Token, HtmlHostResponse? Response, Exception? Error)> _hostCompletions = [];
     private Action<HtmlHostRequestToken>? _requestHandler;
+    // Trusted pages permit cross-origin fetch/XHR by default.  The transport
+    // host still enforces CORS and may opt this document into a same-origin-only
+    // mode before layout.
+    private bool _allowCrossOriginRequests = true;
     public event Action<HtmlHostRequestToken, HtmlHostResponse>? HostRequestCompleted;
     public event Action<HtmlHostRequestToken, string>? HostRequestFailed;
 
     /// <summary>
-    /// Explicitly enables host requests before first layout. No transport is provided.
-    /// Host work must be nonblocking; marshal completions to this document's owner thread.
+    /// Supplies the host transport for the trusted page. Network capabilities are enabled by
+    /// default, while the host remains responsible for authorization, transport and completion
+    /// dispatch. Host work must be nonblocking and completions must be marshalled to this
+    /// document's owner thread.
     /// </summary>
     public void SetRequestHandler(Action<HtmlHostRequestToken> handler)
     {
@@ -23,9 +29,26 @@ public sealed partial class HtmlDocument
         _requestHandler = handler ?? throw new ArgumentNullException(nameof(handler));
     }
 
+    /// <summary>Restricts script fetch and XHR targets to the document origin.
+    /// Call before the first layout to tighten the trusted-network default.</summary>
+    public void DisableCrossOriginRequests()
+    {
+        Check();
+        if (Initialized) throw new InvalidOperationException("Configure network permissions before first layout.");
+        _allowCrossOriginRequests = false;
+    }
+
+    /// <summary>Restores the trusted-network default for cross-origin script requests.</summary>
+    public void EnableCrossOriginRequests()
+    {
+        Check();
+        if (Initialized) throw new InvalidOperationException("Configure network permissions before first layout.");
+        _allowCrossOriginRequests = true;
+    }
+
     /// <summary>
-    /// Dispatches bounded opaque metadata to the opted-in host. No network activity occurs without
-    /// a caller supplied handler; the handler owns transport policy and external work.
+    /// Dispatches bounded opaque metadata to the host. No transport is built into Html5View. A
+    /// caller supplied handler owns external work and can reject requests as part of host policy.
     /// </summary>
     public HtmlHostRequestToken BeginHostRequest(string method, string target,
         IEnumerable<HtmlHostHeader>? headers = null, ReadOnlyMemory<byte> body = default) =>
@@ -153,7 +176,8 @@ public sealed partial class HtmlDocument
         }
         string origin = _address?.GetLeftPart(UriPartial.Authority) ?? "null";
         bool sameOrigin = address.GetLeftPart(UriPartial.Authority) == origin;
-        if (!sameOrigin && options.SameOrigin) throw new InvalidOperationException("Cross-origin request denied.");
+        if (!sameOrigin && (options.SameOrigin || !_allowCrossOriginRequests))
+            throw new InvalidOperationException("Cross-origin request denied.");
         string? referrer = FetchReferrer(_address, address, sameOrigin,
             options.ReferrerPolicy.Length == 0 ? DocumentReferrerPolicy() : options.ReferrerPolicy);
         var policy = new HtmlFetchPolicy(origin, referrer, options.SameOrigin, options.RejectRedirects);

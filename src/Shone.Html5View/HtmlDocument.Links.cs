@@ -14,6 +14,24 @@ public sealed partial class HtmlDocument
     public event Action<HtmlNavigationRequest>? NavigationRequested;
     private HtmlNavigationRequest? _navigation;
     private (string Source, Uri Address)? _nextHtml;
+    private bool _allowNavigation = true;
+
+    /// <summary>Restricts full-document navigation while preserving same-document fragment
+    /// history. Trusted pages allow host navigation by default.</summary>
+    public void DisableNavigation()
+    {
+        Check();
+        if (Initialized) throw new InvalidOperationException("Configure navigation permissions before first layout.");
+        _allowNavigation = false;
+    }
+
+    /// <summary>Restores the trusted-network default for host navigation.</summary>
+    public void EnableNavigation()
+    {
+        Check();
+        if (Initialized) throw new InvalidOperationException("Configure navigation permissions before first layout.");
+        _allowNavigation = true;
+    }
 
     /// <summary>Queue inert HTML for the next viewport commit. Stale requests return false.</summary>
     public bool CompleteNavigation(HtmlNavigationRequest request, string html)
@@ -35,7 +53,9 @@ public sealed partial class HtmlDocument
         Check();
         if (_nextHtml is not { } pending) return null;
         _nextHtml = null;
-        var next = Parse(pending.Source);
+        // Navigation responses are host-approved transport data. Keep them inert
+        // unless the host explicitly constructs a trusted document and assigns it.
+        var next = ParseUntrusted(pending.Source);
         next.Address = pending.Address;
         next.UserAgent = UserAgent;
         next.AvailableScreen = AvailableScreen;
@@ -55,7 +75,7 @@ public sealed partial class HtmlDocument
             SetFragment(uri.Fragment, replace);
             return;
         }
-        if (NavigationRequested == null) return;
+        if (!_allowNavigation || NavigationRequested == null) return;
         _nextHtml = null;
         var request = _navigation = new HtmlNavigationRequest(uri, method, data, replace);
         try { NavigationRequested(request); }
@@ -103,6 +123,7 @@ public sealed partial class HtmlDocument
         }
         if (!TryNavigationAddress(href, out var address)) return;
         if (address.Fragment.Length != 0 && _address == address) NavigateFragment(address.Fragment);
+        else if (!_allowNavigation) return;
         else if (NavigationRequested != null) RequestNavigation(address.AbsoluteUri, "GET", "", false);
         else LinkRequested?.Invoke(address.AbsoluteUri);
     }

@@ -178,7 +178,7 @@ internal static class G2Checks
         bitmap.Clear(Color.White);
         var png = PngCodec.Encode(bitmap);
         const string html = "<style>img{display:block}</style><img id=f width=20 height=16><img id=u><script>throw Error('must be inert')</script>";
-        using var page = HtmlDocument.Parse(html);
+        using var page = HtmlDocument.ParseUntrusted(html);
         page.Layout(new TestTextEngine(), new Size(128, 128));
         page.AdvanceFrame(0);
         var before = page.Metrics;

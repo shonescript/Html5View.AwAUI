@@ -116,6 +116,7 @@ internal static class CssChecks
               .items > :not(:empty) { margin-left:4px; }
               .items > :not(.ignored) { padding-top:99px; }
               .items > :not(:first-child, :last-child) { padding-bottom:99px; }
+              .items > :not(:nth-child(2n + 1)) { padding-right:77px; }
             </style>
             <div class=items><i id=first></i><i id=second>text</i><i id=third>text</i></div>
             """);
@@ -126,7 +127,7 @@ internal static class CssChecks
         Require(Read("second").Width == 21 && Read("second").Height == null && Read("second").MarginLeft == 4,
             "negated nth-child selector and non-empty matching");
         Require(Read("third").Width == 21 && Read("third").Height == 9 && Read("third").MarginLeft == 4 &&
-            Read("third").PaddingTop == 0 && Read("third").PaddingBottom == 0,
+            Read("third").PaddingTop == 99 && Read("third").PaddingBottom == 0 && Read("third").PaddingRight == 0,
             "negated nth-child nonmatch and unsupported complex arguments do not widen matching");
         dom.SetText(dom.FirstChild(dom.ById("second")), "");
         Require(Read("second").MarginLeft == 0, "negated empty selector reevaluates after text mutation");
@@ -152,9 +153,12 @@ internal static class CssChecks
         Require(original.FontSize == 20 && Math.Abs(original.LineHeight - 24) < .001f && original.Bold && original.Opacity == 1 &&
             original.Foreground == new Color(1, 0, 32 / 255f, .5f) && original.Background == original.Foreground, "font and color");
         dom.SetAttribute(id, "style", "transform: translateX(5px) translateY(-1.5px) translate(3px, 4px); opacity:.25");
-        Require(Read() == (original with { TranslateX = 8, TranslateY = 2.5f, Opacity = .25f }), "transform only");
+        Require(Read() == (original with { TranslateX = 8, TranslateY = 2.5f, Opacity = .25f, HasTransform = true }), "transform only");
         dom.SetAttribute(id, "style", "width: 80px; height:auto; transform: rotate(30deg); opacity:-1");
-        Require(Read() == (original with { WidthSize = new(80, SizeUnit.Pixels), HeightSize = default, Opacity = 0 }), "width change, invalid transform");
+        var rotated = Read();
+        Require(rotated.WidthSize == new BoxSize(80, SizeUnit.Pixels) && rotated.HeightSize == default &&
+            rotated.Opacity == 0 && rotated.HasTransform && Math.Abs(rotated.Transform.Rotation - MathF.PI / 6) < .0001f,
+            "width change and rotate transform");
         dom.SetAttribute(id, "style", "width:0;height:0%");
         Require(Read() is { Width: 0, WidthFraction: null, Height: null, HeightFraction: 0 }, "zero units must not become auto");
         dom.SetAttribute(id, "style", null);

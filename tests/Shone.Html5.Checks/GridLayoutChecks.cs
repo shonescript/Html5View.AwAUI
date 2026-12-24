@@ -228,7 +228,7 @@ internal static class GridLayoutChecks
         try { deep.Layout(new TestTextEngine(), new Size(400, 200)); throw new InvalidOperationException("missing Grid nesting limit"); }
         catch (InvalidOperationException ex) when (ex.Message.Contains("Grid nesting budget", StringComparison.Ordinal)) { }
         Check(!deep.Initialized && !deep.NeedsFrame, "failed grid remained active");
-        using var inert = HtmlDocument.Parse(G4GridFixture.Html);
+        using var inert = HtmlDocument.ParseUntrusted(G4GridFixture.Html);
         inert.Layout(new TestTextEngine(), new Size(1280, 900));
         Check(inert.GetText("out") == "PENDING", "untrusted grid script executed");
         inert.Dispose();

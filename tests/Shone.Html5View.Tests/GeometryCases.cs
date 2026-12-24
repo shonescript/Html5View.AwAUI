@@ -10,6 +10,7 @@ internal static partial class Program
         Case("H-0169[1]", () => CrossHeight("", 104, 80, 8));
         Case("H-0169[2]", () => CrossHeight("max-height:70px;box-sizing:border-box", 70, 46, 8));
         Case("H-0169[3]", () => CrossHeight("margin-block:auto", 24, 0, 48));
+        Case("H-0170", NestedFlexIntrinsic);
         Case("H-0171", GridContribution);
         Case("H-0172[1]", () => WordMinimum("", 74));
         Case("H-0172[2]", () => WordMinimum("min-width:auto", 74));
@@ -25,6 +26,7 @@ internal static partial class Program
         Case("H-0174[3]", () => ColumnMinimum("overflow:scroll", 22));
         Case("H-0175[1]", () => Share(240, 120, 120));
         Case("H-0175[2]", () => Share(88, 24, 64));
+        Case("H-0176", AlternatingIntrinsicDescent);
         Case("H-0311", FixedDescendants);
         Case("H-0312", InsetMargins);
         Case("H-0313[1]", () => Popup(94));
@@ -69,6 +71,24 @@ internal static partial class Program
         Require(page.GetBoundingClientRect("cell").Width == 68, "grid contribution stale");
     }
 
+    private static void NestedFlexIntrinsic()
+    {
+        using var page = Layout("""
+            <main style="display:flex;width:max-content">
+              <div id=block><div style="display:flex"><span id=first>alpha</span><span id=second>beta</span></div></div>
+              <div id=inline style="display:inline-block"><div style="display:flex"><span>gamma</span><span>delta</span></div></div>
+            </main>
+            """);
+        var block = page.GetBoundingClientRect("block");
+        var inline = page.GetBoundingClientRect("inline");
+        Require(block.Width > 0 && inline.Width > 0 && block.Height > 0 && inline.Height > 0,
+            $"nested flex rows were not measured through wrappers {block} {inline}");
+        var before = block.Width + inline.Width;
+        page.SetText("first", "a much longer label");
+        var after = page.GetBoundingClientRect("block").Width + page.GetBoundingClientRect("inline").Width;
+        Require(after > before, $"intrinsic wrapper width did not follow nested flex content {before}/{after}");
+    }
+
     private static void WordMinimum(string rule, int expected)
     {
         using var page = Layout($"<main style='display:flex'><span id=t style='padding:0 5px;{rule}'>An elephant</span></main>", 46);
@@ -111,6 +131,20 @@ internal static partial class Program
         Require(page.GetBoundingClientRect("a").Width == left && page.GetBoundingClientRect("b").Width == right, "flex distribution");
         page.SetText("b", "A");
         Require(page.GetBoundingClientRect("a").Width == width / 2 && page.GetBoundingClientRect("b").Width == width / 2, "unfreeze");
+    }
+
+    private static void AlternatingIntrinsicDescent()
+    {
+        using var page = Layout("""
+            <main style="display:flex;width:max-content">
+              <section id=outer><div style="display:flex"><span id=label>short</span></div></section>
+            </main>
+            """);
+        var before = page.GetBoundingClientRect("outer");
+        Require(before.Width > 0 && before.Height > 0, $"alternating block/flex descent produced no box {before}");
+        page.SetText("label", "a longer intrinsic value");
+        var after = page.GetBoundingClientRect("outer");
+        Require(after.Width > before.Width, $"intrinsic descent did not invalidate after text mutation {before}/{after}");
     }
 
     private static void FixedDescendants()

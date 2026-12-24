@@ -1,6 +1,6 @@
-# Html5View 集中补全记录（WP3、WP7）
+﻿# Html5View 集中补全记录（WP3、WP7）
 
-本页记录 v0.6 集中补全阶段的代码范围和剩余限制。编号沿用[测试逐项追踪](Html5View测试逐项追踪.csv)，不改原有断言状态。
+本页记录按开发方案 v0.7 整理的代码范围和剩余限制。编号沿用[测试逐项追踪](Html5View测试逐项追踪.csv)，测试状态以当前追踪表和 VerifyCoverage 结果为准。
 
 ## WP1 与脚本接口的衔接
 
@@ -19,7 +19,7 @@ H-0139–0143 的命名访问由 `DomTree.NamedProperties.cs`、`PageScript.Docu
 
 ## WP7 宿主授权、安全拒绝与导航
 
-- H-0323、H-0338–0344、H-0447–0450、A-0612–0615 涉及 `PageNetworkContracts.cs`、`HtmlDocument.Network.cs` 和 `PageScript.Fetch.cs`。宿主通过 `SetRequestHandler` 显式接收请求意图。脚本请求仅接受无用户信息的 HTTP(S) 目标，拒绝危险方法和脚本伪造的宿主管理头。XHR 忽略受限请求头。脚本请求和响应各限 2,000,000 字节，至多 32 个头和 16,384 个头字符。宿主活动请求与待交付回复合计上限 64，脚本侧也限制待结算请求及回复。
+- H-0323、H-0338–0344、H-0447–0450、A-0612–0615 涉及 `PageNetworkContracts.cs`、`HtmlDocument.Network.cs` 和 `PageScript.Fetch.cs`。可信文档默认允许脚本网络请求，宿主通过 `SetRequestHandler` 接收请求意图并可逐项拒绝。脚本请求仅接受无用户信息的 HTTP(S) 目标，拒绝危险方法和脚本伪造的宿主管理头。XHR 忽略受限请求头。脚本请求和响应各限 2,000,000 字节，至多 32 个头和 16,384 个头字符。宿主活动请求与待交付回复合计上限 64，脚本侧也限制待结算请求及回复。
 - `HtmlFetchPolicy` 给出页面来源、按文档或请求策略缩减的 referrer、同源及禁止重定向要求。宿主负责每一跳的目标授权、预检、CORS、重定向和 referrer 再计算。宿主应在发生重定向时传回 `FinalUrl`，可传入 `StatusText`。核心复核最终来源及禁止重定向要求，排除 Set-Cookie 类头，跨源仅暴露安全列表与宿主响应明确暴露的头。未提供最终 URL 时只能以初始地址为准。
 - 请求支持字符串、URL 编码参数、字节视图、Blob 和有界 FormData 编码。Request 与 Response 支持一次性正文、锁定检查、克隆及常用解码。XHR 按打开、收到头、加载与完成推进，响应体一次交付，支持文本、JSON、数组缓冲区、Blob、进度、超时、终止和复用。重复完成、任务取消、文档卸载及旧代次回复不会交给新请求。
 - H-0067、H-0070、H-0072、H-0344、H-0481 涉及 `HtmlDocument.Links.cs`、`HtmlDocument.History.cs`、`PageScript.Navigation.cs`。同文档片段历史保存双轴滚动位置并排队完整 URL 的 hashchange。宿主批准的 HTML 按请求身份一次提交，保留地址及显示环境，按禁脚本模式解析。新窗口缺少宿主支持时返回 null，当前窗口导航复用已有授权入口。
@@ -30,4 +30,4 @@ H-0139–0143 的命名访问由 `DomTree.NamedProperties.cs`、`PageScript.Docu
 
 - 内联模块需显式启用。未接入外链脚本、Blob 脚本或 Blob 模块执行、独立 Worker、第二 JS 引擎。Jaunt 硬预算故障会使当前引擎失效，8 ms 让出窗口不能抢占正在运行的回调。WebGL 保持原有空上下文回退。
 - 无内建公网传输、代理、账号认证、Cookie 管理、携带凭据的跨源请求或同步 XHR。未实现 no-cors 不透明响应、手动重定向、网络分块读取、BYOB 读取器、完整 multipart 响应解码、任意文件上传、跨文档历史回放及 pushState/replaceState。URL 实现限于受控 HTTP(S) 子集。Blob 单对象 1 MiB，较大的合法网络正文仍可能超出 Blob 或 Jaunt 字符串预算。
-- 本阶段执行 `dotnet build Html5View.slnx -c Release --no-restore`，Release 编译通过。未执行 JS 引导代码、运行测试、网络对照、硬件 GPU、实际 draws、像素差分、同条件 WebView 屏显、分配、尾延迟、断批、长稳、裁剪发布或 NativeAOT 验证。行为对等性留待逐项独立断言阶段核验。
+- 本阶段已执行两套 Release 测试程序和 VerifyCoverage，257 个编号执行已核对，Html5View 核心程序 236 项通过，AwAUI 程序 36 项通过。网络对照、硬件 GPU、实际 draws、像素差分、同条件 WebView 屏显、分配、尾延迟、断批、长稳、裁剪发布、NativeAOT 以及 G1/G2/G3/G4 完整回归仍待后续验证。行为对等性仍需逐项独立断言核验。

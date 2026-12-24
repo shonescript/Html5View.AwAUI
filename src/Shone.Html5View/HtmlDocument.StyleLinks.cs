@@ -15,16 +15,29 @@ public sealed partial class HtmlDocument
     private readonly Dictionary<string, (Uri Address, string Text, bool Opaque)> _styleCache = new(StringComparer.Ordinal);
     private readonly Dictionary<int, string> _styleOwners = [];
     private int _styleGeneration, _styleBytes;
+    // Trusted pages run with external CSS and CSS image/font resources enabled by
+    // default.  The request handler still owns transport and may reject each
+    // request.  Keep an explicit opt-out for hosts that want to tighten this
+    // capability without disabling script fetches or navigation as a whole.
     private bool _allowStyleResources, _scheduleStyles;
 
-    /// <summary>Explicitly allow stylesheet and CSS resource requests through the configured
-    /// request handler. The host must authorize the final URL, redirects and response access.</summary>
+    /// <summary>Retained for source compatibility. Trusted documents already allow stylesheet
+    /// and CSS resource requests by default. The configured request handler still owns transport,
+    /// final URL authorization, redirects and response access.</summary>
     public void EnableStyleResources()
     {
         Check();
-        if (Initialized || _requestHandler == null)
-            throw new InvalidOperationException("Set a request handler before enabling style resources and before first layout.");
+        if (Initialized) throw new InvalidOperationException("Configure style resources before first layout.");
         _allowStyleResources = true;
+    }
+
+    /// <summary>Disables linked stylesheets, CSS external images and web fonts for this document.
+    /// This is an explicit host restriction and must be set before the first layout.</summary>
+    public void DisableStyleResources()
+    {
+        Check();
+        if (Initialized) throw new InvalidOperationException("Configure style resources before first layout.");
+        _allowStyleResources = false;
     }
 
     private void ChangeStyleLink(int id)

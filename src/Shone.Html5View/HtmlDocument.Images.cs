@@ -40,6 +40,7 @@ public sealed partial class HtmlDocument
     private const long MaxPixels = 16_777_216;
     private static long s_request;
     private readonly Dictionary<int, HtmlImageRequest> _requests = [], _unsent = [];
+    private readonly Dictionary<int, HtmlHostRequestToken> _imageHostRequests = [];
     private readonly HashSet<int> _responsive = [];
     private readonly Dictionary<int, Bitmap> _images = [];
     private readonly List<Bitmap> _borrowed = [];
@@ -50,8 +51,8 @@ public sealed partial class HtmlDocument
     internal int ImageVersions => _images.Count + _borrowed.Count + _animationFrames + _vectorSources.Count;
     private readonly HashSet<int> _vectorSources = [];
 
-    /// <summary>Opt in before first layout. Only asset:NAME keys are forwarded. Start nonblocking work,
-    /// then call CompleteImage on the document thread. There is no built-in file or network loader.</summary>
+    /// <summary>Opt in before first layout for host-owned asset:NAME keys. HTTP(S) image
+    /// resources use the document request handler when style resources are enabled.</summary>
     public void SetImageLoader(Action<HtmlImageRequest> loader)
     {
         Check();
@@ -104,6 +105,7 @@ public sealed partial class HtmlDocument
         _dom.DeferredImages.Remove(id);
         _unsent.Remove(id);
         if (_requests.Remove(id, out var request)) request.Finish(cancel: true);
+        if (_imageHostRequests.Remove(id, out var hostRequest)) CancelHostRequest(hostRequest);
         _dom.ImageEvents.Remove(id);
         if (_vectorSources.Remove(id)) Tree.ForgetImage(id);
         StopAnimation(id);
@@ -200,7 +202,52 @@ public sealed partial class HtmlDocument
                 else if (MatchesMedia(bytes,media)) { FinishImage(id,bytes);return; }
             }
         }
+        if (_allowStyleResources && _requestHandler != null && _imageHostRequests.Count < 4 &&
+            StyleAddress(source, out var target))
+        {
+            try
+            {
+                var token = StartScriptFetch("GET", target, default,
+                    [new("Accept", "image/png,image/jpeg,image/gif,image/webp,image/svg+xml")],
+                    new(false, false, "no-referrer"),
+                    (response, _) => CompleteNetworkImage(id, target, response));
+                if (_dom.ImageInfo(id)?.Candidate.Source == source) _imageHostRequests[id] = token;
+                else CancelHostRequest(token);
+                return;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // A rejected host request is an image failure. The document remains usable.
+            }
+        }
         FinishImage(id,null);
+    }
+
+    private void CompleteNetworkImage(int id, string source, HtmlHostResponse? response)
+    {
+        if (_disposed || _dom.ImageInfo(id)?.Candidate.Source != source) return;
+        _imageHostRequests.Remove(id);
+        byte[]? bytes = null;
+        string? svg = null;
+        if (response is { StatusCode: >= 200 and < 300, Body.Length: > 0 and <= MaxBytes })
+        {
+            string? mime = null;
+            foreach (var header in response.Headers)
+                if (header.Name.Equals("content-type", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (mime != null) { mime = null; break; }
+                    mime = header.Value.Split(';', 2)[0].Trim().ToLowerInvariant();
+                }
+            if (mime == "image/svg+xml")
+            {
+                if (response.Body.Length <= 131072)
+                    try { svg = new System.Text.UTF8Encoding(false, true).GetString(response.Body.Span); }
+                    catch (System.Text.DecoderFallbackException) { }
+            }
+            else if (mime == null || MatchesMedia(response.Body.ToArray(), mime)) bytes = response.Body.ToArray();
+        }
+        FinishImage(id, bytes, svg);
+        Request();
     }
 
     private void StartImage(int id, ImageCandidate candidate)

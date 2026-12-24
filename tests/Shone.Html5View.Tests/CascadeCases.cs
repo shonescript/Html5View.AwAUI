@@ -189,11 +189,12 @@ internal static partial class Program
         var cell = Style(page, "cell");
         Require(cell.Collapse && cell.SpacingX == 5 && cell.Vertical == CellAlign.Middle &&
             cell.Flow?.Edges is { Top:3, Right:0, Bottom:7, Left:6 }, $"table hints {cell.Flow?.Edges}");
-        Require(cell is { PaddingTop:14, PaddingRight:8, PaddingBottom:15, PaddingLeft:14 }, "padding including borders");
+        Require(cell is { PaddingTop:12.5f, PaddingRight:8, PaddingBottom:11.5f, PaddingLeft:11 }, "collapsed padding including half borders");
         page.Layout(new TestTextEngine(), new Size(300, 100));
         page.SetAttribute("cost", "cellpadding", "2");
         _ = page.GetBoundingClientRect("cell");
-        Require(page.Tree.ContainerStyleAt(page.Dom.ById("cell")) is {PaddingTop:14, PaddingRight:2, PaddingLeft:8},
-            "cellpadding mutation overwrote explicit edge");
+        var changed = page.Tree.ContainerStyleAt(page.Dom.ById("cell"));
+        Require(changed is {PaddingTop:12.5f, PaddingRight:2, PaddingLeft:5},
+            $"cellpadding mutation overwrote explicit edge {changed.PaddingTop}/{changed.PaddingRight}/{changed.PaddingLeft}");
     }
 }

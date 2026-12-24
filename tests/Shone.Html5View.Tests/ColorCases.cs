@@ -23,6 +23,9 @@ internal static partial class Program
         Case("H-0278[6]", () => RejectColor("color-mix(in srgb, black 0%, lime 0%)"));
         Case("H-0278[7]", () => RejectColor("color-mix(in srgb-linear, yellow, red -2%)"));
         Case("H-0278[8]", () => RejectColor("color-mix(in oklab, teal, no-such-ink)"));
+        Case("H-0279", EffectsUseFinalColor);
+        Case("H-0280[1]", SupportsMatchesCascade);
+        Case("H-0280[2]", SupportsMatchesCascade);
     }
 
     private static void ColorValue(string token, int r, int g, int b, int a)
@@ -42,5 +45,41 @@ internal static partial class Program
         Require(Style(page, "x") is { Width:null } style && style.Background == Color.Parse("#00ff00"), $"accepted {token}");
         page.SetAttribute("x", "style", "background-color:oklab(100% 0 0)");
         Require(Style(page, "x").Background.R > .99f, "valid replacement failed");
+    }
+
+    private static void EffectsUseFinalColor()
+    {
+        using var page = HtmlDocument.Parse("""
+            <div id=x style="color:rgb(12 34 56);border:2px solid currentColor;
+                text-decoration:underline; text-decoration-color:currentColor;
+                outline:1px solid currentColor; box-shadow:0 0 1px currentColor">ink</div>
+            """);
+        var style = Style(page, "x");
+        Require(style.Foreground == Color.Parse("#0c2238") &&
+            style.DecorationColor == style.Foreground && style.OutlineColor == style.Foreground,
+            $"effects did not use final text color {style.Foreground}/{style.DecorationColor}/{style.OutlineColor}");
+        page.SetAttribute("x", "style", "color:rgb(90 80 70);border:2px solid currentColor;text-decoration:underline;outline:1px solid currentColor");
+        var updated = Style(page, "x");
+        Require(updated.DecorationColor == updated.Foreground && updated.OutlineColor == updated.Foreground &&
+            updated.Foreground != style.Foreground, "color mutation left dependent effects stale");
+    }
+
+    private static void SupportsMatchesCascade()
+    {
+        using var page = HtmlDocument.Parse("""
+            <style>
+              @supports (color: oklab(50% 0 0)) { #x { color: oklab(50% 0 0); width:19px } }
+              @supports (color: color-mix(in srgb, red, blue)) { #y { color: color-mix(in srgb, red, blue); width:23px } }
+            </style>
+            <div id=x></div><div id=y></div>
+            """);
+        var x = Style(page, "x");
+        var y = Style(page, "y");
+        Require(x.Width == 19 && y.Width == 23 && x.Foreground != Color.Black && y.Foreground != Color.Black,
+            $"supports and cascade disagree {x.Width}/{x.Foreground} {y.Width}/{y.Foreground}");
+        page.SetAttribute("x", "style", "color:invalid;width:31px");
+        var invalid = Style(page, "x");
+        Require(invalid.Width == 31 && invalid.Foreground != Color.Black,
+            "invalid inline color displaced the valid cascaded declaration");
     }
 }

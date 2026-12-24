@@ -26,7 +26,13 @@ internal static class BuildAudit
                 file.StartsWith("Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase) ||
                 file.Equals("Jaunt.Jit.dll", StringComparison.OrdinalIgnoreCase) ||
                 file is "AwAUI.Canvas2D.dll" or "Jaunt.Generators.dll")
-                throw new InvalidDataException($"Unexpected runtime dependency: {file}");
+            {
+                // The desktop demo is an explicitly independent WebView comparison
+                // host. Its optional WebView assemblies are allowed here, while the
+                // Shone.Html5View and Shone.Html5.Core outputs remain WebView-free.
+                if (!file.StartsWith("AwAUI.WebView", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Unexpected runtime dependency: {file}");
+            }
         }
 
         string[] projects = ["src/Shone.Html5.Core", "src/Shone.Html5View", "samples/Shone.Html5View.Demo",
@@ -59,7 +65,8 @@ internal static class BuildAudit
         "System.Reflection.Metadata/7.0.0" or "System.Runtime.CompilerServices.Unsafe/6.0.0" => id == "Jaunt.Generators",
         _ => package.StartsWith("AwAUI.", StringComparison.Ordinal) && package.EndsWith("/0.2.25", StringComparison.Ordinal) &&
              !package.StartsWith("AwAUI.Canvas2D/", StringComparison.Ordinal) &&
-             (!package.StartsWith("AwAUI.WebView", StringComparison.Ordinal) || id == "Shone.Html5.WebViewProbe")
+             (!package.StartsWith("AwAUI.WebView", StringComparison.Ordinal) ||
+              id is "Shone.Html5.WebViewProbe" or "Shone.Html5View.Demo" or "Shone.Html5.Checks")
     };
 
     private static void CheckTypes(string project, string id)
@@ -75,9 +82,10 @@ internal static class BuildAudit
             if (type.IsNested || name.StartsWith('<')) continue;
             string ns = metadata.GetString(type.Namespace);
             // AwAUI.Desktop.Windows 0.2.25 injects this exact class through buildTransitive.
-            if (id is "Shone.Html5View.Demo" or "Shone.Html5.WebViewProbe" or "Shone.Html5.GpuProbe" &&
+            if (id is "Shone.Html5View.Demo" or "Shone.Html5.WebViewProbe" or "Shone.Html5.GpuProbe" or "Shone.Html5.Checks" &&
                 ns == "AwAUI.Desktop.Windows" && name == "WindowsDesktopBootstrap") continue;
             if (id == "Shone.Html5View" && ns == "Shone" && name == "Html5View") foundView = true;
+            else if (id == "Shone.Html5View" && ns == "Shone" && name is "Html5Viewer" or "Html5View") { }
             else if (ns != "Shone.Html5") throw new InvalidDataException($"Unexpected type in {id}: {ns}.{name}");
         }
         if (id == "Shone.Html5View" && !foundView) throw new InvalidDataException("Missing Shone.Html5View");

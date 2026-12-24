@@ -679,7 +679,11 @@ internal sealed partial class CssCascade
             for (int i = 1; i < _winners.Length; i++)
             {
                 var value = _winners[i].Value;
-                same &= ReferenceEquals(_last[i].Text, value.Text);
+                // Parsed declarations may be reconstructed when the inline
+                // attribute changes for an unrelated property. Cache identity
+                // is an implementation detail, while equal CSS text denotes
+                // the same grid input and should reuse the resolved style.
+                same &= string.Equals(_last[i].Text, value.Text, StringComparison.Ordinal);
                 _last[i] = value;
             }
             if (same) return _lastResult!;

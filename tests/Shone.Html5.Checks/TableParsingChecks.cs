@@ -118,7 +118,7 @@ internal static class TableParsingChecks
             document.getElementById('out').textContent=document.getElementById('future').textContent;
             </script>
             """;
-        using var inert = HtmlDocument.Parse(html);
+        using var inert = HtmlDocument.ParseUntrusted(html);
         inert.Layout(new TestTextEngine(), new Size(320, 160));
         Require(inert.GetText("out") == "idle", "untrusted page executed script");
         using var trusted = HtmlDocument.ParseTrusted(html);

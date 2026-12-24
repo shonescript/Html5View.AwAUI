@@ -22,6 +22,7 @@ public sealed partial class HtmlDocument
     private int _depth;
     private readonly int _frameRoot;
     private readonly HtmlDocument? _frameParent;
+    private bool _allowExternalFrames = true;
     private HtmlDocument(HtmlDocument parent, int root)
     {
         _dom = parent._dom;
@@ -111,6 +112,23 @@ public sealed partial class HtmlDocument
     private readonly Dictionary<int,Frame> _children=[];
     public event Action<HtmlFrameRequest>? FrameRequested;
 
+    /// <summary>Restricts external iframe navigation. Inline, srcdoc and about:blank frames
+    /// remain available. Trusted pages permit host-backed frames by default.</summary>
+    public void DisableExternalFrames()
+    {
+        Check();
+        if (Initialized) throw new InvalidOperationException("Configure frame permissions before first layout.");
+        _allowExternalFrames = false;
+    }
+
+    /// <summary>Restores the trusted-network default for external iframe navigation.</summary>
+    public void EnableExternalFrames()
+    {
+        Check();
+        if (Initialized) throw new InvalidOperationException("Configure frame permissions before first layout.");
+        _allowExternalFrames = true;
+    }
+
     /// <summary>Explicit per-document permission. Return null to deny individual addresses.</summary>
     public void SetSocketHandler(Func<HtmlSocketSession,IHtmlSocketTransport?> handler)
     {
@@ -176,7 +194,7 @@ public sealed partial class HtmlDocument
     private HtmlDocument ChildDocument(string html,int id)
     {
         var child = _trusted && _dom.IsBlankFrame(id) && _dom.FrameRoot(id) is > 0 and var root
-            ? new HtmlDocument(this,root) : Parse(html);
+            ? new HtmlDocument(this,root) : ParseUntrusted(html);
         child._depth=_depth+1;
         child._budget=_budget;
         child.Attach(()=>{ Tree.ChangedPixels(id); Request(); });
@@ -236,7 +254,7 @@ public sealed partial class HtmlDocument
                         catch(InvalidOperationException){ /* Invalid child markup must not retire its parent. */ }
                     }
                 }
-                else if(FrameRequested!=null && frame.Source.Length<=8192 && !frame.Source.Any(char.IsControl) &&
+                else if(_allowExternalFrames && FrameRequested!=null && frame.Source.Length<=8192 && !frame.Source.Any(char.IsControl) &&
                     TryNavigationAddress(frame.Source,out var address))
                 {
                     _script?.FrameLoading(id);

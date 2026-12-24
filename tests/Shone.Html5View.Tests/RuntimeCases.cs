@@ -136,7 +136,7 @@ internal static partial class Program
 
     private static void SuppressedLanguages()
     {
-        using var page = HtmlDocument.Parse("""
+        using var page = HtmlDocument.ParseUntrusted("""
             <title id=t>untouched</title><js>document.title='js'</js><lua>document.title='lua'</lua>
             <py>document.title='py'</py><cs>document.title='cs'</cs><lisp>document.title='lisp'</lisp>
             <script type="text/rms">document.title='rms'</script><script>document.title='classic'</script>

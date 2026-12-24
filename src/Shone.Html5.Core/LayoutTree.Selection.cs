@@ -291,7 +291,9 @@ internal sealed partial class LayoutTree
             if (id == current) continue;
             if (currentPriority < 0)
             {
-                if (reverse == passedCurrent) continue;
+                // With no focused element, forward tab starts at the first
+                // focusable item and reverse tab starts at the last one.
+                // There is no current boundary to compare against yet.
                 candidate = id;
                 if (!reverse) break;
                 continue;

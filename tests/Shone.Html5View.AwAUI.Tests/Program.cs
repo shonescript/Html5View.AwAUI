@@ -139,11 +139,19 @@ internal static partial class Program
 
     private static void SafeInput()
     {
-        using var inert = Create("<div id='x' style='width:20px;height:20px;background:#aabbcc'></div><script>document.getElementById('x').remove()</script>");
+        using var inert = CreateUntrusted("<div id='x' style='width:20px;height:20px;background:#aabbcc'></div><script>document.getElementById('x').remove()</script>");
         Require(inert.GetBoundingClientRect("x").Width == 20, "untrusted script ran");
         var painted = Snapshot(inert);
         Require(Pixel(painted, 10, 10) == Color.Parse("#aabbcc"), "safe page paint missing");
         RequireThrows<ArgumentOutOfRangeException>(() => inert.Zoom = 9, "invalid zoom accepted");
+    }
+
+    private static HtmlDocument CreateUntrusted(string html)
+    {
+        var document = HtmlDocument.ParseUntrusted(html);
+        document.Layout(new TestTextEngine(), new Size(Width, Height));
+        document.AdvanceFrame(0);
+        return document;
     }
 
     private static void RequireThrows<T>(Action action, string message) where T : Exception

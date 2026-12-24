@@ -27,6 +27,7 @@ internal static partial class Program
             _filter = id;
         }
         Run("parse and inert scripts", ParseAndInertScripts);
+        Run("trusted script defaults and explicit restriction", TrustedScriptDefaults);
         Case("H-0290", RecoverList);
         Case("H-0294", InertDocument);
         Case("H-0109[1]", () => RecognizeSource(true));
@@ -40,6 +41,8 @@ internal static partial class Program
         RuntimeCases();
         EnvironmentCases();
         ProjectionCases();
+        ParserCases();
+        FrameCases();
         ResourceCases();
         StreamCases();
         WebApiCases();
@@ -83,11 +86,50 @@ internal static partial class Program
 
     private static void ParseAndInertScripts()
     {
-        using var document = HtmlDocument.Parse("<main id='root'><p id='value'>ok</p><script>document.getElementById('value').textContent='unsafe'</script></main>");
+        using var document = HtmlDocument.ParseUntrusted("<main id='root'><p id='value'>ok</p><script>document.getElementById('value').textContent='unsafe'</script></main>");
         Require(document.NodeCount >= 4, "parsed nodes missing");
         Require(document.GetText("value") == "ok", "Parse must leave scripts inert");
         document.Layout(new TestTextEngine(), new Size(320, 200));
         Require(document.GetText("value") == "ok", "layout executed an untrusted script");
+    }
+
+    private static void TrustedScriptDefaults()
+    {
+        using (var trusted = HtmlDocument.Parse("<output id=value>before</output><script>document.getElementById('value').textContent='ran'</script>"))
+        {
+            trusted.Layout(new TestTextEngine(), new Size(320, 80));
+            Require(trusted.GetText("value") == "ran", "trusted Parse did not run the default script");
+        }
+        using (var disabled = HtmlDocument.Parse("<output id=value>before</output><script>document.getElementById('value').textContent='ran'</script><script>document.getElementById('value').textContent='ran2'</script>"))
+        {
+            disabled.DisableScripts();
+            disabled.EnableScripts();
+            disabled.DisableScripts();
+            disabled.Layout(new TestTextEngine(), new Size(320, 80));
+            Require(disabled.GetText("value") == "before", "DisableScripts did not suppress execution");
+        }
+        using var inert = HtmlDocument.ParseUntrusted("<output id=value>before</output><script>document.getElementById('value').textContent='ran'</script>");
+        inert.Layout(new TestTextEngine(), new Size(320, 80));
+        Require(inert.GetText("value") == "before", "ParseUntrusted executed a script");
+
+        List<HtmlHostRequestToken> requests = [];
+        using (var resources = HtmlDocument.Parse("<link rel=stylesheet href='https://cdn.example/theme.css'><div id=box>body</div>"))
+        {
+            resources.Address = new Uri("https://example.org/page");
+            resources.SetRequestHandler(requests.Add);
+            resources.Layout(new TestTextEngine(), new Size(320, 80));
+            Require(requests.Count == 1 && requests[0].Request.Target == "https://cdn.example/theme.css",
+                "trusted external stylesheet was not enabled by default");
+        }
+        requests.Clear();
+        using (var restricted = HtmlDocument.Parse("<link rel=stylesheet href='https://cdn.example/theme.css'><div id=box>body</div>"))
+        {
+            restricted.Address = new Uri("https://example.org/page");
+            restricted.SetRequestHandler(requests.Add);
+            restricted.DisableStyleResources();
+            restricted.Layout(new TestTextEngine(), new Size(320, 80));
+            Require(requests.Count == 0, "DisableStyleResources did not suppress stylesheet requests");
+        }
     }
 
     private static void RecoverList()
@@ -105,7 +147,7 @@ internal static partial class Program
 
     private static void InertDocument()
     {
-        using var page = HtmlDocument.Parse("""
+        using var page = HtmlDocument.ParseUntrusted("""
             <title id=label>Original</title><button id=action style="width:70px;height:32px"
               onclick="document.title='handler'">Run</button>
             <script>

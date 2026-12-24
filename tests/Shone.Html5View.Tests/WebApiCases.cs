@@ -10,6 +10,7 @@ internal static partial class Program
         Case("H-0367", LiveFrameClock);
         Case("H-0368", ContinueFrame);
         Case("H-0433", FrameThenTimer);
+        Case("H-0436", BrowserConstructors);
         Case("H-0437", DeclarationOrder);
         Case("H-0444", ReplaceSequence);
         Case("H-0445", LiveTraversal);
@@ -68,6 +69,22 @@ internal static partial class Program
         Require(page.GetText("log") == "frame32:timer", "timer missed or repeated");
     }
 
+    private static void BrowserConstructors()
+    {
+        using var page = ScriptPage("", """
+            const e=new DOMException('bad','SyntaxError');
+            const c=new AbortController(), first=c.signal;
+            if(!(e instanceof Error)||e.name!=='SyntaxError'||e.message!=='bad'||first.aborted)throw Error('DOMException/controller');
+            c.abort(e);
+            const second=AbortSignal.any([AbortSignal.abort(new DOMException('stop','AbortError')),first]);
+            if(!first.aborted||first.reason!==e||!second.aborted||second.reason.name!=='AbortError')throw Error('abort combinator');
+            try { AbortSignal.timeout(-1); throw Error('accepted timeout'); }
+            catch(x) { if(x.name!=='RangeError')throw x; }
+            log.textContent=[e.name,first.reason===e,second.reason.name].join('|');
+            """);
+        Require(page.GetText("log") == "SyntaxError|true|AbortError", "browser constructors or abort combinators unavailable");
+    }
+
     private static void DeclarationOrder()
     {
         using var page = ScriptPage("<div id=box style='color:lime;margin:1px;color:red !important'></div>", """
@@ -97,9 +114,9 @@ internal static partial class Program
             if(m.parentNode!==host) throw Error('partial move');
             a.replaceWith(); a.replaceWith('ignored');
             """);
-        Require(page.GetText("log") == "TypeError" && page.GetText("box") == "<q>XY" &&
+        Require(page.GetText("log") == "HierarchyRequestError" && page.GetText("box") == "<q>XY" &&
             page.Dom.ById("old") < 0 && page.Dom.Query("q") < 0 && page.Dom.QueryWithin(0, "i + em + u") == page.Dom.ById("end"),
-            $"literal insertion or duplicate node order {page.GetText("log")}/{page.Dom.InnerHtml(page.Dom.ById("box"))}/{page.Dom.QueryWithin(0, "i + em + u")}");
+            $"literal insertion or duplicate node order {page.GetText("log")}/{page.Dom.InnerHtml(page.Dom.ById("box"))}/{page.Dom.QueryWithin(0, "i + em + u")}/end={page.Dom.ById("end")}/move={page.Dom.ById("move")}");
     }
 
     private static void LiveTraversal()
