@@ -485,6 +485,27 @@ internal sealed partial class PageScript : IDisposable
             stopImmediatePropagation() { this.cancelBubble = true; this._immediate = true; }
             composedPath() { return this._path ? this._path.slice() : []; }
           }
+          class CustomEvent extends Event {
+            constructor(type, options = {}) {
+              super(type, options);
+              this.detail = options.detail === undefined ? null : options.detail;
+            }
+            initCustomEvent(type, bubbles = false, cancelable = false, detail = null) {
+              if (this._path) return;
+              this.type = String(type); this.bubbles = !!bubbles; this.cancelable = !!cancelable;
+              this.detail = detail; this.defaultPrevented = false;
+            }
+          }
+          class ErrorEvent extends Event {
+            constructor(type, options = {}) {
+              super(type, options);
+              this.message = String(options.message ?? '');
+              this.filename = String(options.filename ?? '');
+              this.lineno = Number(options.lineno) || 0;
+              this.colno = Number(options.colno) || 0;
+              this.error = options.error === undefined ? null : options.error;
+            }
+          }
           class EventTarget {
             addEventListener(type, callback, options) {
               if (this!==globalThis&&!(this instanceof EventTarget))throw new TypeError('Illegal invocation');
@@ -791,7 +812,7 @@ internal sealed partial class PageScript : IDisposable
           }
         """ + CanvasBindings + """
           for (const type of [Node, Attr, NamedNodeMap, Element, Document, DocumentType, DocumentFragment, Text, Comment, HTMLTemplateElement,
-            HTMLCanvasElement, HTMLTitleElement, Event, EventTarget, CSSStyleDeclaration, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, ImageData])
+            HTMLCanvasElement, HTMLTitleElement, Event, CustomEvent, ErrorEvent, EventTarget, CSSStyleDeclaration, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, ImageData])
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           const doc = new Document();
           nodes.set(0, doc);

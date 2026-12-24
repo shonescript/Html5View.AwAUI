@@ -71,8 +71,36 @@ internal sealed partial class PageScript
                 previous=t;
                 return [t,+f.opacity,...keyPosition(f.transform)];
               });
+            this._animation=null;
             }
             getTiming(){return {...this._timing}}
+            getKeyframes(){
+              return this._frames.map(f=>{
+                const frame={offset:f[0],composite:'auto',easing:'linear'};
+                if(Number.isFinite(f[1]))frame.opacity=f[1];
+                if(Number.isFinite(f[2])||Number.isFinite(f[3]))
+                  frame.transform=`translate(${Number.isFinite(f[2])?f[2]:0}px, ${Number.isFinite(f[3])?f[3]:0}px)`;
+                return frame;
+              });
+            }
+            getComputedTiming(){
+              const timing=this._timing, localTime=this._animation?.currentTime??null;
+              const activeDuration=timing.duration*timing.iterations;
+              const endTime=Math.max(0,timing.delay+activeDuration);
+              let progress=null,currentIteration=null;
+              if(localTime!==null){
+                const activeTime=Math.max(0,Math.min(activeDuration,localTime-timing.delay));
+                if(timing.duration===0){progress=localTime<timing.delay?0:1;currentIteration=0}
+                else if(activeTime<activeDuration||activeDuration===Infinity){
+                  const overall=activeTime/timing.duration;
+                  currentIteration=Math.floor(overall);progress=overall-currentIteration;
+                  if(activeTime===activeDuration){currentIteration=Math.max(0,currentIteration-1);progress=1}
+                }else{currentIteration=Math.max(0,timing.iterations-1);progress=1}
+                if((timing.direction==='reverse'||timing.direction==='alternate'&&currentIteration%2===1||
+                    timing.direction==='alternate-reverse'&&currentIteration%2===0)&&progress!==null)progress=1-progress;
+              }
+              return {...timing,activeDuration,endTime,localTime,progress,currentIteration};
+            }
             _sample(ms,output){
               const {duration,delay,iterations,direction,fill,easing}=this._timing;
               const end=duration===0?0:duration*iterations;
@@ -102,7 +130,7 @@ internal sealed partial class PageScript
             constructor(effect,clock=timeline){
               super();
               if(!(effect instanceof KeyframeEffect)||clock!==timeline)throw new TypeError('Unsupported animation');
-              this.effect=effect;this.timeline=clock;this.playState='idle';this._time=null;this._rate=1;
+              this.effect=effect;effect._animation=this;this.timeline=clock;this.playState='idle';this._time=null;this._rate=1;
               this._values=[NaN,NaN,NaN];
               this._tick=()=>{this._frame=null;this._update()};
               this._promise();
@@ -125,6 +153,7 @@ internal sealed partial class PageScript
               this._time=this.currentTime;this._origin=host.now();this._rate=+v;
               if(this.playState==='running')this._update();
             }
+            updatePlaybackRate(v){this.playbackRate=v}
             _update(){
               if(!animations.has(this)&&animations.size>=256)throw new RangeError('Animation limit');
               animations.add(this);
