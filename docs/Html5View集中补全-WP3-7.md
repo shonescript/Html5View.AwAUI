@@ -21,7 +21,7 @@ H-0139–0143 的命名访问由 `DomTree.NamedProperties.cs`、`PageScript.Docu
 
 - H-0323、H-0338–0344、H-0447–0450、A-0612–0615 涉及 `PageNetworkContracts.cs`、`HtmlDocument.Network.cs` 和 `PageScript.Fetch.cs`。可信文档默认允许脚本网络请求，宿主通过 `SetRequestHandler` 接收请求意图并可逐项拒绝。脚本请求仅接受无用户信息的 HTTP(S) 目标，拒绝危险方法和脚本伪造的宿主管理头。XHR 忽略受限请求头。脚本请求和响应各限 2,000,000 字节，至多 32 个头和 16,384 个头字符。宿主活动请求与待交付回复合计上限 64，脚本侧也限制待结算请求及回复。
 - `HtmlFetchPolicy` 给出页面来源、按文档或请求策略缩减的 referrer、同源及禁止重定向要求。宿主负责每一跳的目标授权、预检、CORS、重定向和 referrer 再计算。宿主应在发生重定向时传回 `FinalUrl`，可传入 `StatusText`。核心复核最终来源及禁止重定向要求，排除 Set-Cookie 类头，跨源仅暴露安全列表与宿主响应明确暴露的头。未提供最终 URL 时只能以初始地址为准。
-- 请求支持字符串、URL 编码参数、字节视图、Blob 和有界 FormData 编码。Request 与 Response 支持一次性正文、锁定检查、克隆及常用解码。XHR 按打开、收到头、加载与完成推进，响应体一次交付，支持文本、JSON、数组缓冲区、Blob、进度、超时、终止和复用。重复完成、任务取消、文档卸载及旧代次回复不会交给新请求。
+- 请求支持字符串、URL 编码参数、字节视图、Blob 和有界 FormData 编码。Fetch 传递 omit、same-origin、include 凭据模式意图，宿主负责凭据存取、传输与 CORS 校验，Html5View 不维护 Cookie jar 或认证存储。Request 与 Response 支持一次性正文、锁定检查、克隆及常用解码。XHR 按打开、收到头、加载与完成推进，响应体一次交付，支持文本、JSON、数组缓冲区、Blob、进度、超时、终止和复用。重复完成、任务取消、文档卸载及旧代次回复不会交给新请求。
 - H-0067、H-0070、H-0072、H-0344、H-0481 涉及 `HtmlDocument.Links.cs`、`HtmlDocument.History.cs`、`PageScript.Navigation.cs`。同文档片段历史保存双轴滚动位置并排队完整 URL 的 hashchange。宿主批准的 HTML 按请求身份一次提交，保留地址及显示环境，按禁脚本模式解析。新窗口缺少宿主支持时返回 null，当前窗口导航复用已有授权入口。
 
 - `HtmlDocument.Embedded.cs` 和 `PageScript.Images.cs` 让父窗口 load 等待已发出的 iframe 宿主请求。宿主收到 `FrameRequested` 后应在文档线程调用 `CompleteFrame` 或 `FailFrame`。未结算的请求会延迟 load。替换和卸载触发 `HtmlFrameRequest.Cancellation`，旧请求不能提交结果。子页相对地址按父文档地址解析，超出输入预算的子文档触发元素 error。
@@ -29,5 +29,5 @@ H-0139–0143 的命名访问由 `DomTree.NamedProperties.cs`、`PageScript.Docu
 ## 限制和后续核验
 
 - 内联模块需显式启用。未接入外链脚本、Blob 脚本或 Blob 模块执行、独立 Worker、第二 JS 引擎。Jaunt 硬预算故障会使当前引擎失效，8 ms 让出窗口不能抢占正在运行的回调。WebGL 保持原有空上下文回退。
-- 无内建公网传输、代理、账号认证、Cookie 管理、携带凭据的跨源请求或同步 XHR。未实现 no-cors 不透明响应、手动重定向、网络分块读取、BYOB 读取器、完整 multipart 响应解码、任意文件上传、跨文档历史回放及 pushState/replaceState。URL 实现限于受控 HTTP(S) 子集。Blob 单对象 1 MiB，较大的合法网络正文仍可能超出 Blob 或 Jaunt 字符串预算。
-- 本阶段已执行两套 Release 测试程序和 VerifyCoverage，257 个编号执行已核对，Html5View 核心程序 236 项通过，AwAUI 程序 36 项通过。网络对照、硬件 GPU、实际 draws、像素差分、同条件 WebView 屏显、分配、尾延迟、断批、长稳、裁剪发布、NativeAOT 以及 G1/G2/G3/G4 完整回归仍待后续验证。行为对等性仍需逐项独立断言核验。
+- 无内建公网传输、代理、账号认证或 Cookie 管理；携带凭据的跨源 Fetch 仅向宿主传递所请求的凭据模式，是否具备凭据及是否通过 CORS 由宿主决定。未实现同步 XHR、no-cors 不透明响应、手动重定向、网络分块读取、BYOB 读取器、完整 multipart 响应解码、任意文件上传、跨文档历史回放及 pushState/replaceState。URL 实现限于受控 HTTP(S) 子集。Blob 单对象 1 MiB，较大的合法网络正文仍可能超出 Blob 或 Jaunt 字符串预算。
+- 本阶段已执行两套 Release 测试程序和 VerifyCoverage，947 个编号执行已核对，Html5View 核心程序 926 项通过，AwAUI 程序 36 项通过。追踪表 660 条已全部登记，其中 363 条标记 Passed、297 条标记 Partial，Partial 项目的宿主边界和能力限制已逐项写入 Result。G1 校准、G2 13 组离线配对快照、G3 实现切片预检及 G4 表格/Grid/flow/嵌套预检均通过。G2 性能门和 G3/G4 发布级性能验收仍需独立测量。

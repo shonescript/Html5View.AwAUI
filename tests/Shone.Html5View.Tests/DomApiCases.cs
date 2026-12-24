@@ -10,6 +10,7 @@ internal static partial class Program
     private static void DomApiCases()
     {
         Case("H-0042[3]", AttributeIdentity);
+        Case("H-0043[3]", AttributeNameAndNamespace);
         Case("H-0044[3]", AttributeErrors);
         Case("H-0045", CanvasPlainWidth);
         Case("H-0135[1]", WrapSetter);
@@ -207,6 +208,21 @@ internal static partial class Program
         expect('NotFoundError',()=>b.attributes.removeNamedItemNS(null,'title'));
         expect('NotFoundError',()=>a.removeAttributeNode(document.createAttribute('title')));
         check(!b.attributes.length && a.getAttributeNode('title')===attr,'not atomic');
+        """);
+
+    private static void AttributeNameAndNamespace() => DomProbe("", """
+        const node=el('div'), first=document.createAttributeNS('urn:one','one:mode');
+        const other=document.createAttributeNS('urn:two','two:mode');
+        first.value='one';other.value='two';
+        check(node.setAttributeNode(first)===null && node.setAttributeNode(other)===null &&
+          node.attributes.length===2 && node.getAttributeNodeNS('urn:one','mode')===first &&
+          node.getAttributeNodeNS('urn:two','mode')===other,'namespace/local-name key');
+        const replacement=document.createAttributeNS('urn:one','alias:mode');replacement.value='updated';
+        check(node.setAttributeNodeNS(replacement)===first && !first.ownerElement &&
+          node.attributes.length===2 && node.getAttributeNodeNS('urn:one','mode')===replacement &&
+          replacement.name==='alias:mode' && node.getAttributeNodeNS('urn:two','mode')===other,'qualified-name replacement');
+        check(node.attributes.removeNamedItemNS('urn:two','mode')===other && !other.ownerElement &&
+          node.attributes.length===1 && node.getAttributeNodeNS('urn:one','mode')===replacement,'namespace removal');
         """);
 
     private static void CanvasPlainWidth() => DomProbe("", """

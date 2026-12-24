@@ -324,7 +324,7 @@ internal sealed partial class PageScript
               const credentials=semanticString(init.credentials??prior?.credentials??'omit');
               const redirect=semanticString(init.redirect??prior?.redirect??'follow');
               const referrerPolicy=semanticString(init.referrerPolicy??prior?.referrerPolicy??'');
-              if(!['cors','same-origin'].includes(mode)||!['omit','same-origin'].includes(credentials)||
+              if(!['cors','same-origin'].includes(mode)||!['omit','same-origin','include'].includes(credentials)||
                  !['follow','error'].includes(redirect))throw new TypeError('Unsupported request policy');
               if(!['','no-referrer','no-referrer-when-downgrade','same-origin','origin','strict-origin',
                 'origin-when-cross-origin','strict-origin-when-cross-origin','unsafe-url'].includes(referrerPolicy))
@@ -440,7 +440,7 @@ internal sealed partial class PageScript
               };
               if(s.aborted){reject(s.reason);return}
               try{
-                generation=host.fetch(method,url,chunks,headers,ok,fail,request.mode,request.redirect,request.referrerPolicy);
+                generation=host.fetch(method,url,chunks,headers,ok,fail,request.mode,request.redirect,request.referrerPolicy,request.credentials);
                 if(s.aborted)cancel();else s.actions.add(cancel);
               }catch(error){fail(error?.message??error)}
             });

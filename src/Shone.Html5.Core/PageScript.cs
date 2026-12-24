@@ -172,7 +172,7 @@ internal sealed partial class PageScript : IDisposable
             });
             engine.SetFunction("__page_fetch", (ref JsCallContext c) =>
             {
-                if (c.ArgumentCount != 9 || !c[4].IsFunction || !c[5].IsFunction)
+                if (c.ArgumentCount != 10 || !c[4].IsFunction || !c[5].IsFunction)
                     throw c.TypeError("Invalid fetch request.");
                 var pairs = c[3];
                 var countValue = c.GetOwnDataProperty(pairs, "length");
@@ -187,7 +187,7 @@ internal sealed partial class PageScript : IDisposable
                     headers[i] = new HtmlHostHeader(name.AsString(), value.AsString());
                 }
                 return (double)QueueFetchRequest(c.GetString(0)!, c.GetString(1)!, ReadRequestBytes(ref c), headers,
-                    new HtmlFetchOptions(c.GetString(6) == "same-origin", c.GetString(7) == "error", c.GetString(8)!),
+                    new HtmlFetchOptions(c.GetString(6) == "same-origin", c.GetString(7) == "error", c.GetString(8)!, c.GetString(9)!),
                     JsFunction.FromValue(engine, c[4]), JsFunction.FromValue(engine, c[5]));
             });
             engine.SetFunction<string, int>("__page_element", dom.CreateElement);

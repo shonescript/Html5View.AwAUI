@@ -207,11 +207,13 @@ public sealed partial class HtmlDocument
         {
             try
             {
+                var state = _dom.ImageInfo(id);
+                if (state == null) return;
                 var token = StartScriptFetch("GET", target, default,
                     [new("Accept", "image/png,image/jpeg,image/gif,image/webp,image/svg+xml")],
                     new(false, false, "no-referrer"),
-                    (response, _) => CompleteNetworkImage(id, target, response));
-                if (_dom.ImageInfo(id)?.Candidate.Source == source) _imageHostRequests[id] = token;
+                    (response, _) => CompleteNetworkImage(id, target, state, response));
+                if (_dom.ImageInfo(id) == state) _imageHostRequests[id] = token;
                 else CancelHostRequest(token);
                 return;
             }
@@ -223,9 +225,9 @@ public sealed partial class HtmlDocument
         FinishImage(id,null);
     }
 
-    private void CompleteNetworkImage(int id, string source, HtmlHostResponse? response)
+    private void CompleteNetworkImage(int id, string source, DomTree.ImageState state, HtmlHostResponse? response)
     {
-        if (_disposed || _dom.ImageInfo(id)?.Candidate.Source != source) return;
+        if (_disposed || _dom.ImageInfo(id) != state || !StyleAddress(state.Candidate.Source, out var current) || current != source) return;
         _imageHostRequests.Remove(id);
         byte[]? bytes = null;
         string? svg = null;

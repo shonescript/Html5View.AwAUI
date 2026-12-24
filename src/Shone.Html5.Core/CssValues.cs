@@ -679,11 +679,7 @@ internal sealed partial class CssCascade
             for (int i = 1; i < _winners.Length; i++)
             {
                 var value = _winners[i].Value;
-                // Parsed declarations may be reconstructed when the inline
-                // attribute changes for an unrelated property. Cache identity
-                // is an implementation detail, while equal CSS text denotes
-                // the same grid input and should reuse the resolved style.
-                same &= string.Equals(_last[i].Text, value.Text, StringComparison.Ordinal);
+                same &= ReferenceEquals(_last[i].Text, value.Text);
                 _last[i] = value;
             }
             if (same) return _lastResult!;
@@ -1403,7 +1399,11 @@ internal sealed partial class CssCascade
     private static bool TransitionDuration(ReadOnlySpan<char> s, out float milliseconds, float maximum = 86400000)
     {
         milliseconds = 0;
-        if (s.EndsWith("ms"))
+        if (s.StartsWith("calc("))
+        {
+            if (!TimeExpression(s, out milliseconds)) return false;
+        }
+        else if (s.EndsWith("ms"))
         {
             if (!Number(s[..^2], out milliseconds)) return false;
         }
@@ -1415,6 +1415,122 @@ internal sealed partial class CssCascade
         else return false;
         if (!float.IsFinite(milliseconds) || milliseconds < 0 || milliseconds > maximum) return false;
         return true;
+    }
+
+    private readonly record struct TimeTerm(float Value, bool IsTime);
+
+    private ref struct TimeParser(ReadOnlySpan<char> text)
+    {
+        private readonly ReadOnlySpan<char> _text = text;
+        private int _position;
+
+        internal bool Parse(out float milliseconds)
+        {
+            milliseconds = 0;
+            if (!Sum(out var result)) return false;
+            SkipSpace();
+            if (_position != _text.Length || !result.IsTime || !float.IsFinite(result.Value)) return false;
+            milliseconds = result.Value;
+            return true;
+        }
+
+        private bool Sum(out TimeTerm result)
+        {
+            if (!Product(out result)) return false;
+            while (true)
+            {
+                SkipSpace();
+                if (_position >= _text.Length || _text[_position] == ')') return true;
+                char op = _text[_position];
+                if (op is not ('+' or '-')) return false;
+                _position++;
+                if (!Product(out var right) || result.IsTime != right.IsTime) return false;
+                float value = op == '+' ? result.Value + right.Value : result.Value - right.Value;
+                if (!float.IsFinite(value)) return false;
+                result = new(value, result.IsTime);
+            }
+        }
+
+        private bool Product(out TimeTerm result)
+        {
+            if (!Atom(out result)) return false;
+            while (true)
+            {
+                SkipSpace();
+                if (_position >= _text.Length || _text[_position] is not ('*' or '/')) return true;
+                char op = _text[_position++];
+                if (!Atom(out var right)) return false;
+                if (op == '*')
+                {
+                    if (result.IsTime && right.IsTime) return false;
+                    result = new(result.Value * right.Value, result.IsTime || right.IsTime);
+                }
+                else
+                {
+                    if (right.IsTime || right.Value == 0) return false;
+                    result = new(result.Value / right.Value, result.IsTime);
+                }
+                if (!float.IsFinite(result.Value)) return false;
+            }
+        }
+
+        private bool Atom(out TimeTerm result)
+        {
+            result = default;
+            SkipSpace();
+            if (_position >= _text.Length) return false;
+            float sign = 1;
+            if (_text[_position] is '+' or '-')
+            {
+                if (_text[_position++] == '-') sign = -1;
+                SkipSpace();
+                if (_position >= _text.Length) return false;
+            }
+            if (_text[_position] == '(')
+            {
+                _position++;
+                if (!Sum(out result)) return false;
+                SkipSpace();
+                if (_position >= _text.Length || _text[_position++] != ')') return false;
+                result = new(result.Value * sign, result.IsTime);
+                return float.IsFinite(result.Value);
+            }
+
+            int start = _position;
+            while (_position < _text.Length)
+            {
+                char ch = _text[_position];
+                if (char.IsWhiteSpace(ch) || ch is '*' or '/' or '(' or ')' or ',') break;
+                if (ch is '+' or '-')
+                {
+                    if (_position == start || _text[_position - 1] is not ('e' or 'E')) break;
+                }
+                _position++;
+            }
+            if (start == _position) return false;
+            var token = _text[start.._position];
+            bool time = token.EndsWith("ms", StringComparison.Ordinal) || token.EndsWith("s", StringComparison.Ordinal);
+            ReadOnlySpan<char> number = token;
+            float scale = 1;
+            if (token.EndsWith("ms", StringComparison.Ordinal)) number = token[..^2];
+            else if (token.EndsWith("s", StringComparison.Ordinal)) { number = token[..^1]; scale = 1000; }
+            if (!Number(number, out float value)) return false;
+            result = new(value * scale * sign, time);
+            return float.IsFinite(result.Value);
+        }
+
+        private void SkipSpace()
+        {
+            while (_position < _text.Length && char.IsWhiteSpace(_text[_position])) _position++;
+        }
+    }
+
+    private static bool TimeExpression(ReadOnlySpan<char> source, out float milliseconds)
+    {
+        milliseconds = 0;
+        if (source.Length is < 7 or > 512 || !source.StartsWith("calc(") || source[^1] != ')') return false;
+        var parser = new TimeParser(source[5..^1]);
+        return parser.Parse(out milliseconds);
     }
 
     private static bool Channel(ReadOnlySpan<char> s, float max, out float n)

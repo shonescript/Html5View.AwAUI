@@ -11,10 +11,17 @@ internal static class G3LifetimeChecks
     internal static void Run()
     {
         const int rounds = 100;
-        var text = new TestTextEngine();
         var pages = new WeakReference[rounds];
         var requests = new List<HtmlImageRequest>(rounds);
-        for (int i = 0; i < rounds; i++) pages[i] = Exercise(text, requests);
+        // Run document creation and disposal on a short-lived worker so conservative
+        // stack roots from the final iterations cannot look like retained documents.
+        var worker = new Thread(() =>
+        {
+            var text = new TestTextEngine();
+            for (int i = 0; i < rounds; i++) pages[i] = Exercise(text, requests);
+        });
+        worker.Start();
+        worker.Join();
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();

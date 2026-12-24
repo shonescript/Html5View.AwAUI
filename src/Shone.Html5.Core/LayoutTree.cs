@@ -1291,7 +1291,13 @@ internal sealed partial class LayoutTree
             var tag = _dom.Tag(node);
             if (tag is "img" or "canvas" or "svg" or "iframe" or "video" || b.Style.Display is BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex)
             {
-                Measure(node, width, height);
+                // Auto-sized atomic inline formatting contexts shrink to their
+                // intrinsic range before they enter the surrounding paragraph.
+                // Measuring against the whole line width makes float-only
+                // inline-blocks expand to a full row and defeats centering.
+                float objectWidth = b.Style.Display is BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex
+                    ? ShrinkToFit(node, width) : width;
+                Measure(node, objectWidth, height);
                 builder.AddPlaceholder(new PlaceholderStyle(b.Local.Width, b.Local.Height));
                 objects.Add(node);
                 afterSpace = false;

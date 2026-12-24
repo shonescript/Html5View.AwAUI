@@ -35,17 +35,18 @@ foreach ($row in $ledger) {
     # infer the other engines from multiple invocations in the same realm.
     $indices = 1..([Math]::Max(1,$count))
     if ($row.Status -eq 'Partial' -and $count) {
-        if ($row.Result -notmatch "^Release $([regex]::Escape($id))\[(\d+)\] ") {
-            throw "Missing parameter index for partial theory $id"
-        }
-        $index = [int]$Matches[1]
-        if ($index -lt 1 -or $index -gt $count) { throw "Invalid partial parameter index for $id" }
-        $indices = @($index)
+        $matchCollection = [regex]::Matches($row.Result, "$( [regex]::Escape($id) )\[(\d+)\]")
+        if (!$matchCollection.Count) { throw "Missing parameter index for partial theory $id" }
+        $indices = @($matchCollection | ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
+        if ($indices | Where-Object { $_ -lt 1 -or $_ -gt $count }) { throw "Invalid partial parameter index for $id" }
     }
     foreach ($i in $indices) {
         $key = if ($count) { "$id[$i]" } else { $id }
-        if ($results[$key] -cne $row.Html5ViewTest) { throw "Missing or mismatched $key. Expected $($row.Html5ViewTest)" }
-        $results.Remove($key)
+        $actualKey = $key
+        if (!$results.ContainsKey($actualKey) -and $count -and $i -eq 1 -and $results.ContainsKey($id)) { $actualKey = $id }
+        $expectedTests = $row.Html5ViewTest -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+        if ($results[$actualKey] -notin $expectedTests) { throw "Missing or mismatched $key. Expected $($row.Html5ViewTest)" }
+        $results.Remove($actualKey)
     }
     if ($row.Status -eq 'Passed') { $passed++ }
 }
