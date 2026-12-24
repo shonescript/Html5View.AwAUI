@@ -129,6 +129,10 @@ internal static class BrowserShellChecks
         AssertLayout();
         viewer.Document.ScrollTo(100);
         platform.RunFrame();
+        var scrollTrack = Element("html5-scroll-track").GetBoundingClientRect();
+        var scrollThumb = Element("html5-scroll-thumb").GetBoundingClientRect();
+        Check(viewer.Document.ScrollY > 0 && scrollTrack.Height > 0 && scrollThumb.Height > 0 && scrollThumb.Y > scrollTrack.Y,
+            "vertical scrollbar appears and tracks document scrolling");
         ClickPage("change");
         Check(viewer.Document.GetText("count") == "02", "wrapped toolbar and scrolled page interaction");
         PngCodec.Save(window.Framebuffer!, Path.Combine(output, "narrow.png"));

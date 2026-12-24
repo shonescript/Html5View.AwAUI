@@ -10,6 +10,8 @@ namespace Shone;
 public sealed partial class Html5View : Component
 {
     private readonly Ref<Element> _surface = new();
+    private readonly Ref<Element> _scrollTrack = new();
+    private readonly Ref<Element> _scrollThumb = new();
     private readonly Action _commit;
     private readonly long _started = Stopwatch.GetTimestamp();
     private HtmlDocument? _page;
@@ -17,6 +19,8 @@ public sealed partial class Html5View : Component
     private float _zoom = 1;
     private bool _queued, _inFrame, _suppressClick;
     private long? _dragPointer;
+    private long? _scrollPointer;
+    private float _scrollGrabOffset;
     private IDisposable? _fallback;
     private IDisposable? _taskTimer;
     private double _origin;
@@ -66,7 +70,13 @@ public sealed partial class Html5View : Component
         catch (Exception error) { Debug.WriteLine(error); }
     }
 
-    protected override Node Build() => new DrawingSurface
+    protected override Node Build() => new Div
+    {
+        Style = "position:relative;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;",
+        Children = [BuildSurface(), BuildScrollbar()]
+    };
+
+    private Node BuildSurface() => new DrawingSurface
     {
         Id = "html5-viewport",
         Ref = _surface,
@@ -129,6 +139,73 @@ public sealed partial class Html5View : Component
             }
         }
     };
+
+    private Node BuildScrollbar() => new Div
+    {
+        Id = "html5-scroll-track",
+        Ref = _scrollTrack,
+        Style = "position:absolute;right:2px;top:2px;bottom:2px;width:10px;display:none;background:rgba(0,0,0,.08);border-radius:5px;",
+        Children = [new Div
+        {
+            Id = "html5-scroll-thumb",
+            Ref = _scrollThumb,
+            Style = "position:absolute;left:1px;top:0;width:8px;height:20px;background:rgba(80,80,80,.55);border-radius:4px;",
+            OnPointerDown = e =>
+            {
+                if (e.Button != PointerButtons.Left || _page is not { Initialized: true } page || _scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb) return;
+                _scrollPointer = e.PointerId;
+                _scrollGrabOffset = e.Position.Y - thumb.GetBoundingClientRect().Y;
+                thumb.SetPointerCapture(e.PointerId);
+                e.PreventDefault();
+            },
+            OnPointerMove = e =>
+            {
+                if (_scrollPointer != e.PointerId || _page is not { Initialized: true } page || _scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb) return;
+                var bounds = track.GetBoundingClientRect();
+                float travel = Math.Max(0, bounds.Height - thumb.GetBoundingClientRect().Height);
+                if (travel > 0) page.ScrollTo(Math.Clamp((e.Position.Y - bounds.Y - _scrollGrabOffset) / travel, 0, 1) * Math.Max(0, page.ContentHeight - _size.Height / _zoom));
+                e.PreventDefault();
+            },
+            OnPointerUp = e =>
+            {
+                if (_scrollPointer != e.PointerId) return;
+                _scrollPointer = null;
+                _scrollThumb.Current?.ReleasePointerCapture(e.PointerId);
+            },
+            OnPointerCancel = e =>
+            {
+                if (_scrollPointer != e.PointerId) return;
+                _scrollPointer = null;
+                _scrollThumb.Current?.ReleasePointerCapture(e.PointerId);
+            }
+        }],
+        OnPointerDown = e =>
+        {
+            if (e.Button != PointerButtons.Left || _page is not { Initialized: true } page || _scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb || e.Target != track) return;
+            var bounds = track.GetBoundingClientRect();
+            float travel = Math.Max(0, bounds.Height - thumb.GetBoundingClientRect().Height);
+            if (travel > 0) page.ScrollTo(Math.Clamp((e.Position.Y - bounds.Y) / bounds.Height, 0, 1) * Math.Max(0, page.ContentHeight - _size.Height / _zoom));
+            e.PreventDefault();
+        }
+    };
+
+    private void UpdateScrollbar(HtmlDocument page, Size viewport)
+    {
+        if (_scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb) return;
+        float content = page.ContentHeight;
+        float range = Math.Max(0, content - viewport.Height);
+        if (range <= 0 || viewport.Height <= 0)
+        {
+            track.SetStyleOverride("display", "none");
+            return;
+        }
+        float trackHeight = Math.Max(0, _size.Height - 4);
+        float thumbHeight = Math.Min(trackHeight, Math.Max(20, trackHeight * viewport.Height / content));
+        float top = (trackHeight - thumbHeight) * Math.Clamp(page.ScrollY / range, 0, 1);
+        track.SetStyleOverride("display", "block");
+        thumb.SetStyleOverride("height", FormattableString.Invariant($"{thumbHeight}px"));
+        thumb.SetStyleOverride("top", FormattableString.Invariant($"{top}px"));
+    }
 
     protected override void OnMount()
     {
@@ -196,6 +273,7 @@ public sealed partial class Html5View : Component
             var viewport = new Size(_size.Width / _zoom, _size.Height / _zoom);
             _page.Layout(text, viewport, (Root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1) * _zoom);
             _page.AdvanceFrame(PageNow());
+            UpdateScrollbar(_page, viewport);
             var damage = _page.ConsumeDamage();
             if (zoomChanged) surface.InvalidatePaint();
             else if (!damage.IsEmpty) surface.InvalidatePaint(new Rect(surface.LastContentBox.X + damage.X * _zoom,
