@@ -29,6 +29,9 @@ internal sealed partial class PageScript
             }
             getModifierState(key){return MouseEvent.prototype.getModifierState.call(this,key)}
           }
+          class CompositionEvent extends UIEvent {
+            constructor(type,init={}){super(type,init);this.data=String(init.data??'')}
+          }
           class InputEvent extends UIEvent {
             constructor(type,init={}){
               super(type,init);this.inputType=String(init.inputType??'');this.data=init.data==null?null:String(init.data);
@@ -44,6 +47,10 @@ internal sealed partial class PageScript
               for(const key of ['altKey','ctrlKey','shiftKey','metaKey'])this[key]=!!init[key];
               this.button=init.button<<16>>16;this.buttons=init.buttons&65535;
             }
+            get pageX(){return this.clientX+host.scrollX()}
+            get pageY(){return this.clientY+host.scrollY()}
+            get offsetX(){return this.clientX-(this.target instanceof Element?this.target.getBoundingClientRect().left:0)}
+            get offsetY(){return this.clientY-(this.target instanceof Element?this.target.getBoundingClientRect().top:0)}
             get x(){return this.clientX}
             get y(){return this.clientY}
             getModifierState(key){
@@ -69,6 +76,10 @@ internal sealed partial class PageScript
               for(const k of ['deltaX','deltaY','deltaZ'])this[k]=Number(init[k]??0);
             }
           }
+          for(const [key,value] of Object.entries({DOM_DELTA_PIXEL:0,DOM_DELTA_LINE:1,DOM_DELTA_PAGE:2})){
+            Object.defineProperty(WheelEvent,key,{value});
+            Object.defineProperty(WheelEvent.prototype,key,{value});
+          }
           class PointerEvent extends MouseEvent {
             constructor(type,init={}){
               super(type,init);this.pointerId=init.pointerId|0;this.pointerType=String(init.pointerType??'');
@@ -89,6 +100,6 @@ internal sealed partial class PageScript
               default:throw new DOMException('Unsupported event interface','NotSupportedError');
             }
           };
-          Object.assign(globalThis,{ErrorEvent,MouseEvent,UIEvent,FocusEvent,KeyboardEvent,InputEvent,WheelEvent,PointerEvent});
+          Object.assign(globalThis,{ErrorEvent,MouseEvent,UIEvent,FocusEvent,KeyboardEvent,CompositionEvent,InputEvent,WheelEvent,PointerEvent});
         """;
 }

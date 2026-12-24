@@ -218,6 +218,8 @@ public sealed partial class HtmlDocument : IDisposable
 
     private void OnChange(int id, DomChange change, string? name)
     {
+        if (change == DomChange.Attribute && name is "type" or "readonly" && id == Tree.Focused)
+            SetTextControl(id, id, id);
         if(_dom.HasSvgAnimations && (change==DomChange.Children || _dom.IsSvg(id))) _svgDirty=true;
         if(change==DomChange.Children || name is "src" or "srcdoc")
         {
@@ -290,9 +292,9 @@ public sealed partial class HtmlDocument : IDisposable
         Tree.Scroll(y);
     }
 
-    private void OnFocusChanged()
+    private void OnFocusChanged(int previous, int next)
     {
-        SetTextControl(Tree.Focused);
+        SetTextControl(next, previous, next);
         Request();
     }
 
@@ -302,29 +304,48 @@ public sealed partial class HtmlDocument : IDisposable
         Request();
     }
 
-    public void Click(Point local)
+    private long _lastClickStamp;
+    private Point _lastClickPoint;
+    private int _lastClickId = -1, _clickCount;
+
+    public void Click(Point local) => Click(local, new PagePointer(local.X, local.Y));
+
+    internal void Click(Point local, PagePointer pointer)
     {
         Check();
         if (!Initialized) return;
         int hit = Tree.HitTest(local);
-        SetTextControl(hit > 0 && (_dom.Tag(hit) is "input" or "textarea") ? hit : -1);
-        if (_textControl > 0)
+        if (hit > 0 && _dom.CanDisable(hit) && _dom.Disabled(hit)) return;
+        UpdateTime(_clock?.Invoke() ?? PageTime);
+        bool focusAllowed = !_cancelledMouseDown;
+        _cancelledMouseDown = false;
+        if (focusAllowed && !Tree.FocusLink(Tree.FocusCandidate(hit), reveal:false)) Tree.FocusLink(-1, reveal:false);
+        _script?.FlushFocus();
+        if (hit <= 0 || !_dom.ComposedConnected(hit)) return;
+        if (focusAllowed && _textControl == hit)
         {
-            int caret = Tree.FormControlPosition(_textControl, local);
-            _dom.SetFormSelection(_textControl, caret, caret);
-            Tree.ChangedPixels(_textControl);
-            Request();
+            int caret = Tree.FormControlPosition(hit, local);
+            (_textClient ??= new(this)).Selection = new(caret, caret);
         }
-        if (hit <= 0) { Tree.FocusLink(-1, reveal:false); return; }
-        if (_dom.CanDisable(hit) && _dom.Disabled(hit)) return;
         bool fallback = Tree.HitDisclosure(hit, local);
-        int focus = _dom.Tag(hit) is "input" or "textarea" or "button" or "select" ? hit : LinkAncestor(hit);
-        if (!Tree.FocusLink(focus, reveal:false)) Tree.FocusLink(-1, reveal:false);
         if (_script == null) Activate(hit);
         else
         {
-            UpdateTime(_clock?.Invoke() ?? PageTime);
-            if (!_script.DispatchInput("click", hit)) return;
+            if (pointer.Detail == 0)
+            {
+                long stamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                bool repeat = hit == _lastClickId && Math.Abs(local.X - _lastClickPoint.X) <= 4 &&
+                    Math.Abs(local.Y - _lastClickPoint.Y) <= 4 &&
+                    System.Diagnostics.Stopwatch.GetElapsedTime(_lastClickStamp, stamp).TotalMilliseconds <= 500;
+                _clickCount = repeat ? _clickCount + 1 : 1;
+                _lastClickId = hit;
+                _lastClickPoint = local;
+                _lastClickStamp = stamp;
+                pointer = pointer with { Detail = _clickCount };
+            }
+            bool allowed = _script.DispatchPointer("click", hit, pointer);
+            if (pointer.Detail == 2 && _dom.ComposedConnected(hit)) _script.DispatchPointer("dblclick", hit, pointer);
+            if (!allowed) return;
         }
         if (_dom.ComposedConnected(hit) && _dom.Tag(hit) is "select" or "input" && Tree.ChangeChoice(hit, local))
             ChoiceChanged(hit);
@@ -332,14 +353,15 @@ public sealed partial class HtmlDocument : IDisposable
             _dom.SetAttribute(hit, "open", _dom.Attribute(hit, "open") == null ? "" : null);
     }
 
-    internal bool Wheel(Point local, float deltaY, float deltaX = 0, bool pages = false)
+    internal bool Wheel(Point local, float deltaY, float deltaX = 0, bool pages = false, int modifiers = 0)
     {
         Check();
         if (!Initialized) return false;
         int hit = Tree.HitTest(local);
         if (hit < 0) return false;
         UpdateTime(_clock?.Invoke() ?? PageTime);
-        if (_script != null && !_script.DispatchInput("wheel", hit, deltaY)) return true;
+        if (_script != null && !_script.DispatchPointer("wheel", hit, new PagePointer(local.X, local.Y,
+            Modifiers: modifiers, Detail: 0, DeltaX: deltaX, DeltaMode: pages ? 2 : 0), deltaY)) return true;
         return Tree.ScrollChain(hit, deltaY, deltaX, pages);
     }
 

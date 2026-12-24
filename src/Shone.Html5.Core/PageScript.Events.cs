@@ -2,12 +2,16 @@ using Jaunt;
 
 namespace Shone.Html5;
 
+internal readonly record struct PagePointer(float X, float Y, int Id = 1, string Kind = "mouse",
+    int Button = 0, int Buttons = 0, int Modifiers = 0, float Pressure = 0, bool Primary = true,
+    int Detail = 1, float DeltaX = 0, int DeltaMode = 0, int Related = -1);
+
 internal sealed partial class PageScript
 {
     private const string HandlerBindings = """
           for (const type of ['click','load','error','input','beforeinput','compositionstart','compositionupdate','compositionend','scroll','wheel','toggle','keydown','resize','readystatechange','loadend',
             'blur','focus','focusin','focusout','dblclick','mousedown','mouseup','mousemove','mouseenter','mouseleave','mouseover','mouseout',
-            'pointerdown','pointermove','pointerup','pointercancel','keyup','keypress','abort','timeout','submit','invalid','reset','change','hashchange','finish','cancel','slotchange',
+            'pointerdown','pointermove','pointerup','pointercancel','pointerover','pointerout','pointerenter','pointerleave','keyup','keypress','abort','timeout','submit','invalid','reset','change','hashchange','finish','cancel','slotchange',
             'open','message','close','loadstart','loadedmetadata','playing','play','pause','timeupdate','seeking','seeked','ended']) {
             const key = 'on' + type;
             Object.defineProperty(EventTarget.prototype, key, {
@@ -64,12 +68,44 @@ internal sealed partial class PageScript
         finally { batch.Clear(); }
     }
 
-    private string _key = "";
-    internal bool DispatchKey(int id, string key, bool shift, bool control)
+    private PagePointer _pointer;
+    private readonly Dictionary<string,int> _pointerListeners = new(StringComparer.Ordinal);
+    internal bool HasPointerListeners => _pointerListeners.Count != 0;
+
+    private void BindPointer(JsEngine engine)
+    {
+        engine.SetFunction<string, int, int>("__page_watchPointer", (type, delta) =>
+        {
+            int count = _pointerListeners.GetValueOrDefault(type) + delta;
+            if (count > 0) _pointerListeners[type] = count;
+            else _pointerListeners.Remove(type);
+            return count;
+        });
+        engine.SetFunction("__page_pointer", (ref JsCallContext c) =>
+        {
+            var p = _pointer;
+            return c.CreateArray([p.X, p.Y, p.Id, p.Kind, p.Button, p.Buttons, p.Modifiers,
+                p.Pressure, p.Primary, p.Detail, p.DeltaX, p.DeltaMode, p.Related]);
+        });
+    }
+
+    internal bool DispatchPointer(string type, int id, PagePointer pointer, float deltaY = 0)
+    {
+        if (type is not ("click" or "wheel") && !_pointerListeners.ContainsKey(type)) return true;
+        _pointer = pointer;
+        try { return DispatchInput(type, id, deltaY); }
+        finally { _pointer = default; }
+    }
+
+    private string _key = "", _code = "";
+    internal bool DispatchKey(int id, string key, bool shift, bool control, bool up = false, string code = "", int modifiers = -1, int location = 0, bool repeat = false, bool composing = false)
     {
         _key = key;
-        try { return DispatchInput("keydown", id, (shift ? 1 : 0) | (control ? 2 : 0)); }
-        finally { _key = ""; }
+        _code = code;
+        if (modifiers < 0) modifiers = (shift ? 1 : 0) | (control ? 2 : 0);
+        modifiers |= (location & 3) << 5 | (repeat ? 128 : 0) | (composing ? 256 : 0);
+        try { return DispatchInput(up ? "keyup" : "keydown", id, modifiers); }
+        finally { _key = _code = ""; }
     }
 
     internal bool DispatchInput(string type, int target, float deltaY = 0)
@@ -102,7 +138,7 @@ internal sealed partial class PageScript
         JsValue result = inputType == null ? engine.Invoke(_dispatch!, type, target, deltaY) :
             engine.Invoke(_dispatch!, new JsValue[] { type, target, deltaY, inputType, data ?? "" });
         Checkpoint(engine);
-        if (type == "click") return result.AsBoolean();
+        if (type is "click" or "@focus" or "@submit") return result.AsBoolean();
         var step = JsFunction.FromValue(engine, result);
         double state;
         do

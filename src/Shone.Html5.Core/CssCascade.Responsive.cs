@@ -151,7 +151,7 @@ internal sealed partial class CssCascade
             if (value is not ("odd" or "even") && !int.TryParse(value, out _)) return false;
             selector = selector[(end + 1)..];
         }
-        else if (name is not ("root" or "first-child" or "last-child" or "only-child" or "empty" or "focus" or "focus-within" or
+        else if (name is not ("root" or "first-child" or "last-child" or "only-child" or "empty" or "hover" or "active" or "focus" or "focus-within" or
             "enabled" or "disabled" or "checked" or "required" or "optional" or "placeholder-shown" or "link" or "any-link")) return false;
         test = new(name, ':', value);
         return true;
@@ -173,6 +173,8 @@ internal sealed partial class CssCascade
         {
             case "root": return dom.Parent(id) == 0;
             case "focus": return dom.FocusTarget == id;
+            case "hover": return dom.FlatContains(id, dom.HoverTarget);
+            case "active": return dom.FlatContains(id, dom.PressedTarget);
             case "focus-within": return dom.HasFocusWithin(id);
             case "link": case "any-link": return dom.Tag(id) is "a" or "area" && dom.Attribute(id, "href") != null;
             case "enabled": case "disabled": return dom.CanDisable(id) && dom.Disabled(id) == (test.Name == "disabled");

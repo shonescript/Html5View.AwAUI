@@ -63,10 +63,9 @@ internal sealed partial class PageScript
               const updates=[];
               for(const root of state.roots){
                 const css=adoptionText(rootSheets.get(root).items,sheet,text,disabled);
-                if(!host.sheetFits(idOf(root),css))throw new RangeError('Stylesheet limit exceeded');
-                updates.push([idOf(root),css]);
+                updates.push(idOf(root),css);
               }
-              for(const [id,css] of updates)host.publishSheet(id,css,false);
+              if(updates.length&&!host.publishScopes(...updates))throw new RangeError('Stylesheet limit exceeded');
             }
             if(edited)Object.assign(ruleState.get(edited),replacement);
             attachRules(sheet,rules,text);

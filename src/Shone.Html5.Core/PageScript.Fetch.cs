@@ -69,6 +69,30 @@ internal sealed partial class PageScript
             get reason(){return signals.get(this).reason}
             throwIfAborted(){if(this.aborted)throw this.reason}
             static abort(reason){const c=new AbortController();c.abort(reason);return c.signal}
+            static any(input){
+              const sources=new Set();
+              for(const signal of input){
+                if(!signals.has(signal))throw new TypeError('Expected AbortSignal');
+                if(sources.size>=16384)throw new RangeError('Signal limit exceeded');
+                sources.add(signals.get(signal));
+              }
+              const controller=new AbortController();
+              for(const source of sources)if(source.aborted){
+                controller.abort(source.reason);
+                return controller.signal;
+              }
+              const hooks=new Map();
+              for(const source of sources){
+                const abort=()=>{
+                  for(const [state,hook] of hooks)state.actions.delete(hook);
+                  hooks.clear();
+                  controller.abort(source.reason);
+                };
+                hooks.set(source,abort);
+                source.actions.add(abort);
+              }
+              return controller.signal;
+            }
             static timeout(milliseconds){
               const ms=Number(milliseconds);
               if(!Number.isFinite(ms)||ms<0||ms>2147483647)throw new RangeError('Invalid timeout');

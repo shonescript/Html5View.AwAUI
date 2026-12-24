@@ -50,6 +50,16 @@ internal sealed partial class LayoutTree
             return (metric == 4 ? box.Local.Width : RightEdge(id, 0, true)) - edgesX;
         }
         float border = box.Style.Flow?.Edges is { } edges ? edges.Top + edges.Bottom : 0;
+        if (_visibleOptions.TryGetValue(id, out var options) && SelectRows(id) is > 1 and var rows)
+        {
+            float line = Math.Max(16, box.Style.LineHeight);
+            return metric switch
+            {
+                0 => _selectStart.GetValueOrDefault(id) * line,
+                1 => box.Local.Height - border,
+                _ => box.Local.Height - border + Math.Max(0, options.Count - rows) * line
+            };
+        }
         return metric switch { 0 => ScrollOffset(id), 1 => box.Local.Height - border, _ => ScrollExtent(id) - border };
     }
 
@@ -102,6 +112,11 @@ internal sealed partial class LayoutTree
             return oldX != ScrollX || oldY != ScrollY;
         }
         if (!_dom.ComposedConnected(id)) return false;
+        if (_visibleOptions.TryGetValue(id, out var options) && SelectRows(id) is > 1 and var rows)
+        {
+            float row = float.IsFinite(y) ? y / Math.Max(16, _boxes[id].Style.LineHeight) : 0;
+            return SetChoiceStart(id, (int)Math.Clamp(MathF.Round(row), 0, Math.Max(0, options.Count - rows)));
+        }
         Point current = _scrolled?.GetValueOrDefault(id) ?? default;
         var next = ClampScroll(id, new Point(x,y));
         if (next == current) return false;
@@ -120,6 +135,12 @@ internal sealed partial class LayoutTree
         if (!_dom.ComposedConnected(hit)) return false;
         for (int id = hit; id > 0 && id != _html; id = _dom.FlatParent(id))
         {
+            if (_visibleOptions.ContainsKey(id) && SelectRows(id) > 1)
+            {
+                if (ScrollChoices(id, delta, pages)) return true;
+                continue;
+            }
+            if (id == ActiveModal) return false;
             if (_boxes[id].Style.Overflow != OverflowMode.Scroll) continue;
             var port = pages ? ScrollPort(id) : default;
             float dx = pages ? horizontal * port.Width * .875f : horizontal;

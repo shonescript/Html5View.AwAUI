@@ -67,6 +67,8 @@ internal sealed partial class DomTree
         NotifyChoice(id);
     }
 
+    internal int HoverTarget { get; set; } = -1;
+    internal int PressedTarget { get; set; } = -1;
     internal int FocusTarget { get; set; } = -1;
 
     internal bool HasFocusWithin(int id) => FlatContains(id, FocusTarget);
@@ -146,8 +148,14 @@ internal sealed partial class DomTree
     internal bool OptionDisabled(int id) => Attribute(id,"disabled")!=null ||
         Tag(Parent(id))=="optgroup" && Attribute(Parent(id),"disabled")!=null;
 
+    private int _cachedSelect = -1, _cachedOption;
+    private double _cachedSelectionRevision = -1;
+
     internal int SelectedOption(int id)
     {
+        if (_cachedSelect == id && _cachedSelectionRevision == QueryRevision) return _cachedOption;
+        _cachedSelect = id;
+        _cachedSelectionRevision = QueryRevision;
         int first=-1,selected=-1;
         bool dirty=false;
         foreach (int option in Options(id))
@@ -156,7 +164,7 @@ internal sealed partial class DomTree
             if (Checked(option)) selected=option;
             dirty |= SelectionDirty(option);
         }
-        return selected>=0 || dirty || Attribute(id,"multiple")!=null || int.TryParse(Attribute(id,"size"),out int n) && n>1
+        return _cachedOption = selected>=0 || dirty || Attribute(id,"multiple")!=null || int.TryParse(Attribute(id,"size"),out int n) && n>1
             ? selected : first;
     }
 

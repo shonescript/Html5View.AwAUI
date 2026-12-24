@@ -101,9 +101,14 @@ internal sealed partial class LayoutTree
         foreach (int id in _fixed)
             if (FixedVisible(id) && HitBox(id, point, hits) is >= 0 and var hit) top = hit;
         // A spanning table cell can cover a later row's background.
-        if (top > 0 && hits[^1] != top) hits.Add(top);
+        if (top > 0 && (hits.Count == 0 || hits[^1] != top)) hits.Add(top);
         hits.Reverse();
-        if (_dom.DocumentElement > 0) hits.Add(_dom.DocumentElement);
+        if (ActiveModal > 0)
+        {
+            hits.RemoveAll(id => !_dom.FlatContains(ActiveModal, id));
+            if (hits.Count == 0) hits.Add(ActiveModal);
+        }
+        else if (_dom.DocumentElement > 0) hits.Add(_dom.DocumentElement);
         return hits;
     }
 
@@ -120,7 +125,9 @@ internal sealed partial class LayoutTree
             int hit = HitBox(fixedId, point);
             if (hit >= 0) top = hit;
         }
-        return top >= 0 ? top : HitBox(0, point);
+        if (top < 0) top = HitBox(0, point);
+        if (ActiveModal > 0 && !_dom.FlatContains(ActiveModal, top)) return ElementsAt(point)[0];
+        return top;
     }
 
     private int HitBox(int id, Point p, List<int>? hits = null)

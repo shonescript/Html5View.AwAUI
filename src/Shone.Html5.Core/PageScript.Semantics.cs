@@ -102,6 +102,10 @@ internal sealed partial class PageScript
           class HTMLMetaElement extends HTMLElement {}
           class HTMLStyleElement extends HTMLElement {}
           class HTMLInputElement extends HTMLElement {}
+          class HTMLDialogElement extends HTMLElement {}
+          class HTMLDataListElement extends HTMLElement {}
+          class HTMLLabelElement extends HTMLElement {}
+          class HTMLOptGroupElement extends HTMLElement {}
           class HTMLButtonElement extends HTMLElement {}
           class HTMLSelectElement extends HTMLElement {}
           class HTMLTextAreaElement extends HTMLElement {}
@@ -118,7 +122,8 @@ internal sealed partial class PageScript
             ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement, form: HTMLFormElement,
             a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement,
             input: HTMLInputElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement,
-            select: HTMLSelectElement, button: HTMLButtonElement
+            select: HTMLSelectElement, button: HTMLButtonElement, label: HTMLLabelElement,
+            dialog: HTMLDialogElement, datalist: HTMLDataListElement, optgroup: HTMLOptGroupElement
           });
           function elementPrototype(tag, id) {
             if (host.exactCase(id)&&!host.svg(id)&&host.namespaceOf(id)!=='http://www.w3.org/1999/xhtml')return Element.prototype;
@@ -260,9 +265,9 @@ internal sealed partial class PageScript
             semanticProperty(type, 'selectionStart', id => host.formSelectionStart(id),
               (id, value) => host.setFormSelection(id, Number(value)|0, host.formSelectionEnd(id)));
             semanticProperty(type, 'selectionEnd', id => host.formSelectionEnd(id),
-              (id, value) => host.setFormSelection(id, host.formSelectionStart(id), Number(value)|0));
+              (id, value) => {const end=Number(value)>>>0;host.setFormSelection(id,Math.min(end,host.formSelectionStart(id)),Math.min(end,2147483647))});
             Object.defineProperty(type.prototype,'setSelectionRange',{configurable:true,writable:true,value:function(start,end){
-              const id=semanticReceiver(this,type);host.setFormSelection(id,Number(start)|0,Number(end)|0);
+              const id=semanticReceiver(this,type);end=Math.min(Number(end)>>>0,2147483647);host.setFormSelection(id,Math.min(Number(start)>>>0,end),end);
             }});
           }
 
@@ -271,7 +276,8 @@ internal sealed partial class PageScript
             HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
             HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement, HTMLFormElement,
             HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLInputElement, HTMLTextAreaElement,
-            HTMLSelectElement, HTMLButtonElement, HTMLOptionElement]) {
+            HTMLSelectElement, HTMLButtonElement, HTMLOptionElement, HTMLLabelElement, HTMLDialogElement,
+            HTMLDataListElement, HTMLOptGroupElement]) {
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           }
         """;

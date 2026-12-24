@@ -285,7 +285,9 @@ internal sealed partial class CssCascade
                 Read(winners[(int)Property.SvgStrokeWidth]));
         }
         _element = id;
-        return Resolve(tag, _dom.Attribute(id, "hidden") != null, inherited, winners,
+        bool hidden = _dom.Attribute(id, "hidden") != null || tag == "dialog" && _dom.Attribute(id, "open") == null ||
+            tag == "input" && string.Equals(_dom.Attribute(id, "type"), "hidden", StringComparison.OrdinalIgnoreCase);
+        return Resolve(tag, hidden, inherited, winners,
             tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null,
             tag == "a" && _dom.Attribute(id, "href") != null, tag == "html" && _dom.Parent(id) == 0);
     }
@@ -533,6 +535,7 @@ internal sealed partial class CssCascade
 
     internal bool UsesControlState { get; private set; }
     internal bool UsesFocus { get; private set; }
+    internal bool UsesPointerState { get; private set; }
     internal bool UsesFocusWithin { get; private set; }
 
     private void RegisterDependencies(Part[] parts, bool nested)
@@ -554,6 +557,7 @@ internal sealed partial class CssCascade
                 else if (test.Op == ':')
                 {
                     Structural |= test.Name != "root";
+                    UsesPointerState |= test.Name is "hover" or "active";
                     UsesFocus |= test.Name == "focus";
                     UsesFocusWithin |= test.Name == "focus-within";
                     UsesControlState |= test.Name is "checked" or "enabled" or "disabled" or "required" or "optional" or

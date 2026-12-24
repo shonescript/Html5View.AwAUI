@@ -4,6 +4,87 @@ internal sealed partial class PageScript
 {
     private const string FormBindings = """
           const validationErrors=new WeakMap(), submitting=new WeakSet(), resetting=new WeakSet();
+          const dialogState=new WeakMap(),labelLists=new WeakMap();
+          function dialogInfo(dialog){
+            semanticReceiver(dialog,HTMLDialogElement);
+            if(!dialogState.has(dialog))dialogState.set(dialog,{value:'',previous:null});
+            return dialogState.get(dialog);
+          }
+          function topDialog(){return node(host.topDialog())}
+          function displayDialog(dialog,modal){
+            const state=dialogInfo(dialog);
+            if(dialog.open){
+              if(modal!==host.isModal(idOf(dialog)))throw new DOMException('Already open','InvalidStateError');
+              return;
+            }
+            if(modal&&!dialog.isConnected)throw new DOMException('Detached dialog','InvalidStateError');
+            state.previous=node(host.active());
+            dialog.open=true;
+            if(modal)host.showModal(idOf(dialog));
+            const first=dialog.querySelector('[autofocus]')??dialog.querySelector('input,button,select,textarea,[tabindex]');
+            first?.focus();
+            if(host.active()<0||!dialog.contains(node(host.active())))dialog.focus();
+          }
+          semanticBooleanAttribute(HTMLDialogElement,'open');
+          Object.defineProperty(HTMLDialogElement.prototype,'returnValue',{
+            get(){return dialogInfo(this).value},set(value){dialogInfo(this).value=String(value)}
+          });
+          Object.assign(HTMLDialogElement.prototype,{
+            show(){displayDialog(this,false)},
+            showModal(){displayDialog(this,true)},
+            close(value){
+              const state=dialogInfo(this);
+              if(!this.open)return;
+              if(value!==undefined)state.value=String(value);
+              const restore=topDialog()===this||this.contains(node(host.active()));
+              this.open=false;
+              if(restore)focusElement(state.previous?.isConnected?state.previous:null);
+              state.previous=null;
+              this.dispatchEvent(new Event('close'));
+            },
+            requestClose(value){
+              if(this.open&&this.dispatchEvent(new Event('cancel',{cancelable:true})))this.close(value);
+            }
+          });
+          semanticBooleanAttribute(HTMLOptGroupElement,'disabled');
+          semanticStringAttribute(HTMLOptGroupElement,'label');
+          semanticStringAttribute(HTMLLabelElement,'htmlFor','for');
+          function referenced(el,attr){
+            const key=el.getAttribute(attr);
+            return key?node(host.scopedId(idOf(el.getRootNode()),key)):null;
+          }
+          function labelable(el){
+            return el instanceof HTMLElement&&(el.localName==='input'?controlType(el)!=='hidden':
+              ['select','button','textarea','output','progress','meter'].includes(el.localName)||componentInfo.get(el)?.definition.form);
+          }
+          Object.defineProperties(HTMLLabelElement.prototype,{
+            control:{get(){
+              if(this.hasAttribute('for')){
+                const target=referenced(this,'for');
+                return labelable(target)?target:null;
+              }
+              for(const id of host.collect(idOf(this),'*',true))if(labelable(node(id)))return node(id);
+              return null;
+            }},
+            form:{get(){const target=this.control;return target?ownerForm(target):null}}
+          });
+          for(const type of [HTMLButtonElement,HTMLInputElement,HTMLSelectElement,HTMLTextAreaElement]){
+            Object.defineProperty(type.prototype,'labels',{get(){
+              if(!labelable(this))return null;
+              if(!labelLists.has(this))labelLists.set(this,liveQuery(()=>host.collect(idOf(this.getRootNode()),'label',true)
+                .filter(id=>node(id).control===this),true));
+              return labelLists.get(this);
+            }});
+          }
+          Object.defineProperty(HTMLInputElement.prototype,'list',{get(){
+            if(['hidden','password','checkbox','radio','file','submit','image','reset','button'].includes(controlType(this)))return null;
+            const list=referenced(this,'list');
+            return list instanceof HTMLDataListElement?list:null;
+          }});
+          Object.defineProperty(HTMLDataListElement.prototype,'options',{get(){
+            if(!allOptions.has(this))allOptions.set(this,liveQuery(()=>host.collect(idOf(this),'option',true)));
+            return allOptions.get(this);
+          }});
           HTMLInputElement.prototype.showPicker=function(){
             const id=semanticReceiver(this,HTMLInputElement);
             if(host.disabled(id)||this.readOnly)throw new DOMException('Not mutable','InvalidStateError');
@@ -14,7 +95,9 @@ internal sealed partial class PageScript
             return node(host.formOwner(idOf(el)));
           }
           function controlType(el){
-            return (el.getAttribute('type')??(el.localName==='button'?'submit':'text')).toLowerCase();
+            const value=(el.getAttribute('type')??'').toLowerCase();
+            if(el.localName==='button')return ['button','reset'].includes(value)?value:'submit';
+            return value||'text';
           }
           function formControls(form){
             return host.formControls(idOf(form)).map(node);
@@ -36,7 +119,14 @@ internal sealed partial class PageScript
           semanticProperty(HTMLInputElement,'defaultChecked',id=>host.attr(id,'checked')!==null,
             (id,value)=>host.setAttr(id,'checked',value?'':null));
           semanticProperty(HTMLInputElement,'type',id=>controlType(node(id)),(id,value)=>host.setAttr(id,'type',String(value)));
-          for(const key of ['name','value','type'])semanticStringAttribute(HTMLButtonElement,key);
+          for(const key of ['name','value'])semanticStringAttribute(HTMLButtonElement,key);
+          semanticProperty(HTMLButtonElement,'type',id=>controlType(node(id)),(id,value)=>host.setAttr(id,'type',String(value)));
+          for(const type of [HTMLInputElement,HTMLButtonElement]){
+            semanticStringAttribute(type,'formAction','formaction');
+            semanticStringAttribute(type,'formMethod','formmethod');
+            semanticProperty(type,'formNoValidate',id=>host.attr(id,'formnovalidate')!==null,
+              (id,value)=>host.setAttr(id,'formnovalidate',value?'':null));
+          }
           semanticBooleanAttribute(HTMLButtonElement,'disabled');
           Object.defineProperty(HTMLButtonElement.prototype,'form',{get(){return ownerForm(this)}});
           for(const type of [HTMLInputElement,HTMLTextAreaElement]){
@@ -101,7 +191,7 @@ internal sealed partial class PageScript
             return first?[first]:[];
           }
           function selectOne(select,option){
-            for(const o of select.options)host.setChecked(idOf(o),o===option);
+            for(const o of Array.from(select.options))host.setChecked(idOf(o),o===option);
           }
           Object.defineProperties(HTMLSelectElement.prototype,{
             options:{get(){
@@ -144,19 +234,97 @@ internal sealed partial class PageScript
             if(!arguments.length)Node.prototype.remove.call(this);
             else this.options.item(index)?.remove();
           };
-          function validity(el){
-            const value=el.value,type=controlType(el);
-            const customError=!!validationErrors.get(el);
-            const group=type==='radio'?radioGroup(el):null;
-            const valueMissing=group?group.some(x=>x.required)&&!group.some(x=>x.checked):
-              el.required&&(type==='checkbox'?!el.checked:!value);
-            const typeMismatch=type==='email'&&!!value&&!/^[^\s@]+@[^\s@]+$/.test(value);
-            const number=type==='number'&&!!value, badInput=number&&!Number.isFinite(+value);
-            const rangeUnderflow=number&&el.hasAttribute('min')&&+value<+el.getAttribute('min');
-            const rangeOverflow=number&&el.hasAttribute('max')&&+value>+el.getAttribute('max');
-            return {valueMissing,typeMismatch,customError,badInput,rangeUnderflow,rangeOverflow,
-              valid:!(valueMissing||typeMismatch||customError||badInput||rangeUnderflow||rangeOverflow)};
+          class SubmitEvent extends Event {
+            constructor(type,init={}){super(type,init);this.submitter=init.submitter??null}
           }
+          class ValidityState {
+            constructor(){throw new TypeError('Illegal constructor')}
+          }
+          const validityOwners=new WeakMap(),validityStates=new WeakMap();
+          function validity(el){
+            if(!validityStates.has(el)){
+              const result=Object.create(ValidityState.prototype);
+              validityOwners.set(result,el);
+              validityStates.set(el,result);
+            }
+            return validityStates.get(el);
+          }
+          function numberAttr(el,name,fallback){
+            const raw=el.getAttribute(name);
+            return raw?.trim()&&Number.isFinite(+raw)?+raw:fallback;
+          }
+          function constraints(el){
+            const range=controlType(el)==='range';
+            const min=numberAttr(el,'min',range?0:-Infinity),max=numberAttr(el,'max',range?100:Infinity);
+            const base=numberAttr(el,'min',numberAttr(el,'value',0)),step=numberAttr(el,'step',1);
+            return {min,max,base,step:el.step.toLowerCase()==='any'?0:step>0?step:1};
+          }
+          function validityFlags(el){
+            if(!el)throw new TypeError('Illegal invocation');
+            const value=el.value,type=controlType(el),input=el instanceof HTMLInputElement;
+            const customError=!!validationErrors.get(el);
+            const group=input&&type==='radio'?radioGroup(el):null;
+            let valueMissing=group?group.some(x=>x.required)&&!group.some(x=>x.checked):
+              !!el.required&&(type==='checkbox'?!el.checked:!value);
+            if(el instanceof HTMLSelectElement&&el.required){
+              const selected=selectedOptions(el);
+              valueMissing=!selected.length||(!el.multiple&&el.size<=1&&selected[0]===el.options[0]&&
+                selected[0].parentNode===el&&selected[0].value==='');
+            }
+            if(input&&['hidden','button','reset','submit','image','range','color'].includes(type))valueMissing=false;
+            const email=input&&type==='email'&&!!value;
+            const values=email&&el.multiple?value.split(',').map(s=>s.trim()):[value];
+            const typeMismatch=email&&values.some(s=>!/^[^\s@]+@[^\s@]+$/.test(s))||
+              input&&type==='url'&&!!value&&!URL.canParse(value);
+            let patternMismatch=false;
+            if(input&&value&&['text','search','tel','url','email','password'].includes(type)&&el.hasAttribute('pattern')){
+              try{
+                const pattern=new RegExp('^(?:'+el.pattern+')$','u');
+                patternMismatch=values.some(s=>!pattern.test(s));
+              }catch(error){if(!(error instanceof SyntaxError))throw error}
+            }
+            const numeric=input&&(type==='number'||type==='range')&&!!value;
+            const badInput=numeric&&(!Number.isFinite(+value)||!value.trim());
+            const {min,max,base,step}=numeric?constraints(el):{};
+            const rangeUnderflow=numeric&&!badInput&&+value<min;
+            const rangeOverflow=numeric&&!badInput&&+value>max;
+            const units=numeric&&step?(+value-base)/step:0;
+            const stepMismatch=numeric&&!badInput&&Math.abs(units-Math.round(units))>1e-8;
+            const text=el instanceof HTMLTextAreaElement||input&&['text','search','url','tel','email','password'].includes(type);
+            const tooLong=text&&el.maxLength>=0&&value.length>el.maxLength;
+            const tooShort=text&&value.length>0&&value.length<el.minLength;
+            return {valueMissing,typeMismatch,customError,badInput,rangeUnderflow,rangeOverflow,patternMismatch,stepMismatch,tooLong,tooShort,
+              valid:!(valueMissing||typeMismatch||customError||badInput||rangeUnderflow||rangeOverflow||patternMismatch||stepMismatch||tooLong||tooShort)};
+          }
+          for(const key of ['valueMissing','typeMismatch','customError','badInput','rangeUnderflow','rangeOverflow',
+            'patternMismatch','stepMismatch','tooLong','tooShort','valid'])
+            Object.defineProperty(ValidityState.prototype,key,{enumerable:true,get(){return validityFlags(validityOwners.get(this))[key]}});
+          Object.assign(globalThis,{SubmitEvent,ValidityState});
+          Object.defineProperty(HTMLInputElement.prototype,'valueAsNumber',{
+            get(){
+              if(!['number','range'].includes(controlType(this))||!this.value.trim())return NaN;
+              const n=Number(this.value);return Number.isFinite(n)?n:NaN;
+            },
+            set(value){
+              if(!['number','range'].includes(controlType(this)))throw new DOMException('Not numeric','InvalidStateError');
+              const n=Number(value);
+              if(!Number.isFinite(n)&&!Number.isNaN(n))throw new TypeError('Expected finite number');
+              this.value=Number.isNaN(n)?'':String(n);
+            }
+          });
+          function stepControl(el,count){
+            const {min,max,base,step}=constraints(el);
+            if(!['number','range'].includes(controlType(el))||!step)throw new DOMException('Cannot step','InvalidStateError');
+            if(min>max||count===0)return;
+            const current=el.valueAsNumber||0,units=(current-base)/step;
+            const low=Math.ceil((min-base)/step-1e-10),high=Math.floor((max-base)/step+1e-10);
+            if(low>high)return;
+            const target=(count>0?Math.floor(units+1e-10):Math.ceil(units-1e-10))+count;
+            const result=base+Math.max(low,Math.min(high,target))*step;
+            if(Number.isFinite(result)&&(count>0?result>=current:result<=current))el.valueAsNumber=+result.toPrecision(15);
+          }
+          HTMLInputElement.prototype.stepUp=function(n=1){stepControl(this,n|0)};
+          HTMLInputElement.prototype.stepDown=function(n=1){stepControl(this,-(n|0))};
           for(const type of [HTMLInputElement,HTMLTextAreaElement,HTMLSelectElement]){
             for(const attr of ['required','disabled'])semanticBooleanAttribute(type,attr);
             semanticStringAttribute(type,'name');
@@ -202,6 +370,7 @@ internal sealed partial class PageScript
           }
           function sendForm(form,button){
             const method=(button?.getAttribute('formmethod')??form.method).toUpperCase()||'GET';
+            if(method==='DIALOG'){form.closest('dialog')?.close(button?.value);return}
             if(method!=='GET'&&method!=='POST')return;
             let url=button?.getAttribute('formaction')??form.action;
             const pairs=[];
@@ -250,13 +419,35 @@ internal sealed partial class PageScript
             submitting.add(this);
             try{
               if(!this.noValidate&&!button?.hasAttribute('formnovalidate')&&!this.checkValidity())return;
-              const event=new Event('submit',{bubbles:true,cancelable:true});
-              event.submitter=button;
+              const event=new SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:button});
               if(this.dispatchEvent(event))sendForm(this,button);
             }finally{submitting.delete(this)}
           };
+          function implicitSubmit(control){
+            const form=ownerForm(control);
+            if(!form||host.disabled(idOf(control)))return;
+            let fields=0;
+            for(const item of formControls(form)){
+              const kind=controlType(item);
+              if((item instanceof HTMLButtonElement||item instanceof HTMLInputElement)&&kind==='submit'){
+                if(!host.disabled(idOf(item)))item.click();
+                return;
+              }
+              if(item instanceof HTMLInputElement&&['text','search','url','email','tel','password','number','date','time','month','week','datetime-local'].includes(kind))fields++;
+            }
+            if(fields<=1)form.requestSubmit();
+          }
           function activateForm(target){
             for(let el=target;el;el=el.parentElement){
+              if(el instanceof HTMLLabelElement){
+                const control=el.control;
+                if(control&&!control.contains(target)&&!host.disabled(idOf(control))){
+                  control.focus();
+                  control.click();
+                }
+                return true;
+              }
+              if(el.localName==='a'||el.localName==='select'||el.localName==='textarea')return false;
               if(el.localName!=='button'&&el.localName!=='input')continue;
               const form=ownerForm(el);
               if(host.disabled(idOf(el)))return true;

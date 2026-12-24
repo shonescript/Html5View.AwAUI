@@ -86,6 +86,71 @@ public sealed partial class HtmlDocument
         if (Tree.SelectionDamage()) Request();
     }
 
+    private bool _cancelledMouseDown;
+    internal bool RoutePointer(string type, PagePointer pointer)
+    {
+        Check();
+        if (!Initialized) return false;
+        if (type == "pointerdown" && pointer.Primary) _cancelledMouseDown = false;
+        bool listening = _script?.HasPointerListeners == true;
+        if (!listening && !Tree.TracksPointer && _dom.HoverTarget < 0 && _dom.PressedTarget < 0) return true;
+        int previous = _dom.HoverTarget;
+        int hit = type is "pointerleave" or "pointercancel" ? -1 : Tree.HitTest(new Point(pointer.X, pointer.Y));
+        if (hit == 0) hit = _dom.DocumentElement;
+        if (pointer.Primary)
+        {
+            int pressed = type switch
+            {
+                "pointerdown" when pointer.Button == 0 => hit,
+                "pointerup" or "pointercancel" or "pointerleave" => -1,
+                _ => _dom.PressedTarget
+            };
+            if (Tree.SetPointerTargets(hit, pressed)) Request();
+        }
+        if (!listening) return true;
+        UpdateTime(_clock?.Invoke() ?? PageTime);
+        var script = _script!;
+        if (type == "pointercancel" && previous > 0) script.DispatchPointer(type, previous, pointer);
+        if (pointer.Primary && hit != previous)
+        {
+            if (previous > 0)
+            {
+                var exit = pointer with { Related = hit, Detail = 0 };
+                script.DispatchPointer("pointerout", previous, exit);
+                script.DispatchPointer("mouseout", previous, exit);
+                for (int id = previous; id > 0 && !_dom.FlatContains(id, hit); id = _dom.FlatParent(id))
+                {
+                    script.DispatchPointer("pointerleave", id, exit);
+                    script.DispatchPointer("mouseleave", id, exit);
+                }
+            }
+            if (hit > 0)
+            {
+                var enter = pointer with { Related = previous, Detail = 0 };
+                script.DispatchPointer("pointerover", hit, enter);
+                script.DispatchPointer("mouseover", hit, enter);
+                EnterBranch(hit, enter);
+            }
+        }
+        if (hit <= 0 || !_dom.ComposedConnected(hit)) return true;
+        bool allowed = script.DispatchPointer(type, hit, pointer);
+        if (pointer.Primary && allowed && !_cancelledMouseDown)
+        {
+            string mouse = type switch { "pointerdown" => "mousedown", "pointerup" => "mouseup", _ => "mousemove" };
+            allowed = script.DispatchPointer(mouse, hit, pointer with { Button = Math.Max(0, pointer.Button) });
+        }
+        if (pointer.Primary && type == "pointerdown") _cancelledMouseDown = !allowed;
+        return allowed;
+
+        void EnterBranch(int id, PagePointer enter)
+        {
+            if (id <= 0 || _dom.FlatContains(id, previous)) return;
+            EnterBranch(_dom.FlatParent(id), enter);
+            script.DispatchPointer("pointerenter", id, enter);
+            script.DispatchPointer("mouseenter", id, enter);
+        }
+    }
+
     private bool _selecting, _dragged;
     private Point _down;
     internal bool PointerDown(Point local, bool shift = false)
@@ -128,14 +193,36 @@ public sealed partial class HtmlDocument
         Request();
     }
 
-    internal bool KeyDown(string key, bool shift = false, bool control = false, Action<string>? copy = null)
+    internal bool KeyUp(string key, bool shift, bool control, AwAUI.UI.KeyEvent? native = null)
+    {
+        Check();
+        if (!Initialized || _script == null) return false;
+        UpdateTime(_clock?.Invoke() ?? PageTime);
+        int active = Tree.Focused;
+        return !_script.DispatchKey(active > 0 ? active : Math.Max(0, _dom.Body), key, shift, control, true,
+            native?.PhysicalKey.ToString() ?? "", native == null ? -1 : (int)native.Modifiers, native == null ? 0 : (int)native.Location,
+            composing: _textClient?.Composition != null);
+    }
+
+    internal void Blur()
+    {
+        if (!Initialized || _disposed) return;
+        Tree.FocusLink(-1, reveal: false);
+        _script?.FlushFocus();
+    }
+
+    internal bool KeyDown(string key, bool shift = false, bool control = false, Action<string>? copy = null, AwAUI.UI.KeyEvent? native = null)
     {
         Check();
         if (!Initialized) return false;
         UpdateTime(_clock?.Invoke() ?? PageTime);
         Tree.Ensure(true);
         int active = Tree.Focused;
-        if (_script != null && !_script.DispatchKey(active > 0 ? active : Math.Max(0, _dom.Body), key, shift, control)) return true;
+        if (_script != null && !_script.DispatchKey(active > 0 ? active : Math.Max(0, _dom.Body), key, shift, control, false,
+            native?.PhysicalKey.ToString() ?? "", native == null ? -1 : (int)native.Modifiers, native == null ? 0 : (int)native.Location,
+            native?.IsRepeat == true, _textClient?.Composition != null)) return true;
+        if (active > 0 && active == _textControl && active == Tree.Focused &&
+            HandleEditingKey(active, key, shift, control, copy)) return true;
         if (control)
         {
             if (key is "+" or "=" or "-" or "0")
@@ -171,7 +258,10 @@ public sealed partial class HtmlDocument
         }
         switch (key)
         {
-            case "Tab": return Tree.FocusNext(shift);
+            case "Tab":
+                bool moved = Tree.FocusNext(shift);
+                _script?.FlushFocus();
+                return moved || Tree.Focused > 0;
             case "Enter" when active > 0 && active == Tree.Focused && LinkAncestor(active) == active:
                 if (_script == null) Activate(active);
                 else _script.DispatchInput("click", active);

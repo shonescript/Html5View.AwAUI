@@ -54,7 +54,7 @@ internal sealed partial class LayoutTree
             foreach (int option in _dom.Options(id))
                 if (option == choice || _dom.Checked(option)) _dom.SetChecked(option, option == choice);
         }
-        _selectStart[id] = Math.Clamp(start, Math.Max(0, next - rows + 1), next);
+        if (rows > 1) SetChoiceStart(id, Math.Clamp(start, Math.Max(0, next - rows + 1), next));
         return true;
     }
 
@@ -95,6 +95,26 @@ internal sealed partial class LayoutTree
         return true;
     }
 
+    internal bool ScrollChoices(int id, float delta, bool pages)
+    {
+        if (id <= 0 || delta == 0 || !float.IsFinite(delta) || !_visibleOptions.TryGetValue(id, out var options)) return false;
+        int rows = SelectRows(id);
+        if (rows <= 1 || options.Count <= rows || _dom.Disabled(id)) return false;
+        int first = Math.Clamp(_selectStart.GetValueOrDefault(id), 0, options.Count - rows);
+        float lines = pages ? delta * rows : delta / Math.Max(16, _boxes[id].Style.LineHeight);
+        int next = (int)Math.Clamp(first + Math.Sign(delta) * Math.Max(1, MathF.Round(Math.Abs(lines))), 0, options.Count - rows);
+        return SetChoiceStart(id, next);
+    }
+
+    private bool SetChoiceStart(int id, int next)
+    {
+        if (_selectStart.GetValueOrDefault(id) == next) return false;
+        _selectStart[id] = next;
+        ChangedPixels(id);
+        Scrolled?.Invoke(id);
+        return true;
+    }
+
     private int SelectRows(int id) => int.TryParse(_dom.Attribute(id,"size"),out int size) && size>0
         ? Math.Min(1024,size) : _dom.Attribute(id,"multiple")!=null ? 4 : 1;
 
@@ -119,9 +139,16 @@ internal sealed partial class LayoutTree
             options.Clear();
             foreach (int option in _dom.Options(id))
             {
-                if (_dom.Attribute(option,"hidden") != null) continue;
+                int group = _dom.Parent(option);
+                if (_dom.Attribute(option,"hidden") != null ||
+                    _dom.Tag(group) == "optgroup" && _dom.Attribute(group,"hidden") != null) continue;
                 options.Add(option);
                 longest = Math.Max(longest,ChoiceLabel(option,OptionLabel(option),s).Width);
+            }
+            if (_selectStart.TryGetValue(id, out int start))
+            {
+                int visibleRows = SelectRows(id);
+                _selectStart[id] = visibleRows <= 1 ? 0 : Math.Min(start, Math.Max(0, options.Count - visibleRows));
             }
             width ??= MathF.Ceiling(longest)+24;
             height ??= SelectRows(id)*Math.Max(16,s.LineHeight)+4;
@@ -220,7 +247,7 @@ internal sealed partial class LayoutTree
                 float line=rows==1?h:Math.Max(16,style.LineHeight);
                 if (!_visibleOptions.TryGetValue(id, out var options)) return true;
                 int total = options.Count;
-                int first = Math.Clamp(_selectStart.GetValueOrDefault(id), 0, Math.Max(0, total - rows));
+                int first = rows == 1 ? 0 : Math.Clamp(_selectStart.GetValueOrDefault(id), 0, Math.Max(0, total - rows));
                 for (int i = first; i < total && index < rows; i++)
                 {
                     int option = options[i];

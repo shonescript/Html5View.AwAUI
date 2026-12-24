@@ -170,10 +170,60 @@ internal sealed partial class LayoutTree
         return false;
     }
 
+    internal bool TracksPointer => _css.UsesPointerState || _dom.HasShadow;
+
+    internal bool SetPointerTargets(int hover, int pressed)
+    {
+        int oldHover = _dom.HoverTarget, oldPressed = _dom.PressedTarget;
+        _dom.HoverTarget = hover;
+        _dom.PressedTarget = pressed;
+        if (!TracksPointer || oldHover == hover && oldPressed == pressed) return false;
+        InvalidateBranches(oldHover, hover);
+        InvalidateBranches(oldPressed, pressed);
+        return true;
+    }
+
+    // Only the two branches below the common ancestor change pseudo-class.
+    private void InvalidateBranches(int previous, int current)
+    {
+        if (previous == current || _all) return;
+        int a = previous, b = current, left = -1, right = -1;
+        int depth = Depth(a) - Depth(b);
+        while (depth > 0) { left = a; a = _dom.FlatParent(a); depth--; }
+        while (depth < 0) { right = b; b = _dom.FlatParent(b); depth++; }
+        while (a > 0 && b > 0 && a != b)
+        {
+            left = a;
+            right = b;
+            a = _dom.FlatParent(a);
+            b = _dom.FlatParent(b);
+        }
+        StateChanged(left);
+        StateChanged(right);
+
+        int Depth(int node)
+        {
+            int result = 0;
+            for (; node > 0; node = _dom.FlatParent(node)) result++;
+            return result;
+        }
+    }
+
+    private readonly List<int> _modals = [];
+    internal int ActiveModal => _modals.Count == 0 ? -1 : _modals[^1];
+    internal bool IsModal(int id) => _modals.Contains(id);
+
+    internal void ShowModal(int id)
+    {
+        if (_dom.Tag(id) != "dialog" || !_dom.ComposedConnected(id) || _dom.Attribute(id, "open") == null)
+            throw new InvalidOperationException("Expected an open dialog.");
+        if (!_modals.Contains(id)) _modals.Add(id);
+    }
+
     private int _focus = -1;
-    internal event Action? FocusChanged;
-    private bool Focusable(int id) => (!_dom.CanDisable(id) || !_dom.Disabled(id)) &&
-        (_dom.Tag(id) is "input" or "textarea" or "button" or "select" || _dom.Tag(id) == "a" && _dom.Attribute(id, "href") != null ||
+    internal event Action<int, int>? FocusChanged;
+    private bool Focusable(int id) => (ActiveModal < 0 || _dom.FlatContains(ActiveModal, id)) && !(_dom.Tag(id) == "input" && InputType(id) == "hidden") && (!_dom.CanDisable(id) || !_dom.Disabled(id)) &&
+        (_dom.Tag(id) is "input" or "textarea" or "button" or "select" or "dialog" || _dom.Tag(id) == "a" && _dom.Attribute(id, "href") != null ||
          _dom.Attribute(id, "tabindex") != null);
     internal int Focused => _focus > 0 && HasBox(_focus) && Focusable(_focus) ? _focus : -1;
 
@@ -190,47 +240,82 @@ internal sealed partial class LayoutTree
     internal bool FocusLink(int id, bool reveal)
     {
         Ensure(true);
-        if (id >= 0 && (!HasBox(id) || !Focusable(id))) return false;
+        if (id >= 0 && (!Focusable(id) || !HasBox(id) || _boxes[id].Style.Invisible)) return false;
         if (_focus != id)
         {
             if (_focus > 0) ChangedPixels(_focus);
             int previous = _focus;
             _dom.FocusTarget = _focus = id;
-            if (_css.UsesFocus || _css.UsesFocusWithin || _dom.HasShadow)
+            if (_css.UsesFocusWithin) InvalidateBranches(previous, id);
+            if (_css.UsesFocus || _dom.HasShadow)
             {
                 StateChanged(previous);
                 StateChanged(id);
-                if (_css.UsesFocusWithin)
-                {
-                    for (int p = previous; p > 0; p = _dom.FlatParent(p))
-                        if (!_dom.HasFocusWithin(p)) StateChanged(p);
-                    for (int p = id; p > 0; p = _dom.FlatParent(p))
-                    {
-                        if (previous > 0 && _dom.FlatContains(p, previous)) break;
-                        StateChanged(p);
-                    }
-                }
             }
             if (id > 0) ChangedPixels(id);
-            FocusChanged?.Invoke();
+            FocusChanged?.Invoke(previous, id);
         }
         if (id > 0 && reveal) RevealElement(id, false);
         return true;
     }
 
+    internal int FocusCandidate(int hit)
+    {
+        for (int id = hit; id > 0; id = _dom.FlatParent(id))
+            if (Focusable(id)) return id;
+        return -1;
+    }
+
     internal bool FocusNext(bool reverse)
     {
         Ensure(true);
-        int current = Focused;
-        int first = current < 0 ? _dom.FlatFirst(0) : _dom.Traverse(current, reverse);
-        int candidate = -1;
-        for (int id = first; id > 0; id = _dom.Traverse(id, reverse && current >= 0))
+        int current = Focused, candidate = -1;
+        long priority = reverse ? long.MinValue : long.MaxValue;
+        long currentPriority = current > 0 ? TabOrder(current) : reverse ? long.MaxValue : -1;
+        bool passedCurrent = false;
+        int wrap = -1;
+        long wrapOrder = reverse ? long.MinValue : long.MaxValue;
+        for (int id = _dom.FlatFirst(0); id > 0; id = NextInFocusOrder(id))
         {
-            if (!Focusable(id) || _dom.Attribute(id, "tabindex") == "-1" || !HasBox(id)) continue;
+            if (id == current) passedCurrent = true;
+            if (!_dom.IsElement(id) || _dom.Tag(id) == "dialog" || !Focusable(id) || !HasBox(id) || _boxes[id].Style.Invisible) continue;
+            long order = TabOrder(id);
+            if (order < 0) continue;
+            if (ActiveModal > 0 && (reverse ? order >= wrapOrder : order < wrapOrder))
+            {
+                wrap = id;
+                wrapOrder = order;
+            }
+            if (id == current) continue;
+            if (currentPriority < 0)
+            {
+                if (reverse == passedCurrent) continue;
+                candidate = id;
+                if (!reverse) break;
+                continue;
+            }
+            if (reverse)
+            {
+                if (order > currentPriority || order == currentPriority && passedCurrent || order < priority) continue;
+            }
+            else if (order < currentPriority || order == currentPriority && !passedCurrent || order >= priority) continue;
             candidate = id;
-            if (!reverse || current >= 0) break;
+            priority = order;
         }
+        if (candidate < 0 && ActiveModal > 0) candidate = wrap > 0 ? wrap : ActiveModal;
         FocusLink(candidate);
         return candidate > 0;
+
+        int NextInFocusOrder(int id)
+        {
+            int child = _dom.FlatFirst(id);
+            if (child > 0) return child;
+            for (int n = id; n > 0; n = _dom.FlatParent(n))
+                if (_dom.FlatNext(n) is > 0 and var next) return next;
+            return -1;
+        }
+
+        long TabOrder(int id) => int.TryParse(_dom.Attribute(id, "tabindex"), out int n) && n != 0 ? n : (long)int.MaxValue + 1;
     }
+
 }

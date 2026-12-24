@@ -64,7 +64,16 @@ internal sealed partial class PageScript
         engine.SetFunction<string, bool>("__page_cssSupports", CssCascade.SupportedCondition);
         engine.SetFunction("__page_cssAnimations", layout.AnimationList);
         engine.SetFunction("__page_rules", CssCascade.SplitRules);
-        engine.SetFunction<int, string, bool>("__page_sheetFits", dom.SheetFits);
+        engine.SetFunction("__page_publishScopes", (ref JsCallContext c) =>
+        {
+            if ((c.ArgumentCount & 1) != 0 || c.ArgumentCount > 8192) return false;
+            var updates = new Dictionary<int, string>(c.ArgumentCount / 2);
+            for (int i = 0; i < c.ArgumentCount; i += 2)
+                if (!updates.TryAdd(c.GetInt32(i), c.GetString(i + 1)!)) return false;
+            if (!dom.PublishScopes(updates)) return false;
+            _requestFrame?.Invoke();
+            return true;
+        });
         engine.SetFunction<int, string>("__page_sheetText", dom.SheetText);
         engine.SetFunction("__page_publishSheet", (ref JsCallContext c) =>
         {

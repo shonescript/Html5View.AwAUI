@@ -4,15 +4,35 @@ namespace Shone.Html5;
 
 internal sealed partial class PageScript
 {
+    private readonly Queue<(int Old, int Next, bool EndComposition, bool Change)> _focusEvents = new();
+
+    internal void QueueFocus(int old, int next, bool endComposition, bool change)
+    {
+        if (_focusEvents.Count >= 1024) throw new InvalidOperationException("Focus event limit exceeded.");
+        _focusEvents.Enqueue((old, next, endComposition, change));
+    }
+
+    internal void FlushFocus()
+    {
+        if (!_running && _focusEvents.Count != 0) DispatchInput("@focus", 0);
+    }
+
     private void BindInteraction(JsEngine engine, DomTree dom, LayoutTree layout, Action<int> activate)
     {
+        BindPointer(engine);
+        engine.SetFunction<int>("__page_showModal", layout.ShowModal);
+        engine.SetFunction<int, bool>("__page_isModal", layout.IsModal);
+        engine.SetFunction<int>("__page_topDialog", () => layout.ActiveModal);
         engine.SetFunction<int>("__page_activate", activate);
         engine.SetFunction<int, int, float>("__page_scrollMetric", layout.ScrollMetric);
         engine.SetFunction<int, float, float, bool>("__page_scrollElement", layout.ScrollElement);
         engine.SetFunction<int>("__page_reveal", id => layout.RevealElement(id, true));
-        engine.SetFunction<int, bool>("__page_focus", layout.FocusLink);
+        engine.SetFunction<int, bool, bool>("__page_focus", layout.FocusLink);
+        engine.SetFunction("__page_takeFocus", (ref JsCallContext c) =>
+            _focusEvents.TryDequeue(out var e) ? c.CreateArray([e.Old, e.Next, e.EndComposition, e.Change]) : JsValue.Null);
         engine.SetFunction<int>("__page_active", () => layout.Focused);
         engine.SetFunction<string>("__page_key", () => _key);
+        engine.SetFunction<string>("__page_code", () => _code);
         engine.SetFunction<int, int>("__page_length", dom.NodeLength);
         engine.SetFunction<int>("__page_range", () => dom.Register(new DomRange()));
         engine.SetFunction<int, int, int>("__page_point", (handle, field) =>
@@ -43,17 +63,25 @@ internal sealed partial class PageScript
     }
 
     private const string SelectionBindings = """
-          function focusElement(next){
-            const old=node(host.active());
-            if(old===next||!host.focus(next?idOf(next):-1))return;
-            if(old){
-              old.dispatchEvent(new FocusEvent('blur',{relatedTarget:next}));
-              old.dispatchEvent(new FocusEvent('focusout',{relatedTarget:next,bubbles:true}));
+          function flushFocus(){
+            for(let item; (item=host.takeFocus())!=null;){
+              const [from,to,composing,changed]=item,old=node(from),next=node(to);
+              if(old){
+                if(composing)old.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,composed:true}));
+                if(changed)old.dispatchEvent(new Event('change',{bubbles:true}));
+                if(old===next)continue;
+                old.dispatchEvent(new FocusEvent('blur',{relatedTarget:next,composed:true}));
+                old.dispatchEvent(new FocusEvent('focusout',{relatedTarget:next,bubbles:true,composed:true}));
+              }
+              if(next&&host.active()===to){
+                next.dispatchEvent(new FocusEvent('focus',{relatedTarget:old,composed:true}));
+                if(host.active()===to)next.dispatchEvent(new FocusEvent('focusin',{relatedTarget:old,bubbles:true,composed:true}));
+              }
             }
-            if(next&&host.active()===idOf(next)){
-              next.dispatchEvent(new FocusEvent('focus',{relatedTarget:old}));
-              next.dispatchEvent(new FocusEvent('focusin',{relatedTarget:old,bubbles:true}));
-            }
+          }
+          function focusElement(next,options){
+            flushFocus();
+            if(host.focus(next?idOf(next):-1,!options?.preventScroll))flushFocus();
           }
           const rangeIds=new WeakMap(), ranges=new Map();
           function rangeId(r) {

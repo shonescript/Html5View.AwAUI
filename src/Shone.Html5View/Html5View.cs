@@ -76,6 +76,13 @@ public sealed partial class Html5View : Component
         Children = [BuildSurface(), BuildScrollbar()]
     };
 
+    private static PagePointer PointerData(PointerEvent e, Point local) =>
+        new(local.X, local.Y, unchecked((int)e.PointerId),
+            e.PointerType switch { PointerType.Touch => "touch", PointerType.Pen => "pen", _ => "mouse" },
+            e.Button switch { PointerButtons.Middle => 1, PointerButtons.Right => 2, PointerButtons.X1 => 3,
+                PointerButtons.X2 => 4, PointerButtons.None => -1, _ => 0 },
+            (int)e.Buttons, (int)e.Modifiers, e.Pressure, e.IsPrimary, 0);
+
     private Node BuildSurface() => new DrawingSurface
     {
         Id = "html5-viewport",
@@ -98,33 +105,58 @@ public sealed partial class Html5View : Component
             var viewport = Root?.ViewportSize ?? _size;
             float dx = e.DeltaX / (pages ? Math.Max(1, viewport.Width) : _zoom);
             float dy = e.DeltaY / (pages ? Math.Max(1, viewport.Height) : _zoom);
-            if (page.Wheel(local, dy, dx, pages)) e.PreventDefault();
+            if (page.Wheel(local, dy, dx, pages, (int)e.Modifiers)) e.PreventDefault();
         },
         OnKeyDown = e =>
         {
             if (_page is { Initialized: true } page &&
-                page.KeyDown(e.Key, (e.Modifiers & KeyModifiers.Shift) != 0, e.HasPrimaryModifier, CopySelection)) e.PreventDefault();
+                page.KeyDown(e.Key, (e.Modifiers & KeyModifiers.Shift) != 0, e.HasPrimaryModifier, CopySelection, e)) e.PreventDefault();
+            if (_surface.Current is { } element) element.CustomTextInputClient = _page?.ActiveTextInputClient;
         },
+        OnKeyUp = e =>
+        {
+            if (_page is { Initialized: true } page &&
+                page.KeyUp(e.Key, (e.Modifiers & KeyModifiers.Shift) != 0, e.HasPrimaryModifier, e)) e.PreventDefault();
+        },
+        OnBlur = _ => _page?.Blur(),
         OnPointerDown = e =>
         {
-            if (!e.IsPrimary || e.Button != PointerButtons.Left || _page is not { Initialized: true } page) return;
+            if (_page is not { Initialized: true } page || !LocalPoint(e.Position, out var local)) return;
+            bool allowed = page.RoutePointer("pointerdown", PointerData(e, local));
+            if (!allowed) e.PreventDefault();
+            if (!e.IsPrimary || e.Button != PointerButtons.Left) return;
             EndDrag();
             _suppressClick = false;
-            if (!LocalPoint(e.Position, out var local) || !page.PointerDown(local, (e.Modifiers & KeyModifiers.Shift) != 0)) return;
+            if (!allowed || !page.PointerDown(local, (e.Modifiers & KeyModifiers.Shift) != 0)) return;
             _dragPointer = e.PointerId;
             _surface.Current?.SetPointerCapture(e.PointerId);
         },
         OnPointerMove = e =>
         {
-            if (_dragPointer == e.PointerId && LocalPoint(e.Position, out var local)) _page?.PointerMove(local);
+            if (_page is not { Initialized: true } page || !LocalPoint(e.Position, out var local)) return;
+            if (!page.RoutePointer("pointermove", PointerData(e, local))) e.PreventDefault();
+            if (_dragPointer == e.PointerId) page.PointerMove(local);
+        },
+        OnPointerLeave = e =>
+        {
+            if (_page is { Initialized: true } page && LocalPoint(e.Position, out var local))
+                page.RoutePointer("pointerleave", PointerData(e, local));
         },
         OnPointerUp = e =>
         {
+            bool mapped = LocalPoint(e.Position, out var local);
+            if (mapped && _page is { Initialized: true } page && !page.RoutePointer("pointerup", PointerData(e, local)))
+                e.PreventDefault();
             if (_dragPointer != e.PointerId) return;
-            _suppressClick = !LocalPoint(e.Position, out var local) || _page?.PointerUp(local) == true;
+            _suppressClick = !mapped || _page?.PointerUp(local) == true;
             EndDrag();
         },
-        OnPointerCancel = e => { if (_dragPointer == e.PointerId) EndDrag(); },
+        OnPointerCancel = e =>
+        {
+            LocalPoint(e.Position, out var local);
+            if (_page is { Initialized: true } page) page.RoutePointer("pointercancel", PointerData(e, local));
+            if (_dragPointer == e.PointerId) EndDrag();
+        },
         OnClick = e =>
         {
             if (AdvanceScene != null)
@@ -134,7 +166,7 @@ public sealed partial class Html5View : Component
             }
             else if (!_suppressClick && _page is { Initialized: true } page && LocalPoint(e.Position, out var local))
             {
-                page.Click(local);
+                page.Click(local, PointerData(e, local) with { Button = 0, Detail = e.PointerId < 0 ? 1 : 0 });
                 if (_surface.Current is { } element)
                 {
                     element.CustomTextInputClient = page.ActiveTextInputClient;
@@ -277,6 +309,7 @@ public sealed partial class Html5View : Component
             var viewport = new Size(_size.Width / _zoom, _size.Height / _zoom);
             _page.Layout(text, viewport, (Root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1) * _zoom);
             _page.AdvanceFrame(PageNow());
+            surface.CustomTextInputClient = _page.ActiveTextInputClient;
             UpdateScrollbar(_page, viewport);
             var damage = _page.ConsumeDamage();
             if (zoomChanged) surface.InvalidatePaint();

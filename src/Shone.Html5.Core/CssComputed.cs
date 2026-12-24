@@ -20,7 +20,8 @@ internal sealed partial class CssCascade
             "p" or "ul" or "ol" or "li" or "dl" or "dt" or "dd" or "blockquote" or "pre" or "form" or "hr" or "address" or
             "menu" or "summary" or "details" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
             "canvas" or "img" or "svg" or "iframe" or "video" or "input" or "textarea" or "button" or "select" or "progress" => BoxDisplay.InlineBlock,
-            "audio" or "source" => BoxDisplay.None,
+            "audio" or "source" or "datalist" => BoxDisplay.None,
+            "dialog" => BoxDisplay.Block,
             "table" => BoxDisplay.Table, "caption" => BoxDisplay.Caption,
             "colgroup" => BoxDisplay.ColumnGroup, "col" => BoxDisplay.Column,
             "thead" => BoxDisplay.HeaderGroup, "tbody" => BoxDisplay.RowGroup, "tfoot" => BoxDisplay.FooterGroup,

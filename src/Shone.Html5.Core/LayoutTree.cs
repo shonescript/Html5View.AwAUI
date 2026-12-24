@@ -189,11 +189,19 @@ internal sealed partial class LayoutTree
 
     private void Changed(int id, DomChange kind, string? name)
     {
-        if (_focus > 0 && (kind == DomChange.Children && !_dom.ComposedConnected(_focus) ||
-            name == "disabled" && !Focusable(_focus)))
+        if (_modals.Count != 0)
         {
+            if (name == "open" && _dom.Attribute(id, "open") == null) _modals.Remove(id);
+            if (kind == DomChange.Children)
+                for (int i = _modals.Count - 1; i >= 0; i--)
+                    if (!_dom.ComposedConnected(_modals[i])) _modals.RemoveAt(i);
+        }
+        if (_focus > 0 && (kind == DomChange.Children && !_dom.ComposedConnected(_focus) ||
+            name is "type" or "disabled" or "tabindex" or "href" && !Focusable(_focus)))
+        {
+            int previous = _focus;
             _dom.FocusTarget = _focus = -1;
-            FocusChanged?.Invoke();
+            FocusChanged?.Invoke(previous, -1);
         }
         if (kind == DomChange.Children && _animations.Count > 0)
             foreach (int animated in _animations.Keys)
@@ -208,10 +216,15 @@ internal sealed partial class LayoutTree
         }
         if (!_dom.ComposedConnected(id)) return;
         if (_boxes.Length < _dom.Count) Array.Resize(ref _boxes, Math.Max(_boxes.Length * 2, _dom.Count));
-        if (!_all && (_dom.Tag(id) is "option" or "select" or "optgroup" || _dom.Tag(_dom.Parent(id)) is "option" or "optgroup"))
+        if (!_all && _visibleOptions.Count != 0 && (kind != DomChange.Attribute ||
+            name is "label" or "hidden" or "disabled" or "selected" or "multiple" or "size"))
         {
             int owner = id;
-            while (owner > 0 && _dom.Tag(owner) != "select") owner = _dom.Parent(owner);
+            while (owner > 0 && _dom.Tag(owner) != "select")
+            {
+                if (_dom.Tag(owner) == "option") _controlText.Remove(owner);
+                owner = _dom.Parent(owner);
+            }
             if (owner > 0)
             {
                 Invalidate(owner);
@@ -241,7 +254,7 @@ internal sealed partial class LayoutTree
             if ((_dom.Tag(id) is "input" or "textarea") && (name is "value" or "type" or "readonly" or "disabled" or "placeholder" or "wrap" or "checked"))
                 FormValueChanged(id);
             if (name == "alt" && _dom.Tag(id) == "img" && !_images.ContainsKey(id)) Image(id, null);
-            if (name == "open" && _dom.Tag(id) == "details")
+            if (name == "open" && _dom.Tag(id) is "details" or "dialog")
             {
                 _subtrees.Add(id);
                 Invalidate(id);

@@ -55,10 +55,38 @@ internal sealed partial class DomTree
         return size - SheetCost(id, SheetText(id), _disabledSheets.Contains(id)) + SheetCost(id, css, disabled);
     }
 
-    internal bool SheetFits(int id, string css)
+    // A constructed sheet may be shared by the document and many shadow roots.
+    // Charge all replacements together before making any one of them visible.
+    internal bool PublishScopes(Dictionary<int, string> updates)
     {
-        int bytes = ProjectedSize(id, css, false, out int root);
-        return bytes <= (root > 0 ? 131072 : 2097152);
+        if (updates.Count == 0) return true;
+        int count = _adopted.Count;
+        long chars = 0;
+        var sizes = new Dictionary<int, int>(updates.Count);
+        foreach (var (id, css) in updates)
+        {
+            if (id != 0 && ShadowHost(id) < 0) return false;
+            int size = ProjectedSize(id, css, false, out _);
+            if (size > (id == 0 ? 2097152 : 131072)) return false;
+            sizes.Add(id, size);
+            if (_adopted.TryGetValue(id, out var previous))
+            {
+                chars -= previous.Length;
+                count--;
+            }
+            if (css.Length > 0) count++;
+            chars += css.Length;
+        }
+        if (chars > MaxValueChars - _valueChars || count > 4096) return false;
+        ReserveValues((int)chars);
+        foreach (var (id, css) in updates)
+        {
+            _scopeBytes[id] = sizes[id];
+            if (css.Length == 0) _adopted.Remove(id);
+            else _adopted[id] = css;
+        }
+        foreach (int id in updates.Keys) ScopeSheetsChanged?.Invoke(id);
+        return true;
     }
 
     internal string SheetText(int owner) => _ruleText.TryGetValue(owner, out var css) ? css : TextContent(owner);
@@ -91,7 +119,7 @@ internal sealed partial class DomTree
         int bytes = ProjectedSize(id, css, disabled, out int root);
         int limit = root > 0 ? 131072 : 2097152;
         if (bytes > limit || ByteCount(css) > limit) throw new InvalidOperationException("Stylesheet budget exceeded.");
-        if (!table.ContainsKey(id) && table.Count >= 4096) throw new InvalidOperationException("Stylesheet count exceeded.");
+        if ((!scope || css.Length != 0) && !table.ContainsKey(id) && table.Count >= 4096) throw new InvalidOperationException("Stylesheet count exceeded.");
         ReserveValues(css.Length - (table.GetValueOrDefault(id)?.Length ?? 0));
         if (root >= 0) _scopeBytes[root] = bytes;
         if (scope && css.Length == 0) table.Remove(id);

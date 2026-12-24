@@ -172,13 +172,28 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<int, bool>("__page_checked", dom.Checked);
             engine.SetFunction<int, bool>("__page_selectionDirty", dom.SelectionDirty);
             engine.SetFunction<int, bool, JsValue>("__page_setChecked", (id, value) => { dom.SetChecked(id, value); return default; });
-            engine.SetFunction<int, string, JsValue>("__page_setFormValue", (id, value) => { dom.SetFormValue(id, value); return default; });
+            engine.SetFunction<int, string, JsValue>("__page_setFormValue", (id, value) =>
+            {
+                bool changed = dom.FormValue(id) != value;
+                dom.SetFormValue(id, value);
+                if (changed) dom.SetFormSelection(id, value.Length, value.Length);
+                return default;
+            });
             engine.SetFunction<int, string>("__page_formDefaultValue", dom.FormDefaultValue);
             engine.SetFunction<int, string, JsValue>("__page_setFormDefaultValue", (id, value) => { dom.SetFormDefaultValue(id, value); return default; });
             engine.SetFunction<int, JsValue>("__page_resetForm", id => { dom.ResetForm(id); return default; });
             engine.SetFunction<int, int>("__page_formSelectionStart", id => dom.FormSelection(id).Start);
             engine.SetFunction<int, int>("__page_formSelectionEnd", id => dom.FormSelection(id).End);
-            engine.SetFunction<int, int, int, JsValue>("__page_setFormSelection", (id, start, end) => { dom.SetFormSelection(id, start, end); return default; });
+            engine.SetFunction<int, int, int, JsValue>("__page_setFormSelection", (id, start, end) =>
+            {
+                dom.SetFormSelection(id, start, end);
+                if (layout.Focused == id)
+                {
+                    layout.ChangedPixels(id);
+                    requestFrame();
+                }
+                return default;
+            });
             engine.SetFunction<int, string, JsValue>("__page_setText", (id, text) => { dom.SetText(id, text); return default; });
             engine.SetFunction<int, int, JsValue>("__page_append", (id, child) => { dom.Append(id, child); return default; });
             engine.SetFunction<int, int, int, JsValue>("__page_insert", (id, child, before) =>
@@ -287,7 +302,7 @@ internal sealed partial class PageScript : IDisposable
         finally { Exit(engine); }
     }
 
-    internal bool HasFrameWork => _channels?.Pending == true || _pending.Count != 0 || _lifecyclePending && _openModules == 0 || ImagesReady || _scrollPending || _hashChangePending ||
+    internal bool HasFrameWork => _focusEvents.Count != 0 || _channels?.Pending == true || _pending.Count != 0 || _lifecyclePending && _openModules == 0 || ImagesReady || _scrollPending || _hashChangePending ||
         _elementScroll is { Count: > 0 } || _toggles is { Count: > 0 } || MutationsPending || _intersectionTask != null;
     internal double? NextTaskDue => _tasks.NextDue;
     internal void SetTime(double now) => _now = now;
@@ -315,6 +330,7 @@ internal sealed partial class PageScript : IDisposable
         var engine = Enter();
         try
         {
+            if (_focusEvents.Count != 0) DispatchEvent(engine, "@focus", 0);
             if (_lifecyclePending && _openModules == 0)
             {
                 _lifecyclePending = false;
@@ -487,6 +503,8 @@ internal sealed partial class PageScript : IDisposable
           }
           let readyState = 'loading';
           const listeners = new WeakMap(), clicking = new Set();
+          const pointerTypes=new Set(['pointerdown','pointermove','pointerup','pointercancel','pointerover','pointerout','pointerenter','pointerleave',
+            'mousedown','mouseup','mousemove','mouseover','mouseout','mouseenter','mouseleave','dblclick']);
           let count = 0;
           function add(target, callback, type, capture, once, handler, signal, passive=false) {
             const state=signal==null?null:signals.get(signal);
@@ -503,6 +521,7 @@ internal sealed partial class PageScript : IDisposable
               state.actions.add(record.cancel);
             }
             list.push(record);
+            if(pointerTypes.has(type))host.watchPointer(type,1);
             count++;
           }
           function drop(list, r) {
@@ -510,6 +529,7 @@ internal sealed partial class PageScript : IDisposable
             r.removed = true;
             r.state?.actions.delete(r.cancel);
             list.splice(list.indexOf(r), 1);
+            if(pointerTypes.has(r.type))host.watchPointer(r.type,-1);
             count--;
           }
           let trustedActivation = false;
@@ -590,17 +610,30 @@ internal sealed partial class PageScript : IDisposable
               if (path[path.length - 1] === doc && type !== 'load') path.push(globalThis);
             }
             let stopped = false, immediate = false;
-            const eventType=type==='click'?MouseEvent:type==='wheel'?WheelEvent:type==='keydown'?KeyboardEvent:
+            const eventType=type.startsWith('pointer')||type==='click'?PointerEvent:pointerTypes.has(type)?MouseEvent:type==='wheel'?WheelEvent:type==='keydown'||type==='keyup'?KeyboardEvent:type.startsWith('composition')?CompositionEvent:
               type==='input'||type==='beforeinput'?InputEvent:Event;
             const event = supplied || new eventType(type, {bubbles, cancelable,composed:true});
             if (trusted) trustedEvents.add(event);
-            if (!supplied && type === 'wheel') event.deltaY = deltaY;
+            if(!supplied&&trusted&&event instanceof MouseEvent){
+              const [x,y,pid,kind,button,buttons,mods,pressure,primary,detail,dx,mode,related]=host.pointer();
+              event.clientX=x;event.clientY=y;event.detail=detail;event.button=button;event.buttons=buttons;
+              event.view=globalThis;event.relatedTarget=related>0?node(related):null;
+              event.shiftKey=!!(mods&1);event.ctrlKey=!!(mods&2);event.altKey=!!(mods&4);event.metaKey=!!(mods&8);
+              if(event instanceof PointerEvent){
+                event.pointerId=pid;event.pointerType=kind??'';event.pressure=pressure;event.isPrimary=primary;
+              }
+              if(type==='wheel'){event.deltaX=dx;event.deltaY=deltaY;event.deltaMode=mode}
+            }
             if (!supplied && (type === 'beforeinput' || type === 'input')) {
               event.inputType=inputType||''; event.data=data===''?null:data; event.isComposing=inputType==='insertCompositionText';
             }
             if (!supplied && type.startsWith('composition')) event.data=data??'';
             if (!supplied && type === 'hashchange') { event.oldURL=host.hashOld(); event.newURL=host.hashNew(); }
-            if (!supplied && type === 'keydown') { event.key=host.key(); event.shiftKey=!!(deltaY&1); event.ctrlKey=!!(deltaY&2); }
+            if (!supplied && (type === 'keydown'||type === 'keyup')) {
+              event.key=host.key();event.code=host.code();event.view=globalThis;
+              event.shiftKey=!!(deltaY&1);event.ctrlKey=!!(deltaY&2);event.altKey=!!(deltaY&4);event.metaKey=!!(deltaY&8);
+              event.location=(deltaY>>5)&3;event.repeat=!!(deltaY&128);event.isComposing=!!(deltaY&256);
+            }
             if (!supplied && type === 'toggle') {
               event.oldState = deltaY ? 'open' : 'closed';
               event.newState = path[0].open ? 'open' : 'closed';
@@ -765,7 +798,7 @@ internal sealed partial class PageScript : IDisposable
             scrollTo(x,y) { moveViewport(x,y,false,this); }
             scrollBy(x,y) { moveViewport(x,y,true,this); }
             scrollIntoView() { host.reveal(idOf(this)); }
-            focus() { focusElement(this); }
+            focus(options) { focusElement(this,options); }
             blur() { if(host.active()===idOf(this))focusElement(null); }
             getBoundingClientRect() {
               return DOMRect.fromRect(host.rect(idOf(this)));
@@ -889,11 +922,14 @@ internal sealed partial class PageScript : IDisposable
         """ + HandlerBindings + MediaBindings + ObserverBindings + DataBindings + StreamBindings + URLBlobBindings + FetchBindings + NavigationBindings +
             ShadowBindings + WebAnimationBindings + ChannelBindings + EnvironmentBindings + CollectionBindings + TimingBindings + InputEventBindings + StyleBindings + MessagingBindings + ComponentBindings + DocumentBindings + """
           return (type, id, deltaY, inputType=null, data=null) => {
+            if(type==='@focus'){flushFocus();return true}
+            if(type==='@submit'){implicitSubmit(node(id));return true}
             if (type === 'DOMContentLoaded') readyState = 'interactive';
             if (type === 'load' && id === -1) readyState = 'complete';
-            const input = type === 'click' || type === 'wheel' || type === 'keydown';
-            const cancelable = input || type === 'beforeinput';
-            const bubbles = input || cancelable || type === 'input' || type === 'change' || type.startsWith('composition') || type === 'DOMContentLoaded' || (type === 'scroll' && id === 0);
+            const input = type === 'click' || type === 'wheel' || type === 'keydown' || type === 'keyup';
+            const crossing=type==='mouseenter'||type==='mouseleave'||type==='pointerenter'||type==='pointerleave';
+            const cancelable = input || type === 'beforeinput' || pointerTypes.has(type)&&!crossing&&type!=='pointercancel';
+            const bubbles = input || cancelable || type==='pointercancel' || type === 'input' || type === 'change' || type.startsWith('composition') || type === 'DOMContentLoaded' || (type === 'scroll' && id === 0);
             const steps = dispatch(type, id, bubbles, cancelable, null, null, deltaY, inputType, data, true);
             // Keep host activation on one JS stack until currentTarget is cleared.
             if (type === 'click') {
@@ -912,6 +948,10 @@ internal sealed partial class PageScript : IDisposable
                   const bus=globalThis.sj_evt;
                   if(typeof bus?.fire==='function')bus.fire('onP1');
                 } catch(error){host.report(error)}
+              }
+              if(type==='keydown'&&step.value&&host.key()==='Escape'){
+                const dialog=topDialog();
+                if(dialog){dialog.requestClose();return -1}
               }
               return step.value?0:-1;
             };
