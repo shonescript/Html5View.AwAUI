@@ -34,6 +34,15 @@ public class Html5Viewer : Component
         ReplaceDocument(next);
     }
 
+    /// <summary>Loads host-supplied external HTML without enabling scripts or resource access.</summary>
+    public void LoadUntrustedHtml(string html)
+    {
+        ArgumentNullException.ThrowIfNull(html);
+        var next = HtmlDocument.Parse(html);
+        next.NavigationRequested += _navigation;
+        ReplaceDocument(next);
+    }
+
     /// <summary>Raises a popup request for a trusted host policy to handle.</summary>
     public void RequestPopup(Uri address)
     {

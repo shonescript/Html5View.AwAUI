@@ -28,7 +28,7 @@ internal sealed class DemoApplication : Application
 {
     internal static bool Calibration { get; set; }
     internal static bool LegacyPage { get; set; }
-    private static HtmlDocument? _page;
+    private static ShoneBrowser? _browser;
     internal static bool SmokePassed { get; private set; }
 
     // Run the published executable itself, including platform, fonts, script and
@@ -37,7 +37,8 @@ internal sealed class DemoApplication : Application
     {
         var window = host.TopLevel ?? throw new InvalidOperationException("Missing demo window.");
         var dispatcher = host.Dispatcher ?? throw new InvalidOperationException("Missing dispatcher.");
-        bool clicked = false;
+        int stage = 0;
+        int timestamp = 0;
         host.FrameCompleted += Completed;
         window.Closed += _ => host.FrameCompleted -= Completed;
         void Completed(UIHost current)
@@ -47,21 +48,51 @@ internal sealed class DemoApplication : Application
             dispatcher.Post(() =>
             {
                 if (window.IsClosed) return;
-                if (_page is { } page && !clicked && page.GetText("count") == "00")
+                var page = _browser?.Document;
+                var surface = Find(current.Root.RootElement, "html5-viewport");
+                if (page == null || surface == null) { window.Close(); return; }
+                Point point;
+                if (stage is 0 or 4 && page.GetText("count") == "00")
                 {
                     var button = page.GetBoundingClientRect("change");
-                    if (!button.IsEmpty && button.IsFinite)
-                    {
-                        clicked = true;
-                        current.FrameCompleted += Completed;
-                        page.Click(new Point(button.X + 8, button.Y + 8));
-                        return;
-                    }
+                    var bounds = surface.GetBoundingClientRect();
+                    point = new Point(bounds.X + button.X + 8, bounds.Y + button.Y + 8);
                 }
-                SmokePassed = clicked && _page?.GetText("count") == "01" && _page.GetText("log").Contains("26 cm");
-                window.Close();
+                else if (stage == 1 && page.GetText("count") == "01") point = Center("demo-page");
+                else if (stage == 2 && _browser!.Address == "demo:DemoPage")
+                {
+                    var button = page.GetBoundingClientRect("next");
+                    var bounds = surface.GetBoundingClientRect();
+                    point = new Point(bounds.X + button.X + 8, bounds.Y + button.Y + 8);
+                }
+                else if (stage == 3 && page.GetText("details").Contains("1")) point = Center("g3-demo-page");
+                else
+                {
+                    SmokePassed = stage == 5 && page.GetText("count") == "01" && page.GetText("log").Contains("26 cm");
+                    window.Close();
+                    return;
+                }
+                stage++;
+                current.FrameCompleted += Completed;
+                current.Root.Input.DispatchPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, point,
+                    PointerButtons.Left, PointerButtons.Left, KeyModifiers.None, TimeSpan.FromMilliseconds(timestamp += 20)));
+                current.Root.Input.DispatchPointer(new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1, point,
+                    PointerButtons.Left, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(timestamp += 20)));
+                Point Center(string id)
+                {
+                    var bounds = Find(current.Root.RootElement, id)?.GetBoundingClientRect() ?? Rect.Empty;
+                    return new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
+                }
             });
         }
+    }
+
+    private static Element? Find(Element element, string id)
+    {
+        if (element.Id == id) return element;
+        foreach (var child in element.Children)
+            if (Find(child, id) is { } found) return found;
+        return null;
     }
 
     public override void OnFrameworkInitializationCompleted()
@@ -71,14 +102,14 @@ internal sealed class DemoApplication : Application
 
         if (!Calibration)
         {
-            var page = HtmlDocument.ParseTrusted(LegacyPage ? DemoPage.Content : G3DemoPage.Content);
+            var browser = new ShoneBrowser(LegacyPage);
             var main = new Window(new WindowOptions
             {
                 Title = LegacyPage ? "Shone.Html5View  /  G2 动态文档" : "山野手记  /  Shone.Html5View",
                 Size = LegacyPage ? new Size(940, 640) : new Size(980, 720)
-            }) { Content = new Html5View { Document = page } };
-            _page = page;
-            main.Closed += _ => { _page = null; page.Dispose(); };
+            }) { Content = browser };
+            _browser = browser;
+            main.Closed += _ => _browser = null;
             desktop.MainWindow = main;
             return;
         }

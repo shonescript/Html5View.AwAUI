@@ -44,7 +44,10 @@ public sealed partial class Html5View : Component
         point = default;
         if (Root?.Pipeline is not RenderPipeline pipeline || _surface.Current is not DrawingSurfaceElement surface ||
             !pipeline.TryMapToElement(surface, position, out var local)) return false;
-        point = new Point((local.X - surface.LastContentBox.X) / _zoom, (local.Y - surface.LastContentBox.Y) / _zoom);
+        // TryMapToElement returns layout coordinates. LastContentBox belongs to
+        // the paint recording and may start at zero inside a retained layer.
+        var bounds = surface.BoundingRect;
+        point = new Point((local.X - bounds.X) / _zoom, (local.Y - bounds.Y) / _zoom);
         return true;
     }
 
