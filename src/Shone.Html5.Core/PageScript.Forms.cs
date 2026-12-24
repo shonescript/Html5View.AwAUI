@@ -111,6 +111,12 @@ internal sealed partial class PageScript
             for(const el of formControls(form)){
               const name=el.getAttribute('name'),type=controlType(el);
               if(!name||el.hasAttribute('disabled')||['reset','button','file','image'].includes(type))continue;
+              if(componentInfo.get(el)?.definition.form){
+                const entry=componentInfo.get(el).value;
+                if(entry instanceof FormData)yield* entry;
+                else if(entry!=null)yield [name,entry];
+                continue;
+              }
               if((type==='submit'||el.localName==='button')&&el!==button)continue;
               if(el instanceof HTMLSelectElement){
                 for(const option of selectedOptions(el))if(!optionDisabled(option))yield [name,option.value];
@@ -141,18 +147,23 @@ internal sealed partial class PageScript
             }
             host.navigate(url,method,method==='POST'?data:'',false);
           }
+          semanticStringAttribute(HTMLFormElement,'name');
           semanticStringAttribute(HTMLFormElement,'action');
           semanticStringAttribute(HTMLFormElement,'method');
           semanticProperty(HTMLFormElement,'noValidate',id=>host.attr(id,'novalidate')!==null,
             (id,value)=>host.setAttr(id,'novalidate',value?'':null));
           const fp=HTMLFormElement.prototype;
           Object.defineProperties(fp,{
-            elements:{get(){return formControls(this)}},
-            length:{get(){return formControls(this).length}}
+            elements:{get(){return formList(this)}},
+            length:{get(){return formList(this).length}}
           });
           fp.checkValidity=function(){
             let valid=true;
-            for(const el of formControls(this))if(el.localName!=='button'&&!el.checkValidity())valid=false;
+            for(const el of formControls(this)){
+              const custom=componentInfo.get(el);
+              if(custom){if(custom.internals&&!custom.internals.checkValidity())valid=false}
+              else if(el.localName!=='button'&&!el.checkValidity())valid=false;
+            }
             return valid;
           };
           fp.reportValidity=fp.checkValidity;

@@ -6,7 +6,7 @@ internal sealed partial class PageScript
     // this layer does not implement URL resolution, navigation or element-specific default actions.
     private const string SemanticBindings = """
           class HTMLElement extends Element {
-            constructor() { super(); throw new TypeError('Illegal constructor'); }
+            constructor() { super(); return constructElement(new.target); }
           }
           // Some interfaces contribute identity without new members in this slice (e.g. span,
           // headings, and quote elements). URL-valued members such as quote.cite are deferred.
@@ -34,7 +34,10 @@ internal sealed partial class PageScript
               if(resetting.has(this))return;
               resetting.add(this);
               try{
-                if(this.dispatchEvent(new Event('reset',{bubbles:true,cancelable:true})))host.resetForm(idOf(this));
+                if(this.dispatchEvent(new Event('reset',{bubbles:true,cancelable:true}))){
+                  host.resetForm(idOf(this));
+                  for(const control of formControls(this))if(componentInfo.get(control)?.definition.form)react(control,'formResetCallback');
+                }
               }finally{resetting.delete(this)}
             }
           }
@@ -73,6 +76,7 @@ internal sealed partial class PageScript
             select: HTMLSelectElement, button: HTMLButtonElement
           });
           function elementPrototype(tag, id) {
+            if (host.exactCase(id)&&!host.svg(id)&&host.namespaceOf(id)!=='http://www.w3.org/1999/xhtml')return Element.prototype;
             if (host.svg(id)) return tag === 'svg' ? SVGSVGElement.prototype : SVGElement.prototype;
             // Other bootstrap classes may still be in their TDZ when this function is declared.
             if (tag === 'canvas') return HTMLCanvasElement.prototype;

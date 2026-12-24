@@ -10,6 +10,25 @@ internal enum BoxDisplay : byte
 {
     None, Inline, InlineBlock, InlineGrid, InlineFlex, Block, Flex, Grid, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell, FlowRoot
 }
+internal enum ObjectFit : byte { Fill, Contain, Cover, None, ScaleDown }
+internal readonly record struct ObjectPlacement(float Fx, float Fy, float X, float Y)
+{
+    internal static ObjectPlacement Center => new(.5f, .5f, 0, 0);
+    internal Rect Fit(Rect box, Size natural, ObjectFit fit)
+    {
+        if (natural.IsEmpty || fit == ObjectFit.Fill) return box;
+        float sx = box.Width / natural.Width, sy = box.Height / natural.Height;
+        float scale = fit switch
+        {
+            ObjectFit.Cover => Math.Max(sx, sy),
+            ObjectFit.None => 1,
+            ObjectFit.ScaleDown => Math.Min(1, Math.Min(sx, sy)),
+            _ => Math.Min(sx, sy)
+        };
+        float width = natural.Width * scale, height = natural.Height * scale;
+        return new(box.X + (box.Width - width) * Fx + X, box.Y + (box.Height - height) * Fy + Y, width, height);
+    }
+}
 internal enum FloatSide : byte { None, Left, Right, Both }
 internal enum BoxPosition : byte { Static, Relative, Absolute, Fixed, Sticky }
 
@@ -102,6 +121,13 @@ internal readonly record struct BoxStyle
     internal Color Foreground { get; init; } = Color.Black;
     internal Color Background { get; init; } = Color.Transparent;
     internal BoxShadow Shadow { get; init; }
+    internal bool WidthSpecified { get; init; }
+    internal bool HeightSpecified { get; init; }
+    internal ObjectFit Fit { get; init; }
+    internal ObjectPlacement Placement { get; init; } = ObjectPlacement.Center;
+    internal bool ImportantOpacity { get; init; }
+    internal bool ImportantTransform { get; init; }
+    internal bool HasTransform { get; init; }
     internal float Opacity { get; init; } = 1;
     internal float TranslateX { get; init; }
     internal float TranslateY { get; init; }

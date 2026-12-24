@@ -62,7 +62,62 @@ internal sealed partial class DomTree
     internal void SetChecked(int id, bool value)
     {
         if (Tag(id) is not ("input" or "option")) throw new ArgumentException("Expected input or option.", nameof(id));
+        if (At(id).Checked == value) return;
         At(id).Checked = value;
+        NotifyChoice(id);
+    }
+
+    internal bool IsEditable(int id) => Attribute(id,"disabled") == null && Attribute(id,"readonly") == null &&
+        (Tag(id) == "textarea" || Tag(id) == "input" && Attribute(id,"type")?.ToLowerInvariant() is
+            null or "" or "text" or "search" or "tel" or "url" or "email" or "password" or "number");
+
+    private void NotifyChoice(int id)
+    {
+        if (Tag(id) == "option")
+            while (id > 0 && Tag(id) != "select") id = Parent(id);
+        if (id > 0) FormValueChanged?.Invoke(id);
+    }
+
+    internal void ActivateChoice(int id)
+    {
+        if (Tag(id) != "input" || Attribute(id,"disabled") != null) return;
+        string? type = Attribute(id,"type")?.ToLowerInvariant();
+        if (type == "checkbox") SetChecked(id,!Checked(id));
+        if (type != "radio" || Checked(id)) return;
+        if (Attribute(id,"name") is { Length: > 0 } name)
+        {
+            int form = FormOwner(id);
+            int root = id;
+            while (Parent(root) >= 0) root = Parent(root);
+            for (int i=FirstChild(root); i>=0; i=NextWithin(root,i))
+                if (i!=id && Tag(i)=="input" && Attribute(i,"name")==name && Checked(i) &&
+                    string.Equals(Attribute(i,"type"),"radio",StringComparison.OrdinalIgnoreCase) && FormOwner(i)==form)
+                    SetChecked(i,false);
+        }
+        SetChecked(id,true);
+    }
+
+    internal IEnumerable<int> Options(int id)
+    {
+        for (int i=FirstChild(id);i>=0;i=NextWithin(id,i))
+            if (Tag(i)=="option" && !IsSvg(i)) yield return i;
+    }
+
+    internal bool OptionDisabled(int id) => Attribute(id,"disabled")!=null ||
+        Tag(Parent(id))=="optgroup" && Attribute(Parent(id),"disabled")!=null;
+
+    internal int SelectedOption(int id)
+    {
+        int first=-1,selected=-1;
+        bool dirty=false;
+        foreach (int option in Options(id))
+        {
+            if (first<0 && !OptionDisabled(option)) first=option;
+            if (Checked(option)) selected=option;
+            dirty |= SelectionDirty(option);
+        }
+        return selected>=0 || dirty || Attribute(id,"multiple")!=null || int.TryParse(Attribute(id,"size"),out int n) && n>1
+            ? selected : first;
     }
 
     internal int FormOwner(int id)
@@ -79,6 +134,31 @@ internal sealed partial class DomTree
         return -1;
     }
 
+    private readonly HashSet<int> _customControls = [];
+    private readonly Dictionary<int,HashSet<string>> _customStates = [];
+
+    internal void RegisterControl(int id)
+    {
+        if (IsElement(id) && Tag(id).Contains('-') && _customControls.Add(id)) _attributeRevision++;
+    }
+
+    internal bool HasCustomState(int id, string key) => _customStates.TryGetValue(id, out var states) && states.Contains(key);
+
+    internal void SetCustomState(int id, string key, bool enabled)
+    {
+        if (!IsElement(id) || !Tag(id).Contains('-') || key.Length > 128) throw new ArgumentException("Invalid custom state.");
+        if (!_customStates.TryGetValue(id, out var states))
+        {
+            if (!enabled) return;
+            _customStates[id] = states = new(StringComparer.Ordinal);
+        }
+        if (enabled && states.Count >= 128 && !states.Contains(key)) throw new InvalidOperationException("Custom state limit exceeded.");
+        if (!(enabled ? states.Add(key) : states.Remove(key))) return;
+        if (states.Count == 0) _customStates.Remove(id);
+        _attributeRevision++;
+        Changed?.Invoke(id, DomChange.Attribute, ":state");
+    }
+
     internal IEnumerable<int> FormControls(int form)
     {
         if (!Exists(form) || Tag(form) != "form") throw new ArgumentException("Expected a form element.", nameof(form));
@@ -86,7 +166,7 @@ internal sealed partial class DomTree
         if(Attribute(form,"id") is {Length:>0})
             while(Parent(root)>=0) root=Parent(root);
         for(int id=FirstChild(root); id>=0; id=NextWithin(root,id))
-            if(Tag(id) is "input" or "textarea" or "button" or "select" && !IsSvg(id) && FormOwner(id)==form)
+            if((Tag(id) is "input" or "textarea" or "button" or "select" || _customControls.Contains(id)) && !IsSvg(id) && FormOwner(id)==form)
                 yield return id;
     }
 
@@ -98,11 +178,12 @@ internal sealed partial class DomTree
             {
                 for(int option=FirstChild(id);option>=0;option=NextWithin(id,option))
                     if(Tag(option)=="option")At(option).Checked=null;
+                FormValueChanged?.Invoke(id);
             }
             else if (Tag(id) is "input" or "textarea")
             {
                 ref var node = ref At(id);
-                node.Checked = null;
+                if (node.Checked.HasValue) { node.Checked = null; NotifyChoice(id); }
                 node.FormSelectionStart = node.FormSelectionEnd = -1;
                 if (node.FormValue is { } value)
                 {

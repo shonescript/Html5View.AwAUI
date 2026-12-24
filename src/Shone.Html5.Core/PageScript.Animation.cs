@@ -25,9 +25,12 @@ internal sealed partial class LayoutTree
         if (_webEffects.Count==0 || !_webEffects.TryGetValue(id,out var value)) return style;
         return style with
         {
-            Opacity = float.IsFinite(value.Alpha) ? Math.Clamp(value.Alpha,0,1) : style.Opacity,
-            TranslateX = float.IsFinite(value.X) ? Math.Clamp(value.X,-1000000,1000000) : style.TranslateX,
-            TranslateY = float.IsFinite(value.Y) ? Math.Clamp(value.Y,-1000000,1000000) : style.TranslateY
+            Opacity = !style.ImportantOpacity && float.IsFinite(value.Alpha) ? Math.Clamp(value.Alpha,0,1) : style.Opacity,
+            TranslateX = !style.ImportantTransform && float.IsFinite(value.X) ? Math.Clamp(value.X,-1000000,1000000) : style.TranslateX,
+            HasTransform = style.HasTransform || !style.ImportantTransform && float.IsFinite(value.X),
+            TranslateXFraction = !style.ImportantTransform && float.IsFinite(value.X) ? 0 : style.TranslateXFraction,
+            TranslateYFraction = !style.ImportantTransform && float.IsFinite(value.Y) ? 0 : style.TranslateYFraction,
+            TranslateY = !style.ImportantTransform && float.IsFinite(value.Y) ? Math.Clamp(value.Y,-1000000,1000000) : style.TranslateY
         };
     }
 }
@@ -37,8 +40,54 @@ internal sealed partial class PageScript
     private const string WebAnimationBindings = """
           const animations=new Set(),timeline=Object.freeze({get currentTime(){return host.now()}});
           Object.defineProperty(doc,'timeline',{value:timeline});
-          doc.getAnimations=()=>Array.from(animations);
-          Element.prototype.getAnimations=function(){return doc.getAnimations().filter(a=>a.effect.target===this)};
+          const cssPlayback=new Map();
+          doc.getAnimations=()=>{
+            const active=new Set(),list=[];
+            for(const row of host.cssAnimations()){
+              const serial=row[0];
+              let item=cssPlayback.get(serial);
+              if(!item){item=new CSSAnimation(row);cssPlayback.set(serial,item)}
+              item._row=row;active.add(serial);list.push(item);
+            }
+            for(const [serial,item] of cssPlayback)if(!active.has(serial)){
+              item._row[4]='finished';cssPlayback.delete(serial);
+            }
+            return list.concat(Array.from(animations));
+          };
+          Element.prototype.getAnimations=function(options={}){
+            return doc.getAnimations().filter(a=>a.effect.target===this||options.subtree&&this.contains(a.effect.target));
+          };
+          class CSSAnimation extends EventTarget {
+            constructor(row){
+              super();this._row=row;
+              this.animationName=row[2];this.timeline=timeline;
+              this.effect={target:node(row[1]),getTiming:()=>this._timing(),
+                getComputedTiming:()=>timingAt(this._timing(),this.currentTime)};
+            }
+            _timing(){
+              const row=this._row;
+              return {duration:row[5],delay:row[6],iterations:row[7],fill:['none','forwards','backwards','both'][row[8]],
+                direction:['normal','reverse','alternate','alternate-reverse'][row[9]],easing:row[10]};
+            }
+            get currentTime(){doc.getAnimations();return this._row[3]}
+            get playState(){doc.getAnimations();return this._row[4]}
+          }
+          function timingAt(timing,localTime){
+            const {duration,iterations,delay,fill,direction,easing}=timing;
+            const activeDuration=duration===0?0:duration*iterations;
+            const endTime=Math.max(0,delay+activeDuration);
+            const after=localTime>=endTime;
+            let progress=null,currentIteration=null;
+            if(localTime!==null&&(localTime>=delay||fill==='both'||fill==='backwards')&&(!after||fill==='both'||fill==='forwards')){
+              const whole=after?iterations:duration?Math.max(0,(localTime-delay)/duration):0;
+              currentIteration=Number.isFinite(whole)?Math.floor(whole):0;
+              progress=Number.isFinite(whole)?whole-currentIteration:1;
+              if(after&&iterations>0&&progress===0){currentIteration--;progress=1}
+              if((direction==='reverse'||direction==='alternate-reverse')!==(direction.startsWith('alternate')&&currentIteration%2===1))progress=1-progress;
+              if(easing!=='linear')progress=host.ease(easing,progress);
+            }
+            return {...timing,activeDuration,endTime,localTime,progress,currentIteration};
+          }
           function keyPosition(text){
             if(text===undefined)return [NaN,NaN];
             if(text==='none')return [0,0];
@@ -53,7 +102,7 @@ internal sealed partial class PageScript
               const {duration=0,delay=0,iterations=1,direction='normal',fill='none',easing='linear'}=options;
               if(!Number.isFinite(+duration)||+duration<0||!Number.isFinite(+delay)||!(+iterations>=0)||
                  !['normal','reverse','alternate','alternate-reverse'].includes(direction)||
-                 !['none','auto','forwards','backwards','both'].includes(fill)||!['linear','ease','ease-in','ease-out','ease-in-out','step-start','step-end'].includes(easing))
+                 !['none','auto','forwards','backwards','both'].includes(fill)||!host.validEase(String(easing)))
                 throw new TypeError('Invalid timing');
               this.target=target;
               this._timing=Object.freeze({duration:+duration,delay:+delay,iterations:+iterations,direction,fill,easing});
@@ -65,56 +114,48 @@ internal sealed partial class PageScript
               }
               if(frames.length<2||frames.length>128)throw new TypeError('Expected 2 to 128 keyframes');
               let previous=0;
+              const offsets=frames.map(f=>f.offset==null?null:+f.offset);
+              offsets[0]??=0;offsets[offsets.length-1]??=1;
+              for(let start=0,i=1;i<offsets.length;i++){
+                if(offsets[i]===null)continue;
+                for(let k=start+1;k<i;k++)offsets[k]=offsets[start]+(offsets[i]-offsets[start])*(k-start)/(i-start);
+                start=i;
+              }
               this._frames=frames.map((f,i)=>{
-                const t=+(f.offset??i/(frames.length-1));
+                const t=offsets[i],curve=String(f.easing??'linear');
+                if(!host.validEase(curve))throw new TypeError('Invalid easing');
                 if(!(t>=previous&&t<=1)||f.opacity!==undefined&&!Number.isFinite(+f.opacity))throw new TypeError('Invalid keyframe');
                 previous=t;
-                return [t,+f.opacity,...keyPosition(f.transform)];
+                return [t,+f.opacity,...keyPosition(f.transform),curve,f.offset??null];
               });
-            this._animation=null;
+              this._animation=null;
             }
             getTiming(){return {...this._timing}}
             getKeyframes(){
               return this._frames.map(f=>{
-                const frame={offset:f[0],composite:'auto',easing:'linear'};
+                const frame={offset:f[5],computedOffset:f[0],composite:'auto',easing:f[4]};
                 if(Number.isFinite(f[1]))frame.opacity=f[1];
                 if(Number.isFinite(f[2])||Number.isFinite(f[3]))
                   frame.transform=`translate(${Number.isFinite(f[2])?f[2]:0}px, ${Number.isFinite(f[3])?f[3]:0}px)`;
                 return frame;
               });
             }
-            getComputedTiming(){
-              const timing=this._timing, localTime=this._animation?.currentTime??null;
-              const activeDuration=timing.duration*timing.iterations;
-              const endTime=Math.max(0,timing.delay+activeDuration);
-              let progress=null,currentIteration=null;
-              if(localTime!==null){
-                const activeTime=Math.max(0,Math.min(activeDuration,localTime-timing.delay));
-                if(timing.duration===0){progress=localTime<timing.delay?0:1;currentIteration=0}
-                else if(activeTime<activeDuration||activeDuration===Infinity){
-                  const overall=activeTime/timing.duration;
-                  currentIteration=Math.floor(overall);progress=overall-currentIteration;
-                  if(activeTime===activeDuration){currentIteration=Math.max(0,currentIteration-1);progress=1}
-                }else{currentIteration=Math.max(0,timing.iterations-1);progress=1}
-                if((timing.direction==='reverse'||timing.direction==='alternate'&&currentIteration%2===1||
-                    timing.direction==='alternate-reverse'&&currentIteration%2===0)&&progress!==null)progress=1-progress;
-              }
-              return {...timing,activeDuration,endTime,localTime,progress,currentIteration};
-            }
+            getComputedTiming(){return timingAt(this._timing,this._animation?.currentTime??null)}
             _sample(ms,output){
-              const {duration,delay,iterations,direction,fill,easing}=this._timing;
-              const end=duration===0?0:duration*iterations;
-              if(ms===null||ms<delay&&!['both','backwards'].includes(fill)||ms>=delay+end&&!['both','forwards'].includes(fill))return null;
-              const cycle=duration?Math.max(0,Math.min(iterations,(ms-delay)/duration)):1;
-              let i=Math.floor(cycle),t=cycle-i;
-              if(ms>=delay+end&&t===0){i--;t=1}
-              if((direction==='reverse'||direction==='alternate-reverse')!== (direction.startsWith('alternate')&&i%2===1))t=1-t;
-              if(easing!=='linear')t=host.ease(easing,t);
-              const frames=this._frames;
-              let j=1;
-              while(j<frames.length-1&&frames[j][0]<t)j++;
-              const a=frames[j-1],b=frames[j],p=b[0]===a[0]?1:Math.min(1,Math.max(0,(t-a[0])/(b[0]-a[0])));
-              for(let k=0;k<3;k++)output[k]=a[k+1]+(b[k+1]-a[k+1])*p;
+              const t=timingAt(this._timing,ms).progress;
+              if(t===null)return null;
+              for(let k=1;k<=3;k++){
+                let from=null,to=null;
+                for(const frame of this._frames){
+                  if(!Number.isFinite(frame[k]))continue;
+                  if(frame[0]<=t)from=frame;
+                  else{to=frame;break}
+                }
+                if(!from||!to){output[k-1]=(from??to)?.[k]??NaN;continue}
+                let p=(t-from[0])/(to[0]-from[0]);
+                if(from[4]!=='linear')p=host.ease(from[4],p);
+                output[k-1]=from[k]+(to[k]-from[k])*p;
+              }
               return output;
             }
           }
@@ -197,6 +238,6 @@ internal sealed partial class PageScript
           Element.prototype.animate=function(frames,options){
             const a=new Animation(new KeyframeEffect(this,frames,options));a.play();return a;
           };
-          Object.assign(globalThis,{Animation,KeyframeEffect});
+          Object.assign(globalThis,{Animation,CSSAnimation,KeyframeEffect});
         """;
 }

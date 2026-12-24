@@ -142,6 +142,7 @@ internal sealed partial class LayoutTree
                 bottom = Math.Max(bottom, end);
             }
             flow.Complete(y.Extent, bottom);
+            if (_dom.Scripting) flow.CaptureTracks(x, placement.Columns, y, placement.Rows);
             return naturalHeight;
         }
         finally

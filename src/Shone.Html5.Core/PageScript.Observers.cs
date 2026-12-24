@@ -98,6 +98,7 @@ internal sealed partial class PageScript
           // Only the journal decides whether a mutation occurred. At the return edge
           // of a DOM write, enqueue one job on Jaunt's existing Promise FIFO.
           function scheduleMutations(){
+            if(componentObserver)processReactions(componentObserver.takeRecords());
             if(!mutationQueued && host.mutationPending()){
               mutationQueued=true;
               enqueue(notifyMutations);
@@ -106,7 +107,7 @@ internal sealed partial class PageScript
           host.mutationFlush(scheduleMutations);
           const writeBindings=Object.create(null);
           function monitorWrites(enabled){
-            for(const key of ['setText','setAttr','setStyle','setHtml','insert','append','remove','activate','tableEdit','placePart']){
+            for(const key of ['setText','setAttr','setStyle','setHtml','setOuterHtml','markup','insert','append','remove','activate','tableEdit','placePart']){
               if(!enabled){host[key]=writeBindings[key];continue}
               const write=writeBindings[key]=host[key];
               host[key]=(...args)=>{try{return write(...args)}finally{scheduleMutations()}};

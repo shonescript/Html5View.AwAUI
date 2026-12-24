@@ -18,7 +18,7 @@ internal sealed partial class CssCascade
         BreakBefore, BreakAfter, BreakInside, MinWidth, MinHeight, MaxWidth, MaxHeight,
         TransitionProperty, TransitionDuration, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, BoxShadow,
         Image, AnimationName, AnimationDuration, AnimationIterations, AnimationFill,
-        AnimationDelay, AnimationDirection, AnimationTiming, Filter, Mask, Count
+        AnimationDelay, AnimationDirection, AnimationTiming, AnimationPlay, Filter, Mask, Fit, ObjectPosition, Count
     }
 
     private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression }
@@ -206,7 +206,7 @@ internal sealed partial class CssCascade
             "transition-property" => Property.TransitionProperty,
             "transition-duration" => Property.TransitionDuration,
             "opacity" => Property.Opacity,
-            "transform" => Property.Transform,
+            "transform" or "-webkit-transform" or "-moz-transform" or "-ms-transform" or "-o-transform" => Property.Transform,
             "overflow" or "overflow-y" => Property.Clip,
             "float" => Property.Float,
             "clear" => Property.Clear,
@@ -222,6 +222,8 @@ internal sealed partial class CssCascade
             "break-before" => Property.BreakBefore,
             "break-after" => Property.BreakAfter,
             "break-inside" => Property.BreakInside,
+            "object-fit" => Property.Fit,
+            "object-position" => Property.ObjectPosition,
             "box-sizing" => Property.BorderBox,
             "table-layout" => Property.FixedTable,
             "border-collapse" => Property.Collapse,
@@ -240,6 +242,17 @@ internal sealed partial class CssCascade
                     if (s is "currentcolor") value.Unit = Unit.CurrentColor;
                     else if (!TryColor(s, out value.Color)) return;
                     break;
+                case Property.Fit:
+                    value.Number = s switch
+                    {
+                        "fill" => (int)ObjectFit.Fill, "cover" => (int)ObjectFit.Cover, "contain" => (int)ObjectFit.Contain,
+                        "scale-down" => (int)ObjectFit.ScaleDown, "none" => (int)ObjectFit.None, _ => -1
+                    };
+                    if (value.Number < 0) return;
+                    break;
+                case Property.ObjectPosition:
+                    if (!ParseObjectPosition(s, ref value)) return;
+                    break;
                 case Property.BoxShadow:
                     if (!Shadow(s, out value)) return;
                     break;
@@ -250,6 +263,7 @@ internal sealed partial class CssCascade
                     if (!TransitionDuration(s, out value.Number)) return;
                     break;
                 case Property.Transform:
+                    if (s is "none") { value.Unit = Unit.Initial; break; }
                     if (!Translate(s, out value.Number, out value.Y, out value.FractionX, out value.FractionY)) return;
                     break;
                 case Property.Opacity:
@@ -1050,6 +1064,39 @@ internal sealed partial class CssCascade
             return !s.IsEmpty;
         }
         return false;
+    }
+
+    private static bool ParseObjectPosition(ReadOnlySpan<char> s, ref Declaration value)
+    {
+        int split = FindTopLevel(s, Whitespace);
+        var a = s[..split];
+        var b = s[split..].Trim();
+        if (b.IsEmpty) b = "center";
+        if (a is "top" or "bottom" || b is "left" or "right")
+        {
+            var temp = a;
+            a = b;
+            b = temp;
+        }
+        return Parse(a, true, out value.FractionX, out value.Number) && Parse(b, false, out value.FractionY, out value.Y);
+
+        static bool Parse(ReadOnlySpan<char> token, bool horizontal, out float fraction, out float offset)
+        {
+            offset = 0;
+            fraction = token switch
+            {
+                "center" => .5f, "left" when horizontal => 0, "top" when !horizontal => 0,
+                "right" when horizontal => 1, "bottom" when !horizontal => 1, _ => -1
+            };
+            if (fraction >= 0) return true;
+            fraction = 0;
+            if (token.EndsWith("%") && Number(token[..^1], out float percent))
+            {
+                fraction = Math.Clamp(percent / 100, -10000, 10000);
+                return true;
+            }
+            return token is "0" || token.EndsWith("px") && Number(token[..^2], out offset);
+        }
     }
 
     private static bool Translate(ReadOnlySpan<char> s, out float x, out float y, out float xFraction, out float yFraction)

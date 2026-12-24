@@ -106,9 +106,9 @@ internal sealed partial class LayoutTree
     {
         var style = _boxes[id].Style;
         if (style.WidthSize.Resolve(_boxes[id].Available) is { } cssWidth) return cssWidth;
-        if (Dimension(id, "width") is { } attrWidth) return attrWidth;
+        if (!style.WidthSpecified && Dimension(id, "width") is { } attrWidth) return attrWidth;
         var size = Natural(id);
-        float? height = style.HeightSize.Resolve(_boxes[id].AvailableHeight) ?? Dimension(id, "height");
+        float? height = style.HeightSize.Resolve(_boxes[id].AvailableHeight) ?? (style.HeightSpecified ? null : Dimension(id, "height"));
         if (height is > 0 && size is { Width: > 0, Height: > 0 }) return height.Value * size.Width / size.Height;
         return size.Width > 0 ? size.Width : Alt(id)?.Width ?? 0;
     }
@@ -146,7 +146,16 @@ internal sealed partial class LayoutTree
         else if (_images.TryGetValue(id, out var image))
         {
             Published?.Invoke(image);
-            dc.DrawImage(image, inner);
+            var style = _boxes[id].Style;
+            var dest = style.Placement.Fit(inner, Natural(id), style.Fit);
+            if (dest == inner) dc.DrawImage(image, inner);
+            else
+            {
+                dc.Save();
+                dc.ClipRect(inner);
+                dc.DrawImage(image, dest);
+                dc.Restore();
+            }
         }
         else if (Alt(id) is { } layout)
         {

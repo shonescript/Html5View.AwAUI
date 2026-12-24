@@ -43,6 +43,18 @@ internal sealed partial class PageScript
     }
 
     private const string SelectionBindings = """
+          function focusElement(next){
+            const old=node(host.active());
+            if(old===next||!host.focus(next?idOf(next):-1))return;
+            if(old){
+              old.dispatchEvent(new FocusEvent('blur',{relatedTarget:next}));
+              old.dispatchEvent(new FocusEvent('focusout',{relatedTarget:next,bubbles:true}));
+            }
+            if(next&&host.active()===idOf(next)){
+              next.dispatchEvent(new FocusEvent('focus',{relatedTarget:old}));
+              next.dispatchEvent(new FocusEvent('focusin',{relatedTarget:old,bubbles:true}));
+            }
+          }
           const rangeIds=new WeakMap(), ranges=new Map();
           function rangeId(r) {
             const id=rangeIds.get(r);

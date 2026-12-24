@@ -29,18 +29,26 @@ internal sealed partial class PageScript
             get innerHTML(){return host.html(idOf(this))}
             set innerHTML(value){host.setHtml(idOf(this),String(value??''))}
           }
+          function registerRoot(owner,id,mode,declarative){
+            const root=node(id);
+            Object.setPrototypeOf(root,ShadowRoot.prototype);
+            shadowInfo.set(root,{host:owner,mode,declarative});shadowRoots.set(owner,root);
+            hasShadow=true;
+            watchSlots(owner,root);
+            observeComponents(root);
+            return root;
+          }
+          host.receiveRoot((owner,id,mode)=>registerRoot(node(owner),id,mode,true));
           Element.prototype.attachShadow=function(options){
             const mode=options?.mode;
             if(mode!=='open'&&mode!=='closed')throw new TypeError('Invalid shadow mode');
-            if(shadowRoots.has(this)||!(this instanceof HTMLElement)||!this.localName.includes('-')&&
-              !['article','aside','blockquote','body','div','footer','h1','h2','h3','h4','h5','h6','header','main','nav','p','section','span'].includes(this.localName))
-              throw new DOMException('Unsupported shadow host','NotSupportedError');
-            const root=node(host.attachShadow(idOf(this)));
-            Object.setPrototypeOf(root,ShadowRoot.prototype);
-            shadowInfo.set(root,{host:this,mode});shadowRoots.set(this,root);
-            hasShadow=true;
-            watchSlots(this,root);
-            return root;
+            const existing=shadowRoots.get(this);
+            if(existing&&existing.mode===mode&&shadowInfo.get(existing).declarative){
+              shadowInfo.get(existing).declarative=false;
+              existing.replaceChildren();return existing;
+            }
+            if(existing||!host.canHostShadow(idOf(this)))throw new DOMException('Unsupported shadow host','NotSupportedError');
+            return registerRoot(this,host.attachShadow(idOf(this)),mode,false);
           };
           Object.defineProperty(Element.prototype,'shadowRoot',{get(){
             const root=shadowRoots.get(this);return root?.mode==='open'?root:null;

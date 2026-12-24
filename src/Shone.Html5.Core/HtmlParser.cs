@@ -22,7 +22,7 @@ internal sealed partial class DomTree
     {
         html = NormalizeInput(html);
         if (LooksLikeDocNodes(html, trustedDocumentNodes)) html = JauntToHtml(html, trustedDocumentNodes);
-        var tree = new DomTree();
+        var tree = new DomTree { Scripting = pauseForScripts };
         html = NormalizeInput(html);
         if (document && html is ['\uFEFF', ..]) html = html[1..];
         var parser = new HtmlParser(tree, html, document);
@@ -38,8 +38,12 @@ internal sealed partial class DomTree
         return input.Contains('\0') ? input.Replace('\0', '\ufffd') : input;
     }
 
+    internal bool Scripting { get; private set; }
+    internal int CurrentScript { get; private set; } = -1;
+    internal void WriteMarkup(string markup) => _parser?.Write(markup);
     internal void ContinueAfterScript()
     {
+        CurrentScript = -1;
         if (_parser != null && !_parser.Read(true)) _parser = null;
     }
 
@@ -132,12 +136,31 @@ internal sealed partial class DomTree
             return (_root, -1);
         }
 
+        private StringBuilder? _writes;
+        private int _written, _writeTurns;
+        internal void Write(string markup)
+        {
+            if (markup.Length == 0) return;
+            if (_writeTurns >= 64 || markup.Length > (1 << 20) - _written || markup.Length > (16 << 20) - html.Length - (_writes?.Length ?? 0))
+                throw new InvalidOperationException("Document write budget exceeded.");
+            _written += markup.Length;
+            (_writes ??= new()).Append(markup);
+        }
+
         internal bool Read(bool pause)
         {
             if (_root != 0 && (IsRaw(context) || context is "textarea" or "title"))
             {
                 AddText(IsRaw(context) ? html : Decode(0, html.Length));
                 return false;
+            }
+            // Re-enter the same tokenizer at the saved insertion point. A nested
+            // classic script pauses the stream and shares the document's quota.
+            if (_writes is { Length: > 0 })
+            {
+                html = html.Insert(_pos, NormalizeInput(_writes.ToString()));
+                _writes.Clear();
+                _writeTurns++;
             }
             int prior = _scripts?.Count ?? 0;
             bool paused = false;
@@ -153,12 +176,12 @@ internal sealed partial class DomTree
                 }
                 else if (html[_pos + 1] is '!' or '?')
                 {
-                    if (document && _html < 0 && tree.Doctype < 0 && Remaining.StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase))
+                    if (document && _html < 0 && tree.ChildWithTag(_root, "#doctype") < 0 && Remaining.StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase))
                     {
                         var declaration = Remaining[9..].TrimStart(" \t\n\r\f");
                         if (declaration.Length > 4 && declaration[..4].Equals("html", StringComparison.OrdinalIgnoreCase) &&
                             (declaration[4] == '>' || IsSpace(declaration[4])))
-                            tree.AppendParsed(0, tree.Add("#doctype", null));
+                            tree.AppendParsed(_root, tree.Add("#doctype", null));
                     }
                     SkipToEnd();
                 }
@@ -310,7 +333,7 @@ internal sealed partial class DomTree
 
         private void EnsureHead()
         {
-            if (_html < 0) _html = Insert(0, "html");
+            if (_html < 0) _html = Insert(_root, "html");
             if (_head < 0) _parent = _head = Insert(_html, "head");
         }
 
@@ -330,13 +353,13 @@ internal sealed partial class DomTree
         {
             if (tag == "html")
             {
-                if (_html < 0) _parent = _html = Insert(0, tag, count);
+                if (_html < 0) _parent = _html = Insert(_root, tag, count);
                 else Merge(_html, count);
                 return true;
             }
             if (tag == "head")
             {
-                if (_html < 0) _html = Insert(0, "html");
+                if (_html < 0) _html = Insert(_root, "html");
                 if (_head < 0) _parent = _head = Insert(_html, tag, count);
                 return true;
             }
@@ -349,7 +372,7 @@ internal sealed partial class DomTree
             if (_body < 0)
             {
                 if (tag is "base" or "link" or "meta" or "script" or "style" or "template" or "noframes" ||
-                    !_headClosed && tag is "title" or "noscript")
+                    !_headClosed && (tag == "title" || tag == "noscript" && tree.Scripting && _root == 0))
                 {
                     EnsureHead();
                     _parent = _head;
@@ -534,6 +557,21 @@ internal sealed partial class DomTree
             else if ((_root != 0 || InTemplate) && tag is "html" or "head" or "body") return;
             if ((_mode != Mode.Body || tag[0] is 'c' or 't') && TableStart(tag, count)) return;
             Prepare(tag);
+            if (tag == "template" && document && _root == 0 && !tree.IsShadowHost(_parent) && tree.CanHostShadow(_parent) &&
+                (!InTemplate || tree.ShadowScope(_parent) >= 0))
+            {
+                for (int a = 0; a < count; a++)
+                {
+                    if (_attrs[a].Name != "shadowrootmode") continue;
+                    string mode = _attrs[a].Value.ToLowerInvariant();
+                    if (mode is not ("open" or "closed")) break;
+                    int shadow = tree.AttachShadow(_parent);
+                    tree.DeclaredRoots.Add((shadow, _parent, mode));
+                    (_templates ??= new()).Push(_depth);
+                    PushMode(shadow, Mode.Template);
+                    return;
+                }
+            }
             int id = InsertOrdinary(tag, count);
             if (IsVoid(tag) || tag == "svg" && _selfClosing) return;
             if (tag == "table") { PushMode(id, Mode.Table); return; }
@@ -547,7 +585,7 @@ internal sealed partial class DomTree
                 return;
             }
             if (tag is "pre" or "listing" or "textarea" && _pos < html.Length && html[_pos] == '\n') ++_pos;
-            if (IsRaw(tag) || tag is "title" or "textarea") ReadRaw(id, tag);
+            if (IsRaw(tag) && (tag != "noscript" || tree.Scripting && _root == 0) || tag is "title" or "textarea") ReadRaw(id, tag);
             else Push(id);
         }
 
@@ -760,7 +798,7 @@ internal sealed partial class DomTree
             {
                 _styles ??= new StringBuilder();
                 if (_styles.Length != 0) _styles.Append('\n');
-                _styles.Append(text);
+                tree.AppendSheet(_styles, id, text);
             }
             else if (tag == "script" && closed && tree.Attribute(id,"src") == null &&
                 string.Equals(tree.Attribute(id,"type")?.Trim(), "module", StringComparison.OrdinalIgnoreCase))
@@ -771,6 +809,7 @@ internal sealed partial class DomTree
             else if (tag is "script" or "js" && closed && IsInlineClassic(id))
             {
                 if (_scripts?.Count >= 1024) throw new InvalidOperationException("Inline script count exceeded.");
+                if (tree.Scripting) tree.CurrentScript = id;
                 (_scripts ??= []).Add(text);
             }
         }

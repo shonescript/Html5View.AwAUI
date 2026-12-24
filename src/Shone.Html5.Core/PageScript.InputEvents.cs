@@ -12,7 +12,30 @@ internal sealed partial class PageScript
               });
             }
           }
-          class MouseEvent extends Event {
+          for(const [name,value] of Object.entries({NONE:0,CAPTURING_PHASE:1,AT_TARGET:2,BUBBLING_PHASE:3})){
+            Object.defineProperty(Event,name,{value,enumerable:true});
+            Object.defineProperty(Event.prototype,name,{value,enumerable:true});
+          }
+          class UIEvent extends Event {
+            constructor(type,init={}){super(type,init);this.view=init.view??null;this.detail=init.detail|0}
+          }
+          class FocusEvent extends UIEvent {
+            constructor(type,init={}){super(type,init);this.relatedTarget=init.relatedTarget??null}
+          }
+          class KeyboardEvent extends UIEvent {
+            constructor(type,init={}){
+              super(type,init);this.key=String(init.key??'');this.code=String(init.code??'');this.location=init.location>>>0;
+              for(const k of ['repeat','isComposing','altKey','ctrlKey','shiftKey','metaKey'])this[k]=!!init[k];
+            }
+            getModifierState(key){return MouseEvent.prototype.getModifierState.call(this,key)}
+          }
+          class InputEvent extends UIEvent {
+            constructor(type,init={}){
+              super(type,init);this.inputType=String(init.inputType??'');this.data=init.data==null?null:String(init.data);
+              this.isComposing=!!init.isComposing;this.dataTransfer=init.dataTransfer??null;
+            }
+          }
+          class MouseEvent extends UIEvent {
             constructor(type,init={}) {
               super(type,init);
               this.view=init.view??null;this.relatedTarget=init.relatedTarget??null;
@@ -40,13 +63,32 @@ internal sealed partial class PageScript
               trustedEvents.delete(this);
             }
           }
+          class WheelEvent extends MouseEvent {
+            constructor(type,init={}){
+              super(type,init);this.deltaMode=init.deltaMode>>>0;
+              for(const k of ['deltaX','deltaY','deltaZ'])this[k]=Number(init[k]??0);
+            }
+          }
+          class PointerEvent extends MouseEvent {
+            constructor(type,init={}){
+              super(type,init);this.pointerId=init.pointerId|0;this.pointerType=String(init.pointerType??'');
+              this.isPrimary=!!init.isPrimary;this.pressure=Number(init.pressure??0);
+              this.width=Number(init.width??1);this.height=Number(init.height??1);
+            }
+          }
           Document.prototype.createEvent=function(name){
             switch(semanticString(name).toLowerCase()){
+              case 'uievents':case 'uievent':return new UIEvent('');
+              case 'keyboardevent':return new KeyboardEvent('');
+              case 'focusevent':return new FocusEvent('');
+              case 'customevent':return new CustomEvent('');
+              case 'errorevent':return new ErrorEvent('');
+              case 'messageevent':return new MessageEvent('');
               case 'mouseevent':case 'mouseevents':return new MouseEvent('');
               case 'event':case 'events':case 'htmlevents':return new Event('');
               default:throw new DOMException('Unsupported event interface','NotSupportedError');
             }
           };
-          Object.assign(globalThis,{ErrorEvent,MouseEvent});
+          Object.assign(globalThis,{ErrorEvent,MouseEvent,UIEvent,FocusEvent,KeyboardEvent,InputEvent,WheelEvent,PointerEvent});
         """;
 }

@@ -52,6 +52,7 @@ internal sealed partial class DomTree
     {
         Add("#document", null);
         At(0).Connected = true;
+        Changed += TrackSheetSource;
     }
 
     internal event Action<int, DomChange, string?>? Changed;
@@ -69,9 +70,10 @@ internal sealed partial class DomTree
             while (p > 0 && Tag(p) != "template") p = Parent(p);
             if (p > 0) continue;
             if (result.Length > 0) result.Append('\n');
-            result.Append(TextContent(id));
+            AppendSheet(result, id, TextContent(id));
             if (result.Length > 2_097_152) throw new InvalidOperationException("Stylesheet budget exceeded.");
         }
+        AppendAdopted(result, 0);
         StyleText = result.ToString();
     }
     internal int Count { get; private set; }
@@ -131,7 +133,7 @@ internal sealed partial class DomTree
         ref readonly var node = ref At(id);
         if (node.Attributes is not { } attributes) return null;
         foreach (var attr in attributes)
-            if (attr.Name == name || !node.Svg && string.Equals(attr.Name, name, StringComparison.OrdinalIgnoreCase)) return attr.Value;
+            if (attr.Name == name || !ExactCase(id) && string.Equals(attr.Name, name, StringComparison.OrdinalIgnoreCase)) return attr.Value;
         return null;
     }
 
@@ -149,6 +151,7 @@ internal sealed partial class DomTree
             ref var x = ref At(a);
             ref var y = ref At(b);
             if (x.Tag != y.Tag || x.Svg != y.Svg || x.Text != y.Text ||
+                _qualified.GetValueOrDefault(a) != _qualified.GetValueOrDefault(b) ||
                 x.Depth - At(left).Depth != y.Depth - At(right).Depth ||
                 (x.Attributes?.Length ?? 0) != (y.Attributes?.Length ?? 0)) return false;
             if (x.Attributes != null)
@@ -166,7 +169,7 @@ internal sealed partial class DomTree
         ref var node = ref At(id);
         var attributes = node.Attributes ?? [];
         int index = 0;
-        var comparison = node.Svg ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var comparison = ExactCase(id) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         while (index < attributes.Length && !string.Equals(attributes[index].Name, name, comparison)) index++;
         bool adding = index == attributes.Length;
         string? previous = adding ? null : attributes[index].Value;
@@ -183,7 +186,7 @@ internal sealed partial class DomTree
         }
         if (adding && (attributes.Length >= MaxAttributesPerElement || _attributeCount >= MaxAttributes))
             throw new InvalidOperationException("DOM attribute budget exceeded.");
-        if (adding && node.Svg)
+        if (adding && ExactCase(id))
         {
             if (name.Length > MaxNameChars - _nameChars) throw new InvalidOperationException("DOM name budget exceeded.");
             _nameChars += name.Length;
@@ -192,6 +195,7 @@ internal sealed partial class DomTree
         ReserveValues((value?.Length ?? 0) - (previous?.Length ?? 0));
         if (value is null)
         {
+            _attributeNamespaces.Remove((id,name));
             Array.Copy(attributes, index + 1, attributes, index, attributes.Length - index - 1);
             Array.Resize(ref attributes, attributes.Length - 1);
             _attributeCount--;
@@ -210,6 +214,8 @@ internal sealed partial class DomTree
         Mutations?.Attribute(id, name, previous);
         if (!node.Connected && !node.Svg && (node.Tag == "img" && name is "src" or "srcset" or "sizes" || node.Tag == "canvas" && name is "width" or "height"))
             node.PendingResource = true;
+        if (name == "name" && node.Connected && node.Tag is "form" or "iframe" or "img" or "embed" or "object")
+            QueueWindowKey(value);
         if (name == "id" && node.Connected)
         {
             Unindex(id, previous);
@@ -234,8 +240,29 @@ internal sealed partial class DomTree
 
     // Only connected elements participate. Duplicate IDs form an intrusive list;
     // their tree order is decided on lookup, not by touching unrelated siblings.
+    private HashSet<string>? _windowKeys;
+    internal bool HasWindowKeys => _windowKeys is { Count: > 0 };
+    internal string[] TakeWindowKeys()
+    {
+        if (!HasWindowKeys) return [];
+        var keys = _windowKeys!.ToArray();
+        _windowKeys!.Clear();
+        return keys;
+    }
+
+    private void QueueWindowKey(string? key)
+    {
+        if (Scripting && key is { Length: > 0 and <= 256 } && _windowKeys?.Count is not >= 4096)
+            (_windowKeys ??= new(StringComparer.Ordinal)).Add(key);
+    }
+
     private void Index(int id, string? key)
     {
+        if (Scripting)
+        {
+            QueueWindowKey(key);
+            if (Tag(id) is "form" or "iframe" or "img" or "embed" or "object") QueueWindowKey(Attribute(id,"name"));
+        }
         if (string.IsNullOrEmpty(key)) return;
         if (_ids.TryGetValue(key, out int head))
         {
@@ -376,7 +403,7 @@ internal sealed partial class DomTree
 
     internal void InsertBefore(int parent, int child, int before)
     {
-        if (!Exists(parent) || At(parent).Text != null || Tag(parent) == "#doctype" || !Exists(child) || child == 0)
+        if (!Exists(parent) || At(parent).Text != null || Tag(parent) == "#doctype" || !Exists(child) || Tag(child) == "#document")
             throw new ArgumentException("Invalid parent or child.");
         if (before != -1 && Parent(before) != parent) throw new ArgumentException("Invalid reference child.");
         if (HasShadow) ValidateShadowInsertion(parent,child);
@@ -385,7 +412,7 @@ internal sealed partial class DomTree
             Transfer(parent, child, replace: false, before);
             return;
         }
-        if (Tag(child) == "#doctype" && parent != 0)
+        if (Tag(child) == "#doctype" && Tag(parent) != "#document")
             throw new InvalidOperationException("Invalid document type placement.");
         if (_templates != null) CheckAncestry(parent, child);
         int old = At(child).Parent;
@@ -455,6 +482,11 @@ internal sealed partial class DomTree
     {
         ref var node = ref At(child);
         int previousParent = node.Parent;
+        if (_documents.Count != 0)
+        {
+            if (parent < 0 && DocumentOwner(child) is > 0 and var owner) _detachedOwners[child] = owner;
+            else _detachedOwners.Remove(child);
+        }
         if (node.Parent >= 0)
         {
             if (_ranges != null || Selected != null) AdjustRanges(node.Parent, removed: child);

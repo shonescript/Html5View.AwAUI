@@ -54,12 +54,15 @@ internal sealed partial class PageScript
     }
 
     private const string TreeBindings = """
-          class Text extends Node {
+          class CharacterData extends Node {}
+          class Text extends CharacterData {
+            constructor(data=''){super();return doc.createTextNode(String(data))}
             get data() { return this.textContent; }
             set data(v) { this.textContent = v; }
             get length() { return this.data.length; }
           }
-          class Comment extends Node {
+          class Comment extends CharacterData {
+            constructor(data=''){super();return doc.createComment(String(data))}
             get data() { return this.textContent; }
             set data(v) { this.textContent = v; }
             get length() { return this.data.length; }
@@ -70,6 +73,7 @@ internal sealed partial class PageScript
             set textContent(value) {}
           }
           class DocumentFragment extends Node {
+            constructor(){super();return doc.createDocumentFragment()}
             getElementById(id) { return node(host.scopedId(idOf(this), String(id))); }
           }
           function characterOffset(text, index) {
@@ -91,7 +95,7 @@ internal sealed partial class PageScript
             appendData(value) { this.data+=String(value); }
           });
           Text.prototype.splitText=function(index) {
-            const i=characterOffset(this,index), rest=doc.createTextNode(this.data.slice(i));
+            const i=characterOffset(this,index), rest=this.ownerDocument.createTextNode(this.data.slice(i));
             if(this.parentNode)this.parentNode.insertBefore(rest,this.nextSibling);
             this.data=this.data.slice(0,i);
             return rest;
@@ -163,20 +167,32 @@ internal sealed partial class PageScript
           semanticTypes.title = HTMLTitleElement;
           class Document extends Node {
             get readyState() { return readyState; }
-            getElementById(id) { return node(host.byId(String(id))); }
-            createElement(tag) { return node(host.element(String(tag).toLowerCase())); }
-            createElementNS(ns, tag) {
-              if (ns === 'http://www.w3.org/2000/svg') return node(host.svgElement(String(tag)));
-              if (ns === 'http://www.w3.org/1999/xhtml') return this.createElement(tag);
-              throw new DOMException('Unsupported namespace','NotSupportedError');
+            get currentScript(){return this===doc?node(host.currentScript()):null}
+            write(...values){
+              const markup=values.map(semanticString).join('');
+              if(this===doc)host.write(markup);
+              else if(this.body)this.body.insertAdjacentHTML('beforeend',markup);
             }
-            createTextNode(text) { return node(host.textNode(String(text))); }
-            createComment(text) { return node(host.comment(String(text))); }
-            createDocumentFragment() { return node(host.fragment()); }
-            get body() { return node(host.body()); }
-            get head() { return node(host.head()); }
-            get documentElement() { return node(host.root()); }
-            get doctype() { return node(host.doctype()); }
+            writeln(...values){this.write(...values,'\n')}
+            getElementById(id){return node(this===doc?host.byId(String(id)):host.scopedId(idOf(this),String(id)))}
+            createElement(tag){
+              if(this instanceof XMLDocument)return this.createElementNS(null,tag);
+              const el=ownedNode(this,host.element(String(tag).toLowerCase()));
+              if(this===doc)upgradeElement(el);
+              return el;
+            }
+            createElementNS(ns,tag){
+              const name=attributeName(String(tag),ns||null,true);
+              if(ns==='http://www.w3.org/1999/xhtml'&&!(this instanceof XMLDocument)&&!name.prefix)return this.createElement(tag);
+              return ownedNode(this,host.qualifiedElement(ns||'',name.name));
+            }
+            createTextNode(text){return ownedNode(this,host.textNode(String(text)))}
+            createComment(text){return ownedNode(this,host.comment(String(text)))}
+            createDocumentFragment(){return ownedNode(this,host.fragment())}
+            get body(){return this===doc?node(host.body()):this instanceof XMLDocument?null:this.querySelector('body')}
+            get head(){return this===doc?node(host.head()):this instanceof XMLDocument?null:this.querySelector('head')}
+            get documentElement(){return this===doc?node(host.root()):this.firstElementChild}
+            get doctype(){return this===doc?node(host.doctype()):Array.from(this.childNodes).find(n=>n.nodeType===10)??null}
             get textContent() { return null; }
             set textContent(value) {}
             get title() {
@@ -197,36 +213,59 @@ internal sealed partial class PageScript
           // Cache handles, not wrappers. Live lists refresh lazily after a structural change;
           // querySelectorAll always captures a static tree-order snapshot.
           const classes = new WeakMap(), dataMaps = new WeakMap();
-          function tokenList(el) {
-            const read = () => [...new Set(el.className.split(/[ \r\n\t\f]+/).filter(Boolean))];
-            function checked(tokens) {
-              const names = tokens.map(String);
-              for(const name of names) {
-                if (!name) throw new DOMException('Empty token','SyntaxError');
-                if (/[ \r\n\t\f]/.test(name)) throw new DOMException('Whitespace','InvalidCharacterError');
-              }
-              return names;
+          const tokenSources=new WeakMap(),relations=new WeakMap();
+          function checkedTokens(tokens){
+            const names=tokens.map(semanticString);
+            for(const name of names){
+              if(!name)throw new DOMException('Empty token','SyntaxError');
+              if(/[ \r\n\f\t]/.test(name))throw new DOMException('Whitespace','InvalidCharacterError');
             }
-            return new Proxy({
-              get length(){return read().length},
-              get value(){return el.className},
-              set value(v){el.className=v},
-              toString(){return el.className},
-              item(i){return read()[i>>>0]??null},
-              contains(name){return read().includes(String(name))},
-              add(...tokens){el.className=[...new Set([...read(),...checked(tokens)])].join(' ')},
-              remove(...tokens){const drop=checked(tokens);el.className=read().filter(n=>!drop.includes(n)).join(' ')},
-              toggle(token,force) {
-                const [key]=checked([token]), has=this.contains(key);
-                const next=force===undefined?!has:!!force;
-                if (has!==next) next?this.add(key):this.remove(key);
-                return next;
-              },
-              [Symbol.iterator](){return read()[Symbol.iterator]()}
-            },{get(target,key,receiver){
-              return typeof key==='string' && String(key>>>0)===key ? read()[key] : Reflect.get(target,key,receiver);
-            }});
+            return names;
           }
+          function tokensOf(list){return [...new Set(list.value.split(/[ \r\n\f\t]+/).filter(Boolean))]}
+          class DOMTokenList {
+            constructor(){throw new TypeError('Illegal constructor')}
+            get length(){return tokensOf(this).length}
+            get value(){const {el,key}=tokenSources.get(this);return el.getAttribute(key)??''}
+            set value(v){const {el,key}=tokenSources.get(this);el.setAttribute(key,semanticString(v))}
+            toString(){return this.value}
+            item(i){return tokensOf(this)[i>>>0]??null}
+            contains(key){return tokensOf(this).includes(semanticString(key))}
+            add(...tokens){this.value=[...new Set([...tokensOf(this),...checkedTokens(tokens)])].join(' ')}
+            remove(...tokens){const removed=new Set(checkedTokens(tokens));this.value=tokensOf(this).filter(t=>!removed.has(t)).join(' ')}
+            replace(oldToken,newToken){
+              const [old,next]=checkedTokens([oldToken,newToken]),tokens=tokensOf(this);
+              if(!tokens.includes(old))return false;
+              this.value=[...new Set(tokens.map(t=>t===old?next:t))].join(' ');
+              return true;
+            }
+            toggle(token,force){
+              const [key]=checkedTokens([token]),has=this.contains(key);
+              const next=force===undefined?!has:!!force;
+              if(has!==next)next?this.add(key):this.remove(key);
+              return next;
+            }
+            forEach(callback,self){Array.prototype.forEach.call(this,callback,self)}
+            values(){return tokensOf(this).values()}
+            keys(){return tokensOf(this).keys()}
+            entries(){return tokensOf(this).entries()}
+            [Symbol.iterator](){return this.values()}
+          }
+          function tokenList(el,key='class'){
+            const list=new Proxy(Object.create(DOMTokenList.prototype),{
+              get(target,name,receiver){
+                if(typeof name==='string'&&String(name>>>0)===name)return tokensOf(receiver)[name];
+                return Reflect.get(target,name,receiver);
+              },
+              has(target,name){return name in target||typeof name==='string'&&String(name>>>0)===name&&(name>>>0)<list.length}
+            });
+            tokenSources.set(list,{el,key});return list;
+          }
+          Object.defineProperty(HTMLAnchorElement.prototype,'relList',{get(){
+            if(!relations.has(this))relations.set(this,tokenList(this,'rel'));
+            return relations.get(this);
+          }});
+          Object.assign(globalThis,{DOMTokenList,CharacterData});
           function dataAttributes(el) {
             const name = key => 'data-'+key.replace(/[A-Z]/g, x=>'-'+x.toLowerCase());
             return new Proxy(Object.create(null),{
@@ -235,6 +274,10 @@ internal sealed partial class PageScript
                 if(typeof key!=='string')return false;
                 if(/-[a-z]/.test(key))throw new DOMException('Invalid key','SyntaxError');
                 el.setAttribute(name(key),String(v));return true;
+              },
+              ownKeys(){return el.getAttributeNames().filter(k=>k.startsWith('data-')).map(k=>k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase()))},
+              getOwnPropertyDescriptor(_,key){
+                if(typeof key==='string'&&el.hasAttribute(name(key)))return {value:el.getAttribute(name(key)),writable:true,enumerable:true,configurable:true};
               },
               has(_,key){return typeof key==='string'&&el.hasAttribute(name(key))},
               deleteProperty(_,key){if(typeof key==='string')el.removeAttribute(name(key));return true}
@@ -255,17 +298,7 @@ internal sealed partial class PageScript
               }
               return data;
             }
-            return new Proxy({
-              get length() { return read().length; },
-              item(index) { const id = read()[index >>> 0]; return id === undefined ? null : node(id); },
-              *[Symbol.iterator]() { for (let i = 0; i < read().length; ++i) yield node(read()[i]); },
-              forEach(callback, self) { let i = 0; for (const entry of this) callback.call(self, entry, i++, this); }
-            }, {get(target, key, receiver) {
-              if (typeof key === 'string' && String(key >>> 0) === key) {
-                const id = read()[key]; return id === undefined ? undefined : node(id);
-              }
-              return Reflect.get(target, key, receiver);
-            }});
+            return collectionView(read,selector!==null||!elements);
           }
           function childrenOf(parent, elements) {
             const lists = elements ? elementLists : childLists;

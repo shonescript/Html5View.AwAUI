@@ -135,6 +135,7 @@ public sealed partial class HtmlDocument : IDisposable
                 _script?.DispatchInput("resize", -1);
             }
             _layout.Ensure();
+            PromoteImages();
             UpdateEmbedded(text);
             return;
         }
@@ -154,7 +155,7 @@ public sealed partial class HtmlDocument : IDisposable
             _dom.FormValueChanged += OnFormValueChanged;
             _dom.SelectionChanged += SelectionChanged;
             Tree.Scrolled += OnScroll;
-            Tree.FocusChanged += Request;
+            Tree.FocusChanged += OnFocusChanged;
             _dom.ResourceConnected += InitializeResource;
             for (int i = 1; i < _dom.Count; i++)
                 if (_dom.Connected(i) && _dom.Tag(i) is "canvas" or "img") InitializeResource(i);
@@ -198,6 +199,8 @@ public sealed partial class HtmlDocument : IDisposable
             SendImageRequests();
             SampleSvg();
             Tree.Ensure();
+            PromoteImages();
+            SendImageRequests();
             UpdateEmbedded(text);
             _canvas.Commit();
             CollectImages();
@@ -228,10 +231,13 @@ public sealed partial class HtmlDocument : IDisposable
             if (change == DomChange.Attribute && _dom.Tag(id) == "canvas" && name is "width" or "height") _dom.PrepareCanvas(id);
             return;
         }
+        if (change == DomChange.Children && _dom.Tag(id) == "picture") RefreshPicture(id);
         if (change == DomChange.Attribute)
         {
+            if (_dom.Tag(id) == "source" && _dom.Tag(_dom.Parent(id)) == "picture" && name is "srcset" or "sizes" or "media" or "type")
+                RefreshPicture(_dom.Parent(id));
             if (_dom.Tag(id) == "canvas" && name is "width" or "height") ResizeCanvas(id);
-            if (_dom.Tag(id) == "img" && name is "src" or "srcset" or "sizes") UpdateSource(id);
+            if (_dom.Tag(id) == "img" && name is "src" or "srcset" or "sizes" or "loading") UpdateSource(id);
         }
         Request();
     }
@@ -284,6 +290,12 @@ public sealed partial class HtmlDocument : IDisposable
         Tree.Scroll(y);
     }
 
+    private void OnFocusChanged()
+    {
+        SetTextControl(Tree.Focused);
+        Request();
+    }
+
     private void OnScroll(int id)
     {
         _script?.QueueScroll(id);
@@ -305,7 +317,8 @@ public sealed partial class HtmlDocument : IDisposable
         }
         if (hit <= 0) return;
         bool fallback = Tree.HitDisclosure(hit, local);
-        Tree.FocusLink(LinkAncestor(hit), reveal: false);
+        int focus = _dom.Tag(hit) is "input" or "textarea" or "button" or "select" ? hit : LinkAncestor(hit);
+        if (!Tree.FocusLink(focus, reveal:false)) Tree.FocusLink(-1, reveal:false);
         if (_script == null) Activate(hit);
         else
         {
@@ -354,6 +367,7 @@ public sealed partial class HtmlDocument : IDisposable
         {
             if (runScript) _script!.RunFrame(PageTime);
             Tree.Ensure();
+            PromoteImages();
             if (_embeddedText!=null) UpdateEmbedded(_embeddedText);
             _script?.AfterLayout(Tree);
             _commitDrained = true;
@@ -384,7 +398,7 @@ public sealed partial class HtmlDocument : IDisposable
         {
             _layout.ClearTransitions();
             _layout.Scrolled -= OnScroll;
-            _layout.FocusChanged -= Request;
+            _layout.FocusChanged -= OnFocusChanged;
         }
         LinkRequested = null;
         NavigationRequested = null;

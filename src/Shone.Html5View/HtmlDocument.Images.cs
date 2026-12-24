@@ -90,6 +90,7 @@ public sealed partial class HtmlDocument
 
     private void RemoveSource(int id)
     {
+        _dom.DeferredImages.Remove(id);
         _unsent.Remove(id);
         if (_requests.Remove(id, out var request)) request.Finish(cancel: true);
         _dom.ImageEvents.Remove(id);
@@ -109,15 +110,41 @@ public sealed partial class HtmlDocument
         Tree.ForgetImage(id);
     }
 
-    private void UpdateSource(int id)
+    private void PromoteImages()
     {
-        if (_dom.Attribute(id, "srcset") is { Length: > 0 }) _responsive.Add(id);
+        if (_dom.DeferredImages.Count == 0) return;
+        ReadOnlySpan<float> margins = [256, 256, 256, 256, 0, 0, 0, 0];
+        List<int>? visible = null;
+        foreach (int id in _dom.DeferredImages)
+            if (Tree.Intersection(id, 0, margins, out _, out _, out _)) (visible ??= []).Add(id);
+        if (visible == null) return;
+        foreach (int id in visible) UpdateSource(id, true);
+        Tree.Ensure();
+    }
+
+    private void RefreshPicture(int parent)
+    {
+        for (int i = _dom.FirstChild(parent); i >= 0; i = _dom.NextSibling(i))
+            if (_dom.Tag(i) == "img" && !_dom.IsSvg(i)) UpdateSource(i);
+    }
+
+    private void UpdateSource(int id, bool promote = false)
+    {
+        if (_dom.Attribute(id, "srcset") is { Length: > 0 } || _dom.Tag(_dom.Parent(id)) == "picture") _responsive.Add(id);
         else _responsive.Remove(id);
         var candidate = ImageCandidate.Select(_dom, id, Tree.Media);
         if (_dom.ImageInfo(id)?.Candidate == candidate) return;
         RemoveSource(id);
         if (candidate.Source.Length == 0 && _dom.Attribute(id, "src") == null && _dom.Attribute(id, "srcset") == null)
         {
+            Tree.Image(id, null);
+            return;
+        }
+        if (!promote && candidate.Source.Length != 0 &&
+            string.Equals(_dom.Attribute(id,"loading"), "lazy", StringComparison.OrdinalIgnoreCase))
+        {
+            if (_dom.DeferredImages.Count >= 4096) throw new InvalidOperationException("Deferred image limit exceeded.");
+            _dom.DeferredImages.Add(id);
             Tree.Image(id, null);
             return;
         }
@@ -272,6 +299,7 @@ public sealed partial class HtmlDocument
         _images.Clear();
         _borrowed.Clear();
         _inFlight.Clear();
+        _dom.DeferredImages.Clear();
         _dom.ImageStates.Clear();
         _dom.ImageEvents.Clear();
         _layout?.ClearImages();

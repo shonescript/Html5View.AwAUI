@@ -9,10 +9,24 @@ internal readonly record struct ImageCandidate(string Source, float Density)
     internal static ImageCandidate Select(DomTree dom, int id, MediaViewport media)
     {
         var fallback = new ImageCandidate(dom.Attribute(id, "src")?.Trim() ?? "", 1);
-        var input = dom.Attribute(id, "srcset").AsSpan();
+        int source = id;
+        int parent = dom.Parent(id);
+        if (dom.Tag(parent) == "picture")
+        {
+            for (int i = dom.FirstChild(parent); i >= 0 && i != id; i = dom.NextSibling(i))
+            {
+                if (dom.Tag(i) != "source" || string.IsNullOrWhiteSpace(dom.Attribute(i,"srcset"))) continue;
+                if (dom.Attribute(i,"type")?.Trim().ToLowerInvariant() is not (null or "" or "image/png")) continue;
+                if (dom.Attribute(i,"media") is { Length: > 0 } condition &&
+                    (condition.Length > 4096 || !MediaQuery.Parse(condition).Matches(media))) continue;
+                source = i;
+                break;
+            }
+        }
+        var input = dom.Attribute(source, "srcset").AsSpan();
         if (input.IsEmpty || input.Length > 2_000_000) return fallback;
         const string spaces = " \t\n\r\f";
-        float slot = Slot(dom.Attribute(id, "sizes"), media);
+        float slot = Slot(dom.Attribute(source, "sizes") ?? dom.Attribute(id, "sizes"), media);
         bool widths = false, hasOne = false;
         ImageCandidate best = default;
         for (int count = 0; count < 64; count++)
@@ -44,7 +58,7 @@ internal readonly record struct ImageCandidate(string Source, float Density)
             hasOne |= density == 1;
             if (Better(density)) best = new(url.ToString(), density);
         }
-        if (best.Density == 0 || !widths && !hasOne && fallback.Source.Length != 0 && Better(1)) return fallback;
+        if (best.Density == 0 || source == id && !widths && !hasOne && fallback.Source.Length != 0 && Better(1)) return fallback;
         return best;
 
         bool Better(float x) => best.Density < media.Dpr ? x > best.Density : x >= media.Dpr && x < best.Density;
@@ -88,6 +102,7 @@ internal sealed partial class DomTree
     }
     internal readonly Dictionary<int, ImageState> ImageStates = [];
     internal Dictionary<int, ImageState> ImageEvents = [];
+    internal readonly HashSet<int> DeferredImages = [];
     internal int PendingImages;
     internal ImageState? ImageInfo(int id) => ImageStates.GetValueOrDefault(id);
 }

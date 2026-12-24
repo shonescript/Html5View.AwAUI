@@ -8,6 +8,15 @@ namespace Shone.Html5;
 internal sealed class GridFlow : IndexedFlow
 {
     internal bool Independent;
+    internal float[] ColumnSizes = [], RowSizes = [];
+
+    internal void CaptureTracks(GridAxis x, int columns, GridAxis y, int rows)
+    {
+        if (ColumnSizes.Length != columns) ColumnSizes = new float[columns];
+        if (RowSizes.Length != rows) RowSizes = new float[rows];
+        for (int i = 0; i < columns; i++) ColumnSizes[i] = x.Size(i, 1);
+        for (int i = 0; i < rows; i++) RowSizes[i] = y.Size(i, 1);
+    }
 }
 
 // Non-monotonic block fragments use the same index, with a separate mapping

@@ -11,12 +11,76 @@ internal sealed partial class LayoutTree
         float FromOpacity, float ToOpacity,
         float FromX, float ToX, float FromY, float ToY);
 
-    private sealed class Playback(double start)
+    private long _animationSerial;
+    private sealed class Playback
     {
-        internal readonly double Start = start;
         internal BoxStyle Basis;
         internal bool Done;
+        internal readonly List<Track> Tracks = [];
+
+        internal sealed class Track(long serial, CssAnimation animation, double start)
+        {
+            internal readonly long Serial = serial;
+            internal CssAnimation Animation = animation;
+            internal double Start = start, Frozen;
+            internal bool Finished;
+            internal double Time(double now) => Animation.Paused ? Frozen : now - Start;
+        }
+
+        internal void Sync(BoxStyle basis, double now, ref long serial)
+        {
+            Basis = basis;
+            int index = 0;
+            for (var a=basis.Animation;a!=null;a=a.Next,index++)
+            {
+                if (index == Tracks.Count) Tracks.Add(new(++serial,a,now));
+                else if (Tracks[index].Animation.Name != a.Name) Tracks[index] = new(++serial,a,now);
+                else
+                {
+                    var track = Tracks[index];
+                    if (a.Paused != track.Animation.Paused)
+                    {
+                        if (a.Paused) track.Frozen = now - track.Start;
+                        else track.Start = now - track.Frozen;
+                    }
+                    track.Animation = a;
+                }
+            }
+            if (Tracks.Count>index) Tracks.RemoveRange(index,Tracks.Count-index);
+        }
+
+        internal BoxStyle Sample(double now)
+        {
+            var result = Basis;
+            Done = true;
+            foreach (var track in Tracks)
+            {
+                result = track.Animation.Sample(result,track.Time(now),out track.Finished);
+                if (!track.Finished && !track.Animation.Paused) Done = false;
+            }
+            return result;
+        }
     }
+
+    internal Jaunt.JsValue AnimationList(ref Jaunt.JsCallContext c)
+    {
+        Ensure(true);
+        List<Jaunt.JsValue> items = [];
+        foreach (var (id, playback) in _animations)
+        {
+            if (!_dom.ComposedConnected(id)) continue;
+            foreach (var track in playback.Tracks)
+            {
+                var a = track.Animation;
+                if (track.Finished && (a.Fill & 1)==0) continue;
+                items.Add(c.CreateArray([(double)track.Serial,id,a.Name,track.Time(_transitionTime),
+                    track.Finished ? "finished" : a.Paused ? "paused" : "running",a.Duration,a.Delay,a.Iterations,
+                    a.Fill,(int)a.Direction,a.Curve?.Text ?? "ease"]));
+            }
+        }
+        return c.CreateArray(items.ToArray());
+    }
+
     private readonly Dictionary<int,Playback> _animations = [];
     private bool _playing;
     internal bool HasTransitions => _transitions.Count != 0 || _playing;
@@ -37,13 +101,13 @@ internal sealed partial class LayoutTree
         if (target.Animation is { } animation && target.Display != BoxDisplay.None)
         {
             _transitions.Remove(id);
-            if (!_animations.TryGetValue(id, out var playback) || playback.Basis.Animation?.Name != animation.Name)
+            if (!_animations.TryGetValue(id, out var playback))
             {
-                if (playback == null && _animations.Count >= MaxTransitions) return target;
-                _animations[id] = playback = new(_transitionTime);
+                if (_animations.Count >= MaxTransitions) return target;
+                _animations[id] = playback = new();
             }
-            playback.Basis = target;
-            var result = animation.Sample(target, _transitionTime - playback.Start, out playback.Done);
+            playback.Sync(target, _transitionTime, ref _animationSerial);
+            var result = playback.Sample(_transitionTime);
             _playing |= !playback.Done;
             return result;
         }
@@ -80,10 +144,13 @@ internal sealed partial class LayoutTree
             if (!_dom.ComposedConnected(id)) { _animations.Remove(id); continue; }
             if (playback.Done) continue;
             ref var style = ref _boxes[id].Style;
-            var next = ApplyWebEffect(id, playback.Basis.Animation!.Sample(playback.Basis, timestamp - playback.Start, out playback.Done));
+            var next = ApplyWebEffect(id, playback.Sample(timestamp));
             _playing |= !playback.Done;
-            if (next.Opacity == style.Opacity && next.TranslateX == style.TranslateX && next.TranslateY == style.TranslateY) continue;
-            style = style with { Opacity = next.Opacity, TranslateX = next.TranslateX, TranslateY = next.TranslateY };
+            if (next.Opacity == style.Opacity && next.TranslateX == style.TranslateX && next.TranslateY == style.TranslateY &&
+                next.TranslateXFraction == style.TranslateXFraction && next.TranslateYFraction == style.TranslateYFraction &&
+                next.HasTransform == style.HasTransform) continue;
+            style = style with { Opacity = next.Opacity, TranslateX = next.TranslateX, TranslateY = next.TranslateY,
+                TranslateXFraction = next.TranslateXFraction, TranslateYFraction = next.TranslateYFraction, HasTransform = next.HasTransform };
             PropagateOverflow(id);
             changed = true;
         }

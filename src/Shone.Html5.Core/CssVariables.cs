@@ -9,6 +9,7 @@ internal sealed class CssVariableEnvironment : IEquatable<CssVariableEnvironment
     private readonly Dictionary<string, string> _values;
     internal CssVariableEnvironment(CssVariableEnvironment? parent) =>
         _values = parent == null ? new(StringComparer.Ordinal) : new(parent._values, StringComparer.Ordinal);
+    internal IEnumerable<string> Names => _values.Keys;
     internal string? Get(ReadOnlySpan<char> key) =>
         _values.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(key, out var value) ? value : null;
     internal void Set(string name, string? value)

@@ -7,6 +7,10 @@ internal sealed partial class DomTree
     private readonly Dictionary<int,int> _shadowRoots = [], _shadowHosts = [];
     private readonly Dictionary<int,int> _assigned = [], _slotFirst = [], _slotNext = [];
     private bool _slotsDirty;
+    internal readonly List<(int Root, int Owner, string Mode)> DeclaredRoots = [];
+    internal bool CanHostShadow(int id) => IsElement(id) && !IsSvg(id) &&
+        (Tag(id).Contains('-') || Tag(id) is "article" or "aside" or "blockquote" or "body" or "div" or
+         "footer" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "header" or "main" or "nav" or "p" or "section" or "span");
     internal bool HasShadow => _shadowRoots.Count != 0;
     internal bool IsShadowHost(int id) => _shadowRoots.ContainsKey(id);
     internal int ShadowHost(int root) => _shadowHosts.GetValueOrDefault(root,-1);
@@ -48,9 +52,11 @@ internal sealed partial class DomTree
         for (int i=FirstChild(root); i>=0; i=NextWithin(root,i))
             if (Tag(i)=="style")
             {
-                css.AppendLine(TextContent(i));
+                AppendSheet(css, i, TextContent(i));
+                css.AppendLine();
                 if (css.Length>131072) throw new InvalidOperationException("Shadow stylesheet budget exceeded.");
             }
+        AppendAdopted(css, root);
         return css.ToString();
     }
 

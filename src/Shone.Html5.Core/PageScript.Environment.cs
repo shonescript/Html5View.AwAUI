@@ -36,10 +36,13 @@ internal sealed partial class PageScript
             }
             postMessage(data){
               if(this._closed)throw new DOMException('Channel closed','InvalidStateError');
-              const copy=JSON.stringify(data);
-              for(const target of localChannels.get(this.name))if(target!==this)setTimeout(()=>{
-                if(!target._closed)target.dispatchEvent(Object.assign(new Event('message'),{data:JSON.parse(copy)}));
-              },0);
+              const packet=clonePacket(data);
+              for(const target of localChannels.get(this.name))if(target!==this){
+                const copy=clonePacket(packet.value);
+                postTask(copy.size,()=>{
+                  if(!target._closed)target.dispatchEvent(new MessageEvent('message',{data:copy.value,origin:host.environment('origin')}));
+                });
+              }
             }
           }
           Object.assign(globalThis,{BroadcastChannel,navigation:new EventTarget(),visualViewport:new EventTarget()});
@@ -84,11 +87,11 @@ internal sealed partial class PageScript
             visibilityState:{value:'visible'},hidden:{value:false},
             compatMode:{get(){return this.doctype?'CSS1Compat':'BackCompat'}},
             characterSet:{value:'UTF-8'},charset:{value:'UTF-8'},inputEncoding:{value:'UTF-8'},
-            contentType:{value:'text/html'},
-            URL:{get(){return host.environment('href')}},
+            contentType:{get(){return host.docType(idOf(this))}},
+            URL:{get(){return this===doc?host.environment('href'):'about:blank'}},
             documentURI:{get(){return this.URL}},
             domain:{get(){return host.environment('domain')},set(value){}},
-            location:{get(){return globalThis.location}}
+            location:{get(){return this===doc?globalThis.location:null}}
           });
         """;
 }

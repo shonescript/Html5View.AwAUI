@@ -11,7 +11,7 @@ public sealed partial class HtmlDocument
 
     private void SetTextControl(int id)
     {
-        if (id > 0 && _dom.Tag(id) is not ("input" or "textarea")) id = -1;
+        if (id > 0 && !_dom.IsEditable(id)) id = -1;
         if (_textControl == id) return;
         if (_textClient is { } oldClient && _textControl > 0) oldClient.CancelComposition();
         _textControl = id;

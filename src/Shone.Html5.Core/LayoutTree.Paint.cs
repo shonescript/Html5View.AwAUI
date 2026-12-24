@@ -318,7 +318,10 @@ internal sealed partial class LayoutTree
                 else PaintBox(dc, row.Node, left, top + StickyShift(row.Node, flow, offset, y), clip);
             }
         }
-        else if (_dom.Tag(id) is "input" or "textarea") PaintFormControl(dc, id, x, y, clip);
+        else if (_dom.Tag(id) is "input" or "textarea" or "select" or "progress")
+        {
+            if (!s.Invisible) PaintFormControl(dc, id, x, y, clip);
+        }
         else if (_dom.Tag(id) is "canvas" or "img" or "svg" or "iframe" or "video")
         {
             _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);
@@ -343,15 +346,22 @@ internal sealed partial class LayoutTree
 
     private void PaintFormControl(DrawingContext dc, int id, float x, float y, Rect clip)
     {
-        if (!_controlText.TryGetValue(id, out var control)) control = CreateControlText(id);
         var style = _boxes[id].Style;
-        var inner = new Rect(x + style.PaddingLeft, y + style.PaddingTop,
+        var inner = new Rect(x, y,
             Math.Max(0, _boxes[id].Local.Width - style.PaddingLeft - style.PaddingRight),
             Math.Max(0, _boxes[id].Local.Height - style.PaddingTop - style.PaddingBottom));
         if (!inner.Intersects(clip)) return;
         Flush(dc);
         dc.Save();
         dc.ClipRect(inner);
+        if (PaintChoice(dc,id,inner,style))
+        {
+            Flush(dc);
+            dc.Restore();
+            _paintedBottom = Math.Max(_paintedBottom, inner.Bottom);
+            return;
+        }
+        if (!_controlText.TryGetValue(id, out var control)) control = CreateControlText(id);
         _selection.Clear();
         var selected = _dom.FormSelection(id);
         if (selected.Start != selected.End)
@@ -360,8 +370,9 @@ internal sealed partial class LayoutTree
             foreach (var range in _selection) Fill(dc, range.Offset(inner.X, inner.Y), SelectionColor);
         }
         Flush(dc);
-        control.Layout.Paint(dc, new Point(inner.X, inner.Y), new Paint(style.Foreground));
-        if (selected.Start == selected.End && _dom.Tag(id) == "input")
+        bool placeholder = _dom.FormValue(id).Length == 0;
+        control.Layout.Paint(dc, new Point(inner.X, inner.Y), new Paint(placeholder ? style.Foreground.WithAlpha(style.Foreground.A * .55f) : style.Foreground));
+        if (selected.Start == selected.End && Focused == id && _dom.IsEditable(id))
         {
             var caret = control.Layout.GetCaretRect(new TextPosition(selected.End));
             Fill(dc, new Rect(inner.X + caret.X, inner.Y + caret.Y, 1, Math.Max(1, caret.Height)), Color.Black);

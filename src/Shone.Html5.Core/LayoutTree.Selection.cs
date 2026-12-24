@@ -172,7 +172,10 @@ internal sealed partial class LayoutTree
 
     private int _focus = -1;
     internal event Action? FocusChanged;
-    internal int Focused => _focus > 0 && HasBox(_focus) && _dom.Attribute(_focus, "href") != null ? _focus : -1;
+    private bool Focusable(int id) => _dom.Attribute(id,"disabled") == null &&
+        (_dom.Tag(id) is "input" or "textarea" or "button" or "select" || _dom.Tag(id) == "a" && _dom.Attribute(id, "href") != null ||
+         _dom.Attribute(id, "tabindex") != null);
+    internal int Focused => _focus > 0 && HasBox(_focus) && Focusable(_focus) ? _focus : -1;
 
     private void FocusRing(DrawingContext dc, Rect r)
     {
@@ -187,7 +190,7 @@ internal sealed partial class LayoutTree
     internal bool FocusLink(int id, bool reveal)
     {
         Ensure(true);
-        if (id >= 0 && (!HasBox(id) || _dom.Tag(id) != "a" || _dom.Attribute(id, "href") == null)) return false;
+        if (id >= 0 && (!HasBox(id) || !Focusable(id))) return false;
         if (_focus != id)
         {
             if (_focus > 0) ChangedPixels(_focus);
@@ -207,7 +210,7 @@ internal sealed partial class LayoutTree
         int candidate = -1;
         for (int id = first; id > 0; id = _dom.Traverse(id, reverse && current >= 0))
         {
-            if (_dom.Tag(id) != "a" || _dom.Attribute(id, "href") == null || _dom.Attribute(id, "tabindex") == "-1" || !HasBox(id)) continue;
+            if (!Focusable(id) || _dom.Attribute(id, "tabindex") == "-1" || !HasBox(id)) continue;
             candidate = id;
             if (!reverse || current >= 0) break;
         }

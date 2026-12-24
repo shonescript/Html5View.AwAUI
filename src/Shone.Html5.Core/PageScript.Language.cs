@@ -74,6 +74,7 @@ internal sealed partial class PageScript
           Object.defineProperty(globalThis,'navigator',{configurable:true,
             value:{ userAgent,userAgentData,platform:'Win32',appVersion:userAgent.replace(/^Mozilla\//,''),
               appCodeName:'Mozilla',appName:'Netscape',product:'Gecko',productSub:'20030107',vendor:'Google Inc.',vendorSub:'',
+              plugins:Object.freeze([]),mimeTypes:Object.freeze([]),javaEnabled:()=>false,
               language, languages:Object.freeze([language,"zh","en"]), cookieEnabled:false, maxTouchPoints:0 }});
           if (typeof Intl === 'undefined') {
             function NumberFormat(locales, opts={}) {

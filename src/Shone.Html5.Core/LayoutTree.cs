@@ -70,6 +70,12 @@ internal sealed partial class LayoutTree
             MarkMoved(id);
         };
         dom.StyleSheetsChanged += () => _newSheet = _all = true;
+        dom.ScopeSheetsChanged += root =>
+        {
+            if (root == 0) _newSheet = true;
+            else _scopes.Remove(root);
+            _all = _fullDamage = true;
+        };
         dom.FormValueChanged += FormValueChanged;
         dom.Changed += Changed;
     }
@@ -101,7 +107,13 @@ internal sealed partial class LayoutTree
 
     private void FormValueChanged(int id)
     {
-        if (!_dom.ComposedConnected(id) || _dom.Tag(id) is not ("input" or "textarea")) return;
+        if (!_dom.ComposedConnected(id)) return;
+        if (_dom.Tag(id) == "select" || _dom.Tag(id) == "input" && InputType(id) is "checkbox" or "radio")
+        {
+            ChangedPixels(id);
+            return;
+        }
+        if (_dom.Tag(id) is not ("input" or "textarea")) return;
         _controlText.Remove(id);
         Invalidate(id);
         ChangedPixels(id);
@@ -143,9 +155,12 @@ internal sealed partial class LayoutTree
         var style = box.Style;
         float width = Math.Max(1, box.Local.Width - style.PaddingLeft - style.PaddingRight);
         string value = _dom.FormValue(id);
+        bool multiline = _dom.Tag(id) == "textarea";
+        if (!multiline && InputType(id) == "password") value = new string('\u2022', value.Length);
+        if (value.Length == 0) value = _dom.Attribute(id, "placeholder") ?? "";
         var layout = _text.CreateLayout(value, Formatting(style with
         {
-            WhiteSpace = _dom.Tag(id) == "textarea" ? WhiteSpace.PreWrap : WhiteSpace.NoWrap
+            WhiteSpace = multiline ? string.Equals(_dom.Attribute(id,"wrap"),"off",StringComparison.OrdinalIgnoreCase) ? WhiteSpace.Pre : WhiteSpace.PreWrap : WhiteSpace.NoWrap
         }), width);
         layout.Layout(width);
         return _controlText[id] = new(value, style, width, layout);
@@ -166,6 +181,12 @@ internal sealed partial class LayoutTree
         }
         if (!_dom.ComposedConnected(id)) return;
         if (_boxes.Length < _dom.Count) Array.Resize(ref _boxes, Math.Max(_boxes.Length * 2, _dom.Count));
+        if (!_all && (_dom.Tag(id) is "option" or "select" or "optgroup" || _dom.Tag(_dom.Parent(id)) is "option" or "optgroup"))
+        {
+            int owner = id;
+            while (owner > 0 && _dom.Tag(owner) != "select") owner = _dom.Parent(owner);
+            if (owner > 0) Invalidate(owner);
+        }
         if (_css.Relational && !_all)
         {
             // A descendant or following sibling can change :has() on an ancestor.
@@ -186,7 +207,7 @@ internal sealed partial class LayoutTree
             _style.Add(id);
             if (_dom.Tag(id) is "input" or "textarea" && name is "width" or "height" or "size" or "cols" or "rows")
                 Invalidate(id);
-            if ((_dom.Tag(id) is "input" or "textarea") && (name is "value" or "type" or "readonly" or "disabled"))
+            if ((_dom.Tag(id) is "input" or "textarea") && (name is "value" or "type" or "readonly" or "disabled" or "placeholder" or "wrap" or "checked"))
                 FormValueChanged(id);
             if (name == "alt" && _dom.Tag(id) == "img" && !_images.ContainsKey(id)) Image(id, null);
             if (name == "open" && _dom.Tag(id) == "details")
@@ -272,8 +293,8 @@ internal sealed partial class LayoutTree
         if (image == null) _images.Remove(id);
         else _images[id] = image;
         var s = _boxes[id].Style;
-        if ((s.Width ?? s.WidthFraction ?? Dimension(id, "width")) is null ||
-            (s.Height ?? s.HeightFraction ?? Dimension(id, "height")) is null) Invalidate(id);
+        if ((s.Width ?? s.WidthFraction ?? (s.WidthSpecified ? null : Dimension(id, "width"))) is null ||
+            (s.Height ?? s.HeightFraction ?? (s.HeightSpecified ? null : Dimension(id, "height"))) is null) Invalidate(id);
         else ChangedPixels(id);
     }
 
@@ -326,6 +347,7 @@ internal sealed partial class LayoutTree
 
     private static BoxStyle GeometryKey(BoxStyle style) => style with
     {
+        Fit = default, Placement = default, ImportantOpacity = false, ImportantTransform = false, HasTransform = false,
         Invisible = false, Foreground = default, Background = default, Image = null, Mask = null, Filter = null, Animation = null, Decoration = default, Shadow = default, Opacity = 1,
         TranslateX = 0, TranslateY = 0, TranslateXFraction = 0, TranslateYFraction = 0, TransitionProperties = 0, TransitionDuration = 0, Overflow = default
     };
@@ -343,6 +365,7 @@ internal sealed partial class LayoutTree
             cascadeForNode.UpdateMedia(Media);
         }
         var after = cascadeForNode.Compute(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle(), out bool variablesChanged);
+        if (_dom.Tag(id) == "input" && InputType(id) == "hidden") after = after with { Display = BoxDisplay.None };
         after = TransitionStyle(id, before, after);
         after = ApplyWebEffect(id, after);
         _usesFilters |= after.Filter != null;
@@ -635,25 +658,23 @@ internal sealed partial class LayoutTree
         box.Wrapped = false;
         string tag = _dom.Tag(id);
         bool replaced = tag is "canvas" or "img" or "svg" or "iframe" or "video";
-        bool formControl = tag is "input" or "textarea";
+        bool formControl = tag is "input" or "textarea" or "select" or "progress";
         if (replaced)
         {
-            width ??= Dimension(id, "width");
-            height ??= Dimension(id, "height");
+            if (!s.WidthSpecified) width ??= Dimension(id, "width");
+            if (!s.HeightSpecified) height ??= Dimension(id, "height");
             if (tag == "svg")
             {
                 width ??= SvgPercentage(id, "width", available);
                 height ??= SvgPercentage(id, "height", availableHeight);
             }
+            if (width.HasValue && !height.HasValue && s.Flow != null && tag == "img")
+                width = ClampSize(width.Value, containingWidth ?? available, s.MinWidthSize, s.MaxWidthSize, s.BorderBox ? px : 0);
             MeasureImage(id, ref width, ref height);
         }
         else if (formControl)
         {
-            bool multiline = tag == "textarea";
-            float columns = Dimension(id, multiline ? "cols" : "size") is > 0 and var count ? count : 20;
-            float rows = Dimension(id, "rows") is > 0 and var lines ? lines : 2;
-            width ??= Dimension(id, "width") ?? Math.Min(1_000_000, columns * s.FontSize * .5f + 8);
-            height ??= Dimension(id, "height") ?? (multiline ? Math.Min(1_000_000, rows * s.LineHeight) : Math.Max(20, s.LineHeight));
+            MeasureControl(id, s, ref width, ref height);
         }
         float inner = Math.Max(0, width.HasValue ? width.Value - (s.BorderBox ? px : 0) : available - px - s.MarginLeft - s.MarginRight);
         // A non-stretched row item has no definite height for percentage descendants.
@@ -671,7 +692,8 @@ internal sealed partial class LayoutTree
         {
             box.Flow = null;
             box.Local = new Rect(left, s.MarginTop, inner + px, childHeight + py);
-            _ = CreateControlText(id);
+            if (tag == "textarea" || tag == "input" && InputType(id) is not ("button" or "submit" or "reset" or "checkbox" or "radio" or "range" or "file" or "color"))
+                _ = CreateControlText(id);
             return;
         }
         if (!replaced && (IsGrid(s.Display) || IsFlex(s.Display)))

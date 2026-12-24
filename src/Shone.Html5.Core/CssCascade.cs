@@ -467,6 +467,11 @@ internal sealed partial class CssCascade
                 if (found == test.Negated) return false;
                 continue;
             }
+            if (test.Op == 'S')
+            {
+                if (!dom.HasCustomState(id, test.Value)) return false;
+                continue;
+            }
             if (test.Op == ':')
             {
                 bool matched = StructuralMatch(dom, id, test, ref budget);
@@ -595,6 +600,15 @@ internal sealed partial class CssCascade
                 rank = AddSpecificity(rank, kind == '#' ? 1UL << 48 : 1UL << 32);
                 if (kind == ':')
                 {
+                    if (name == "state" && Take(ref selector, '('))
+                    {
+                        selector = selector.TrimStart();
+                        if (Identifier(ref selector) is not { } key) return null;
+                        selector = selector.TrimStart();
+                        if (!Take(ref selector, ')')) return null;
+                        tests.Add(new(":state", 'S', key));
+                        continue;
+                    }
                     if (!ReadPseudo(name, ref selector, out var pseudo)) return null;
                     tests.Add(pseudo);
                 }

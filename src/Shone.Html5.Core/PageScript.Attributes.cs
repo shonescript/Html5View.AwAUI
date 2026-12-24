@@ -24,7 +24,7 @@ internal sealed partial class PageScript
               attributeState.set(this,{...s,owner:null,value:''});
             }
             get ownerElement(){return attributeState.get(this).owner}
-            get ownerDocument(){return doc}
+            get ownerDocument(){return this.ownerElement?.ownerDocument??attributeState.get(this).document??doc}
             get parentNode(){return null}
             get nodeType(){return 2}
             get specified(){return true}
@@ -67,11 +67,11 @@ internal sealed partial class PageScript
             getNamedItem(name){
               const el=this.owner, svg=host.svg(idOf(el));
               name=String(name);
-              if(!svg)name=name.toLowerCase();
+              if(!host.exactCase(idOf(el)))name=name.toLowerCase();
               if(!el.hasAttribute(name))return null;
               if(this.cache.has(name))return this.cache.get(name);
-              const ns=svg&&name.startsWith('xlink:')?xlink:svg&&name.startsWith('xml:')?xmlNS:
-                svg&&(name==='xmlns'||name.startsWith('xmlns:'))?xmlnsNS:null;
+              const ns=host.attrNamespace(idOf(el),name)??(svg&&name.startsWith('xlink:')?xlink:svg&&name.startsWith('xml:')?xmlNS:
+                svg&&(name==='xmlns'||name.startsWith('xmlns:'))?xmlnsNS:null);
               const item=new Attr(attributeToken,{name,ns,prefix:ns&&name.includes(':')?name.split(':')[0]:null,
                   local:ns?name.slice(name.indexOf(':')+1):name});
               attributeState.get(item).owner=el;this.cache.set(name,item);
@@ -93,6 +93,7 @@ internal sealed partial class PageScript
                 if(old.name!==item.name)this.owner.removeAttribute(old.name);
               }
               this.owner.setAttribute(item.name,s.value);
+              host.recordNamespace(idOf(this.owner),item.name,s.ns);
               s.owner=this.owner;this.cache.set(item.name,item);
               return old;
             }
@@ -111,11 +112,11 @@ internal sealed partial class PageScript
           Object.assign(Document.prototype,{
             createAttribute(name){
               if(!arguments.length)throw new TypeError('Missing name');
-              return new Attr(attributeToken,attributeName(String(name),null,false));
+              return new Attr(attributeToken,{...attributeName(String(name),null,false),document:this});
             },
             createAttributeNS(ns,name){
               if(arguments.length<2)throw new TypeError('Missing name');
-              return new Attr(attributeToken,attributeName(String(name),ns||null,true));
+              return new Attr(attributeToken,{...attributeName(String(name),ns||null,true),document:this});
             }
           });
           Object.defineProperty(Element.prototype,'attributes',{get(){
@@ -149,7 +150,7 @@ internal sealed partial class PageScript
             setAttributeNS(ns,name,value){
               const item=doc.createAttributeNS(ns,name);
               const current=this.getAttributeNodeNS(ns,item.localName);
-              if(current){current.value=value;return;}
+              if(current&&current.name===item.name){current.value=value;return;}
               item.value=value;this.setAttributeNode(item);
             }
           });

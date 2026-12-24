@@ -115,6 +115,14 @@ internal sealed partial class DomTree
         ref var original = ref At(source);
         int copy = Add(original.Tag, original.Text);
         At(copy).Svg = original.Svg;
+        if (_qualified.TryGetValue(source,out var qualified)) _qualified[copy] = qualified;
+        if (_attributeNamespaces.Count != 0 && original.Attributes is { } attributes)
+            foreach (var attr in attributes) SetClonedNamespace(attr.Name);
+
+        void SetClonedNamespace(string name)
+        {
+            if (_attributeNamespaces.TryGetValue((source,name),out var ns)) _attributeNamespaces[(copy,name)] = ns;
+        }
         if (original.Attributes is { } attrs)
         {
             if (attrs.Length > MaxAttributes - _attributeCount) throw new InvalidOperationException("DOM attribute budget exceeded.");

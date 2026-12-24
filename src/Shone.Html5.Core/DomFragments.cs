@@ -124,7 +124,15 @@ internal sealed partial class DomTree
         ChangedList(parent);
         node.Connected = target.Connected;
         if (Mutations?.TracksChildren(parent) == true) Mutations.Children(parent, [id], [], node.Previous, node.Next);
-        if (!node.Connected) return;
+        if (!node.Connected)
+        {
+            if (HasShadow && ShadowScope(parent) >= 0)
+            {
+                InvalidateSlots();
+                Changed?.Invoke(parent, DomChange.Children, null);
+            }
+            return;
+        }
         if (node.Attributes != null) Index(id, Attribute(id, "id"));
         if (node.Tag == "details") JoinGroup(id, opening: false);
         Attached?.Invoke(id);
@@ -258,7 +266,8 @@ internal sealed partial class DomTree
                 else if (tag == "#comment") output.Append("<!--").Append(At(i).Text).Append("-->");
                 else
                 {
-                    output.Append('<').Append(tag);
+                    string spelling = _qualified.TryGetValue(i, out var info) ? info.Name : tag;
+                    output.Append('<').Append(spelling);
                     if (At(i).Attributes is { } attrs)
                         foreach (var attr in attrs)
                         {
@@ -267,10 +276,10 @@ internal sealed partial class DomTree
                             output.Append('"');
                         }
                     output.Append('>');
-                    if (!IsVoid(tag))
+                    if (_qualified.ContainsKey(i) || !IsVoid(tag))
                     {
                         WriteChildren(i, depth + 1);
-                        output.Append("</").Append(tag).Append('>');
+                        output.Append("</").Append(spelling).Append('>');
                     }
                 }
                 if (output.Length > 16 << 20) throw new InvalidOperationException("Serialization budget exceeded.");

@@ -13,13 +13,13 @@ internal sealed partial class CssCascade
 
     private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, Span<Declaration> values, string? listType, bool link, bool root)
     {
-        bool special = tag is "head" or "style" or "script" or "js" or "lua" or "py" or "cs" or "lisp" or "title" or "meta" or "link" or "base" or "template" or "noscript";
+        bool special = tag is "head" or "style" or "script" or "js" or "lua" or "py" or "cs" or "lisp" or "title" or "meta" or "link" or "base" or "template";
         BoxDisplay display = tag switch
         {
             "html" or "body" or "div" or "section" or "article" or "aside" or "header" or "footer" or "nav" or "main" or
             "p" or "ul" or "ol" or "li" or "dl" or "dt" or "dd" or "blockquote" or "pre" or "form" or "hr" or "address" or
             "menu" or "summary" or "details" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
-            "canvas" or "img" or "svg" or "iframe" or "video" or "input" or "textarea" or "button" => BoxDisplay.InlineBlock,
+            "canvas" or "img" or "svg" or "iframe" or "video" or "input" or "textarea" or "button" or "select" or "progress" => BoxDisplay.InlineBlock,
             "audio" or "source" => BoxDisplay.None,
             "table" => BoxDisplay.Table, "caption" => BoxDisplay.Caption,
             "colgroup" => BoxDisplay.ColumnGroup, "col" => BoxDisplay.Column,
@@ -27,7 +27,7 @@ internal sealed partial class CssCascade
             "tr" => BoxDisplay.Row, "th" or "td" => BoxDisplay.Cell,
             _ => BoxDisplay.Inline
         };
-        if (hidden) display = BoxDisplay.None;
+        if (hidden || tag == "noscript" && _dom.Scripting) display = BoxDisplay.None;
         display = (BoxDisplay)Scalar(values, Property.Display, (int)display, (int)parent.Display, (int)BoxDisplay.Inline);
         float margin = tag == "body" ? 8 : 0;
         float padding = tag is "td" or "th" ? 1 : 0;
@@ -101,6 +101,7 @@ internal sealed partial class CssCascade
             Unit.Px when shadowValue.Rank != 0 => new(shadowValue.Number, shadowValue.Y, shadowValue.Color, true),
             _ => default
         };
+        var objectPosition = values[(int)Property.ObjectPosition];
         var transform = values[(int)Property.Transform];
         FlowStyle? flow = _mayHaveFlow ? Flow(values, parent.Flow, font) : null;
         var edges = _mayHaveEdges ? Edges(values, parent.Flow?.Edges, font, foreground) : null;
@@ -122,6 +123,12 @@ internal sealed partial class CssCascade
             Display = special ? BoxDisplay.None : display,
             Grid = values[(int)Property.Grid].Rank != 0 ? _grid!.Resolve(parent.Grid, parent.FontSize) :
                 display is BoxDisplay.Grid or BoxDisplay.InlineGrid ? GridStyle.Default : null,
+            WidthSpecified = values[(int)Property.Width].Rank != 0,
+            HeightSpecified = values[(int)Property.Height].Rank != 0,
+            Fit = (ObjectFit)Scalar(values, Property.Fit, 0, (int)parent.Fit),
+            Placement = objectPosition.Unit == Unit.Inherit ? parent.Placement :
+                objectPosition.Rank == 0 || objectPosition.Unit == Unit.Initial ? ObjectPlacement.Center :
+                new(objectPosition.FractionX, objectPosition.FractionY, objectPosition.Number, objectPosition.Y),
             WidthSize = width,
             HeightSize = height,
             AutoMargins = autoMargins,
@@ -146,6 +153,9 @@ internal sealed partial class CssCascade
             Family = (GenericFamily)Scalar(values, Property.Family, (int)family, (int)parent.Family),
             WhiteSpace = (WhiteSpace)Scalar(values, Property.WhiteSpace, (int)space, (int)parent.WhiteSpace),
             Decoration = (TextDecorationLine)Scalar(values, Property.Decoration, (int)decoration, (int)parent.Decoration),
+            ImportantOpacity = (values[(int)Property.Opacity].Rank & Important) != 0,
+            ImportantTransform = (transform.Rank & Important) != 0,
+            HasTransform = transform.Rank != 0 && transform.Unit != Unit.Initial,
             Opacity = Scalar(values, Property.Opacity, 1, parent.Opacity, 1),
             TranslateX = transform.Unit == Unit.Inherit ? parent.TranslateX : transform.Number,
             TranslateY = transform.Unit == Unit.Inherit ? parent.TranslateY : transform.Y,

@@ -1,6 +1,6 @@
 namespace Shone.Html5;
 
-internal readonly record struct CssFrame(float Position, float? Opacity, float? X, float? Y);
+internal readonly record struct CssFrame(float Position, float? Opacity, float? X, float? Y, float? Fx = null, float? Fy = null);
 
 internal enum CssTiming { Ease, Linear, EaseIn, EaseOut, EaseInOut, StepStart, StepEnd }
 internal enum CssDirection { Normal, Reverse, Alternate, AlternateReverse }
@@ -8,6 +8,11 @@ internal enum CssDirection { Normal, Reverse, Alternate, AlternateReverse }
 internal sealed record CssAnimation(string Name, CssFrame[] Frames, float Duration, float Iterations,
     int Fill, float Delay, CssDirection Direction, CssTiming Timing)
 {
+    internal CssEasing? Curve { get; init; }
+    internal CssAnimation? Next { get; init; }
+    internal bool Paused { get; init; }
+    internal bool HasTranslation { get; init; }
+
     internal BoxStyle Sample(BoxStyle basis, double elapsed, out bool done)
     {
         elapsed -= Delay;
@@ -22,9 +27,12 @@ internal sealed record CssAnimation(string Name, CssFrame[] Frames, float Durati
         if (reverse) t = 1-t;
         return basis with
         {
-            Opacity = Interpolate(0, basis.Opacity, t),
-            TranslateX = Interpolate(1, basis.TranslateX, t),
-            TranslateY = Interpolate(2, basis.TranslateY, t)
+            HasTransform = basis.HasTransform || HasTranslation && !basis.ImportantTransform,
+            TranslateXFraction = !HasTranslation || basis.ImportantTransform ? basis.TranslateXFraction : Interpolate(3, basis.TranslateXFraction, t),
+            TranslateYFraction = !HasTranslation || basis.ImportantTransform ? basis.TranslateYFraction : Interpolate(4, basis.TranslateYFraction, t),
+            Opacity = basis.ImportantOpacity ? basis.Opacity : Math.Clamp(Interpolate(0, basis.Opacity, t),0,1),
+            TranslateX = basis.ImportantTransform ? basis.TranslateX : Interpolate(1, basis.TranslateX, t),
+            TranslateY = basis.ImportantTransform ? basis.TranslateY : Interpolate(2, basis.TranslateY, t)
         };
     }
 
@@ -33,15 +41,16 @@ internal sealed record CssAnimation(string Name, CssFrame[] Frames, float Durati
         float start = 0, from = basis;
         foreach (var frame in Frames)
         {
-            float? value = channel switch { 0 => frame.Opacity, 1 => frame.X, _ => frame.Y };
+            float? value = channel switch { 0 => frame.Opacity, 1 => frame.X, 2 => frame.Y, 3 => frame.Fx, _ => frame.Fy };
             if (!value.HasValue) continue;
-            if (frame.Position == t && Timing!=CssTiming.StepStart) return value.Value;
-            if (frame.Position > t) return from + (value.Value - from) * Ease(Timing,(t-start)/(frame.Position-start));
+            if (frame.Position > t) return from + (value.Value - from) * Progress((t-start)/(frame.Position-start));
             start = frame.Position;
             from = value.Value;
         }
-        return start == 1 ? from : from + (basis-from)*Ease(Timing,(t-start)/(1-start));
+        return start == 1 ? from : from + (basis-from)*Progress((t-start)/(1-start));
     }
+
+    private float Progress(float t) => Curve?.Evaluate(t) ?? Ease(Timing,t);
 
     internal static float Ease(CssTiming timing,float t)
     {
@@ -87,15 +96,16 @@ internal sealed partial class CssCascade
             if (end < 0) return;
             var declarations = body[..end];
             body = body[(end+1)..];
-            float? opacity = null, x = null, y = null;
+            float? opacity = null, x = null, y = null, fx = null, fy = null;
             while (Next(ref declarations, out var key, out var raw))
             {
+                if (StripPriority(ref raw)) continue;
                 int n = raw.ToLowerInvariant(buffer);
                 if (n <= 0) continue;
                 var value = buffer[..n];
                 if (key.Equals("opacity", StringComparison.OrdinalIgnoreCase) && Channel(value, 1, out float alpha)) opacity = alpha;
-                if (key.Equals("transform", StringComparison.OrdinalIgnoreCase) && Translate(value, out float dx, out float dy, out _, out _))
-                    (x,y) = (dx,dy);
+                if (key.Equals("transform", StringComparison.OrdinalIgnoreCase) && Translate(value, out float dx, out float dy, out float ax, out float ay))
+                    (x,y,fx,fy) = (dx,dy,ax,ay);
             }
             foreach (var range in keys.Split(','))
             {
@@ -107,88 +117,159 @@ internal sealed partial class CssCascade
                 if (frames.Count >= 128) return;
                 float t = percent / 100;
                 frames.TryGetValue(t, out var old);
-                frames[t] = new(t, opacity ?? old.Opacity, x ?? old.X, y ?? old.Y);
+                frames[t] = new(t, opacity ?? old.Opacity, x ?? old.X, y ?? old.Y, fx ?? old.Fx, fy ?? old.Fy);
             }
         }
         if (frames.Count > 0) _keyframes[name.ToString()] = frames.Values.ToArray();
     }
 
+    private readonly List<CssEasing> _easings = [CssEasing.Default];
+    private readonly List<float[]> _animationLists = [];
+    private const int AnimationComponents = 8;
+
+    // Keep the component lists separate until the cascade has chosen a winner
+    // for each longhand. The name list sets the length, even across none slots.
     private void ParseAnimation(ReadOnlySpan<char> key, ReadOnlySpan<char> value, ulong rank, Span<Declaration> block)
     {
-        bool shorthand = key is "animation";
-        float duration = 0, iterations = 1, fill = 0, delay = 0;
-        bool hasDuration = false, hasDelay = false;
-        CssDirection direction = default;
-        CssTiming timing = default;
-        string? name = null;
-        foreach (var range in value.SplitAny(" \t\n\r"))
+        int component = key switch
         {
-            var token = value[range];
-            if (token.IsEmpty) continue;
-            if ((shorthand || key is "animation-duration" or "animation-delay") &&
-                TransitionDuration(token[0]=='-' ? token[1..] : token, out float ms, 86_400_000))
-            {
-                if (key is "animation-delay" || hasDuration)
-                {
-                    if (hasDelay || key is "animation-duration") return;
-                    delay = token[0]=='-' ? -ms : ms;
-                    hasDelay = true;
-                }
-                else
-                {
-                    if (token[0]=='-') return;
-                    duration = ms;
-                    hasDuration = true;
-                }
-            }
-            else if ((shorthand || key is "animation-iteration-count") && token is "infinite") iterations = float.PositiveInfinity;
-            else if ((shorthand || key is "animation-iteration-count") && Number(token, out float count) && count >= 0) iterations = count;
-            else if ((shorthand || key is "animation-fill-mode") && token is "forwards" or "backwards" or "both" or "none")
-                fill = token switch { "forwards"=>1, "backwards"=>2, "both"=>3, _=>0 };
-            else if ((shorthand || key is "animation-direction") && token is "normal" or "reverse" or "alternate" or "alternate-reverse")
-                direction = token switch { "reverse"=>CssDirection.Reverse, "alternate"=>CssDirection.Alternate,
-                    "alternate-reverse"=>CssDirection.AlternateReverse, _=>CssDirection.Normal };
-            else if ((shorthand || key is "animation-timing-function") && token is "ease" or "linear" or "ease-in" or "ease-out" or "ease-in-out" or "step-start" or "step-end")
-                timing = token switch { "linear"=>CssTiming.Linear, "ease-in"=>CssTiming.EaseIn, "ease-out"=>CssTiming.EaseOut,
-                    "ease-in-out"=>CssTiming.EaseInOut, "step-start"=>CssTiming.StepStart, "step-end"=>CssTiming.StepEnd, _=>CssTiming.Ease };
-            else if (shorthand && token is "running") continue;
-            else if ((shorthand || key is "animation-name") && name == null && token.Length <= 128) name = token.ToString();
-            else return;
+            "animation" => -1, "animation-name" => 0, "animation-duration" => 1,
+            "animation-iteration-count" => 2, "animation-fill-mode" => 3, "animation-delay" => 4,
+            "animation-direction" => 5, "animation-timing-function" => 6, "animation-play-state" => 7, _ => -2
+        };
+        if (component == -2) return;
+        Span<float> entries = stackalloc float[32 * AnimationComponents];
+        int count = 0;
+        while (true)
+        {
+            if (count == 32) return;
+            int comma = FindTopLevel(value, ",");
+            var row = entries.Slice(count * AnimationComponents, AnimationComponents);
+            row.Clear();
+            row[2] = 1;
+            if (!ParseOneAnimation(value[..comma].Trim(), component, row)) return;
+            count++;
+            if (comma == value.Length) break;
+            value = value[(comma + 1)..];
         }
-        if (shorthand || key is "animation-name")
+        if (count > 1 && _animationLists.Count > 4096 - AnimationComponents) return;
+        for (int i = 0; i < AnimationComponents; i++)
         {
-            int index = 0;
-            if (name is not (null or "none"))
+            if (component >= 0 && i != component) continue;
+            Declaration part = new() { Number = entries[i] };
+            if (count > 1)
             {
-                index = _animationNames.IndexOf(name)+1;
-                if (index == 0)
+                var list = new float[count];
+                for (int j=0;j<count;j++) list[j] = entries[j * AnimationComponents + i];
+                int existing = _animationLists.FindIndex(previous=>previous.AsSpan().SequenceEqual(list));
+                if (existing < 0) { existing = _animationLists.Count; _animationLists.Add(list); }
+                part.Y = existing + 1;
+            }
+            Put(block, (Property)((int)Property.AnimationName + i), rank, part);
+        }
+    }
+
+    private bool ParseOneAnimation(ReadOnlySpan<char> rest, int component, Span<float> row)
+    {
+        if (rest.IsEmpty) return false;
+        int seen = 0;
+        while (!rest.IsEmpty)
+        {
+            int end = FindTopLevel(rest, Whitespace);
+            var part = rest[..end];
+            rest = rest[end..].TrimStart();
+            if (component >= 0 && !rest.IsEmpty) return false;
+            string token = part.ToString();
+            int slot;
+            float value;
+            if (component is -1 or 1 or 4 && TransitionDuration(part[0]=='-' ? part[1..] : part,out float ms,86400000))
+            {
+                slot = component == 4 || (seen & 2) != 0 ? 4 : 1;
+                if (slot == 1 && part[0]=='-') return false;
+                value = part[0]=='-' ? -ms : ms;
+            }
+            else if (component is -1 or 2 && (token == "infinite" || Number(part,out _) ))
+            {
+                slot = 2;
+                if (token == "infinite") value = float.PositiveInfinity;
+                else if (!Number(part,out value) || value < 0) return false;
+            }
+            else if (component is -1 or 3 && token is "forwards" or "backwards" or "both" or "none")
+            {
+                slot = 3;
+                value = token switch { "forwards"=>1, "backwards"=>2, "both"=>3, _=>0 };
+            }
+            else if (component is -1 or 5 && token is "normal" or "reverse" or "alternate" or "alternate-reverse")
+            {
+                slot = 5;
+                value = token switch { "reverse"=>1, "alternate"=>2, "alternate-reverse"=>3, _=>0 };
+            }
+            else if (component is -1 or 6 && CssEasing.Parse(token,out var curve))
+            {
+                slot = 6;
+                int index = _easings.FindIndex(item=>item.Text==token);
+                if (index < 0)
                 {
-                    if (_animationNames.Count >= 1024) return;
-                    _animationNames.Add(name);
+                    if (_easings.Count >= 1024) return false;
+                    index = _easings.Count;
+                    _easings.Add(curve);
+                }
+                value = index;
+            }
+            else if (component is -1 or 7 && token is "paused" or "running")
+            {
+                slot = 7;
+                value = token == "paused" ? 1 : 0;
+            }
+            else if (component is -1 or 0 && token.Length <= 128 && !part.ContainsAny("(){};") && !char.IsDigit(part[0]))
+            {
+                slot = 0;
+                int index = token == "none" ? 0 : _animationNames.IndexOf(token)+1;
+                if (index == 0 && token != "none")
+                {
+                    if (_animationNames.Count >= 1024) return false;
+                    _animationNames.Add(token);
                     index = _animationNames.Count;
                 }
+                value = index;
             }
-            Put(block, Property.AnimationName, rank, new() { Number = index });
+            else return false;
+            if ((seen & (1<<slot)) != 0) return false;
+            seen |= 1<<slot;
+            row[slot] = value;
         }
-        if (shorthand || key is "animation-duration") Put(block, Property.AnimationDuration, rank, new() { Number = duration });
-        if (shorthand || key is "animation-iteration-count") Put(block, Property.AnimationIterations, rank, new() { Number = iterations });
-        if (shorthand || key is "animation-fill-mode") Put(block, Property.AnimationFill, rank, new() { Number = fill });
-        if (shorthand || key is "animation-delay") Put(block, Property.AnimationDelay, rank, new() { Number = delay });
-        if (shorthand || key is "animation-direction") Put(block, Property.AnimationDirection, rank, new() { Number = (int)direction });
-        if (shorthand || key is "animation-timing-function") Put(block, Property.AnimationTiming, rank, new() { Number = (int)timing });
+        return true;
     }
 
     private CssAnimation? Animation(ReadOnlySpan<Declaration> values)
     {
-        int id = (int)values[(int)Property.AnimationName].Number;
-        float duration = values[(int)Property.AnimationDuration].Number;
-        var count = values[(int)Property.AnimationIterations];
-        if (id == 0 || duration <= 0 || count.Rank != 0 && count.Number == 0) return null;
-        string name = _animationNames[id-1];
-        return _keyframes.TryGetValue(name, out var frames)
-            ? new(name, frames, duration, count.Rank == 0 ? 1 : count.Number, (int)values[(int)Property.AnimationFill].Number,
-                values[(int)Property.AnimationDelay].Number, (CssDirection)values[(int)Property.AnimationDirection].Number,
-                (CssTiming)values[(int)Property.AnimationTiming].Number)
-            : null;
+        var names = values[(int)Property.AnimationName];
+        if (names.Rank == 0) return null;
+        int count = names.Y == 0 ? 1 : _animationLists[(int)names.Y-1].Length;
+        CssAnimation? next = null;
+        Span<float> row = stackalloc float[AnimationComponents];
+        for (int index=count-1;index>=0;index--)
+        {
+            for (int i=0;i<row.Length;i++)
+            {
+                var d = values[(int)Property.AnimationName+i];
+                if (d.Y==0) row[i] = i==2 && d.Rank==0 ? 1 : d.Number;
+                else
+                {
+                    var list = _animationLists[(int)d.Y-1];
+                    row[i] = list[index % list.Length];
+                }
+            }
+            if (row[0] == 0 || row[1] <= 0 || row[2] == 0) continue;
+            string name = _animationNames[(int)row[0]-1];
+            if (!_keyframes.TryGetValue(name,out var frames)) continue;
+            next = new(name,frames,row[1],row[2],(int)row[3],row[4],(CssDirection)row[5],CssTiming.Ease)
+            {
+                Curve = _easings[(int)row[6]], Paused = row[7]!=0, Next = next,
+                HasTranslation = Array.Exists(frames,static frame=>frame.X.HasValue)
+            };
+        }
+        return next;
     }
+
 }

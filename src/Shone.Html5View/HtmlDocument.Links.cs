@@ -65,6 +65,7 @@ public sealed partial class HtmlDocument
 
     private void Activate(int target)
     {
+        if (_script == null && _dom.Tag(target) == "input") _dom.ActivateChoice(target);
         int link = LinkAncestor(target);
         if (link < 0) { _dom.ActivateSummary(target); return; }
         if (!_dom.Connected(link)) return;
