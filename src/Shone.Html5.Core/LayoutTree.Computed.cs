@@ -115,11 +115,11 @@ internal sealed partial class LayoutTree
         var s = box.Style;
         string? content = null;
         CssVariableEnvironment? env = null;
-        bool pseudoBox = false;
+        PseudoBox? pseudoBox = null;
         if (pseudo != 0)
         {
             s = CascadeAt(id).PseudoStyle(id, pseudo == 1, s, out content, out env);
-            if (_generatedBoxes.TryGetValue((id, pseudo == 1), out var generated)) { s = generated.Style; pseudoBox = true; }
+            if (_generatedBoxes.TryGetValue((id, pseudo == 1), out pseudoBox)) s = pseudoBox.Style;
         }
         if (name == "content") return content == null ? "normal" :
             "\"" + content.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
@@ -130,8 +130,8 @@ internal sealed partial class LayoutTree
         }
         var edges = s.Flow?.Edges;
         float t = edges?.Top ?? 0, r = edges?.Right ?? 0, b = edges?.Bottom ?? 0, l = edges?.Left ?? 0;
-        bool measured = (pseudo == 0 || pseudoBox) && box.Measured && s.Display != BoxDisplay.None;
-        var rect = pseudo == 0 ? box.Local : pseudoBox ? PseudoRect(s, box.Local) : default;
+        bool measured = (pseudo == 0 || pseudoBox != null) && box.Measured && s.Display != BoxDisplay.None;
+        var rect = pseudo == 0 ? box.Local : pseudoBox != null ? PseudoRect(pseudoBox, box.Local) : default;
         var matrix = s.Transform.Resolve(rect);
         return name switch
         {

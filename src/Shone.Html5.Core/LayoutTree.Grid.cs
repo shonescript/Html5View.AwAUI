@@ -412,7 +412,7 @@ internal sealed partial class LayoutTree
         else item.Text.Layout(item.Width);
         var flow = box.Flow ??= new FlowIndex();
         flow.Reset();
-        var paragraph = new Paragraph(item.Text, [item.Id], [], [], [], []);
+        var paragraph = new Paragraph(item.Text, [item.Id], [], [], [], []) { InkOverflow = EffectOverflow(box.Style) };
         flow.Rows.Add(new() { Node = item.Id, Height = paragraph.Height, Inline = paragraph });
         flow.Seal();
         box.Local = new Rect(0, 0, item.Width, constraint is GridConstraint.Stretch or GridConstraint.FlexSize ? height : paragraph.Height);

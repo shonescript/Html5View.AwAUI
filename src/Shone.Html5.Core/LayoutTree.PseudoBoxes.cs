@@ -9,6 +9,8 @@ internal sealed partial class LayoutTree
     {
         internal BoxStyle Style;
         internal Playback? Playback;
+        internal bool InFlow;
+        internal Rect Local;
     }
 
     private readonly Dictionary<(int Id, bool Before), PseudoBox> _generatedBoxes = [];
@@ -25,9 +27,13 @@ internal sealed partial class LayoutTree
         if (owner.Display != BoxDisplay.None && css.HasPseudoRules && css.PseudoContent(id, before) == "")
             style = css.PseudoStyle(id, before, owner, out _, out _);
         if (pseudo?.Playback is { Done: false }) _activePseudos--;
-        if (style.Display == BoxDisplay.None || Position(style) != BoxPosition.Absolute && style.Motion?.Path == null)
+        bool inFlow = owner.Display is BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.InlineBlock &&
+            owner.Flow?.Columns != true && style.Display is BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.Table &&
+            Position(style) == BoxPosition.Static && !Floating(style) && style.Motion?.Path == null;
+        if (style.Display == BoxDisplay.None || !inFlow && Position(style) != BoxPosition.Absolute && style.Motion?.Path == null)
         {
             if (_generatedBoxes.Remove(key)) _fullDamage = true;
+            if (!_all && pseudo?.InFlow == true) Invalidate(id);
             return;
         }
         if (pseudo == null)
@@ -43,7 +49,11 @@ internal sealed partial class LayoutTree
             if (!playback.Done) _activePseudos++;
         }
         else pseudo.Playback = null;
+        if (inFlow) MarkFlow(id, BoxPosition.Static);
+        if (!_all && (pseudo.InFlow != inFlow || inFlow && GeometryKey(pseudo.Style) != GeometryKey(style)))
+            Invalidate(id);
         if (pseudo.Style != style) _fullDamage = true;
+        pseudo.InFlow = inFlow;
         pseudo.Style = style;
     }
 
@@ -64,8 +74,34 @@ internal sealed partial class LayoutTree
         return changed;
     }
 
-    private static Rect PseudoRect(in BoxStyle style, Rect container)
+    private bool HasFlowPseudo(int id) => _generatedBoxes.Count != 0 &&
+        (_generatedBoxes.GetValueOrDefault((id, true))?.InFlow == true || _generatedBoxes.GetValueOrDefault((id, false))?.InFlow == true);
+
+    // Generated blocks share their owner's exclusion list without acquiring a
+    // DOM handle or displacing the owner's used box in the geometry index.
+    private void PlaceFlowPseudo(int id, bool before, Exclusions exclusions, float width, float height, ref float cursor)
     {
+        if (_generatedBoxes.Count == 0 || !_generatedBoxes.TryGetValue((id, before), out var pseudo) || !pseudo.InFlow) return;
+        ref readonly var parent = ref _boxes[id].Style;
+        ref readonly var s = ref pseudo.Style;
+        float px = s.PaddingLeft + s.PaddingRight, py = s.PaddingTop + s.PaddingBottom;
+        float inner = s.WidthSize.Resolve(width) is float w ? w - (s.BorderBox ? px : 0) :
+            width - px - s.MarginLeft - s.MarginRight;
+        float block = s.HeightSize.Resolve(height) is float h ? h - (s.BorderBox ? py : 0) : 0;
+        inner = ClampSize(Math.Max(0, inner), width, s.MinWidthSize, s.MaxWidthSize, s.BorderBox ? px : 0);
+        block = ClampSize(Math.Max(0, block), height, s.MinHeightSize, s.MaxHeightSize, s.BorderBox ? py : 0);
+        cursor = exclusions.Clear(cursor, s.Flow?.Clear ?? FloatSide.None);
+        pseudo.Local = new Rect(parent.PaddingLeft + s.MarginLeft, parent.PaddingTop + cursor + s.MarginTop,
+            inner + px, block + py);
+        cursor = Math.Max(0, cursor + s.MarginTop + block + py + s.MarginBottom);
+    }
+
+    private static Rect PseudoRect(PseudoBox box, Rect container)
+    {
+        ref readonly var style = ref box.Style;
+        if (box.InFlow)
+            return box.Local.Offset(container.X + style.TranslateX + style.TranslateXFraction * box.Local.Width,
+                container.Y + style.TranslateY + style.TranslateYFraction * box.Local.Height);
         float? left = style.Flow?.Left.Resolve(container.Width), right = style.Flow?.Right.Resolve(container.Width);
         float? top = style.Flow?.Top.Resolve(container.Height), bottom = style.Flow?.Bottom.Resolve(container.Height);
         float px = style.PaddingLeft + style.PaddingRight, py = style.PaddingTop + style.PaddingBottom;
@@ -85,7 +121,7 @@ internal sealed partial class LayoutTree
         ref readonly var s = ref pseudo.Style;
         if (s.IgnorePointer || s.Invisible) return false;
         reference = reference.Offset(-ScrollLeft(id), -ScrollOffset(id));
-        var rect = PseudoRect(s, reference);
+        var rect = PseudoRect(pseudo, reference);
         var matrix = BoxMatrix(s, rect);
         if (s.Motion?.Path != null) matrix *= PathMatrix(s, rect, reference, _boxes[id].Style.Radius);
         return InversePoint(matrix, ref point) && CssClip.Contains(CssMotion.RoundBox(rect, s.Radius), point) &&
@@ -98,15 +134,16 @@ internal sealed partial class LayoutTree
         ref readonly var s = ref pseudo.Style;
         if (s.Opacity <= 0 || s.Invisible) return;
         reference = reference.Offset(-ScrollLeft(id), -ScrollOffset(id));
-        var rect = PseudoRect(s, reference);
+        var rect = PseudoRect(pseudo, reference);
         if (rect.IsEmpty || !rect.IsFinite) return;
         var matrix = BoxMatrix(s, rect);
         if (s.Motion?.Path != null) matrix *= PathMatrix(s, rect, reference, _boxes[id].Style.Radius);
-        if (!TryInverse(matrix, out var inverse) || !(s.Filter?.Inflate(rect) ?? rect).TransformBounds(matrix).Intersects(clip)) return;
+        var bounds = EffectBounds(rect, s);
+        if (!TryInverse(matrix, out var inverse) || !(s.Filter?.Inflate(bounds) ?? bounds).TransformBounds(matrix).Intersects(clip)) return;
         var output = clip.TransformBounds(inverse);
         if (s.Mask != null) output = output.Intersect(rect);
         if (!output.IsFinite || output.IsEmpty) return;
-        var input = FilterInput(s.Filter, output).Intersect(rect);
+        var input = FilterInput(s.Filter, output).Intersect(bounds);
         if (!input.IsFinite || input.IsEmpty) return;
         Flush(dc);
         dc.Save();
@@ -124,9 +161,12 @@ internal sealed partial class LayoutTree
                 s.Mask == null ? input : output, s.Mask == null ? s.Filter : null));
             if (s.Mask != null && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, input, s.Filter));
             var rounded = CssMotion.RoundBox(rect, s.Radius);
+            if (s.Shadow.Enabled && s.Shadow.Effect?.Inset != true) PaintShadow(dc, rect, s);
             if (!s.Background.IsTransparent) dc.FillRoundRect(rounded, s.Background);
             if (s.Image != null) dc.FillRoundRect(rounded, new Paint(s.Image.BrushFor(rect)));
+            if (s.Shadow.Effect?.Inset == true) PaintShadow(dc, rect, s);
             if (s.Flow?.Edges != null) PaintStyledBorder(dc, rect, s, s.Flow.Edges);
+            if (s.OutlineWidth > 0) PaintOutline(dc, rect, s, input);
             Flush(dc);
             if (s.Mask != null)
             {

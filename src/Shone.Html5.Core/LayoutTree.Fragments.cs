@@ -19,7 +19,7 @@ internal sealed partial class LayoutTree
     {
         float y = flow.Top(slot);
         var row = flow.Rows[slot];
-        if (row.Inline != null) return (y, y + row.Height);
+        if (row.Inline != null) return (y - row.Inline.InkOverflow, y + row.Height + row.Inline.InkOverflow);
         ref var box = ref _boxes[row.Node];
         if (flow.Slices(slot) is { } slices)
         {
@@ -110,6 +110,7 @@ internal sealed partial class LayoutTree
                 floats.Reset(tracks.Width);
             }
             float y = 0;
+            PlaceFlowPseudo(id, true, floats, tracks.Width, definite ? height : 0, ref y);
             for (int n = _dom.FlatFirst(id); n >= 0;)
             {
                 ChargeFlow();
@@ -174,7 +175,8 @@ internal sealed partial class LayoutTree
                         x = band.Left;
                         if (s.WidthSize.Unit == SizeUnit.Auto) childWidth = band.Right - x;
                     }
-                    if (!IsFormattingRoot(s) && (floats.Active(top) || b.FloatPath) && _dom.FlatFirst(child) >= 0)
+                    if (!IsFormattingRoot(s) && (floats.Active(top) || b.FloatPath) &&
+                        (_dom.FlatFirst(child) >= 0 || HasFlowPseudo(child)))
                         Measure(child, childWidth, height, exclusions: floats, blockTop: top);
                     else Measure(child, childWidth, height);
                     y = top + OuterHeight(b);
@@ -183,6 +185,7 @@ internal sealed partial class LayoutTree
                 if (containing && b.AbsolutePath && !PositionedContainer(s))
                     CollectAbsolute(id, child, flow, x, top);
             }
+            PlaceFlowPseudo(id, false, floats, tracks.Width, definite ? height : 0, ref y);
             if (columns)
                 y = ArrangeColumns(flow, tracks, definite ? height : null, style.Flow!.FillAuto);
             else if (inherited == null && (IsFormattingRoot(style) || id == _html || IsGrid(_boxes[box.Owner].Style.Display) || IsFlex(_boxes[box.Owner].Style.Display)))

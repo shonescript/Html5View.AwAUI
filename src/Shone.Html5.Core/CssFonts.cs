@@ -129,12 +129,23 @@ internal sealed partial class LayoutTree
         var previous = _lastFonts;
         _lastFonts = ActiveFonts;
         if (previous.SequenceEqual(ActiveFonts)) return;
+        _probes.Clear();
+        _alt.Clear();
+        _markerCache.Clear();
         _controlText.Clear();
         FontsChanged();
     }
 
     internal void FontAvailable(string family)
     {
+        // These layouts retain shaped glyph runs independently of the text
+        // engine's cache. The style may compare equal after a face arrives.
+        foreach (var (id, probe) in _probes)
+            if (Uses(probe.Style)) _probes.Remove(id);
+        foreach (var (id, alt) in _alt)
+            if (Uses(alt.Style)) _alt.Remove(id);
+        _markerCache.Clear();
+        if (_all) _controlText.Clear();
         if (_all) return;
         // Rebuild only formatting contexts that can use this family. Include
         // generated runs, which do not have a dedicated DOM text node.

@@ -783,6 +783,18 @@ internal sealed partial class LayoutTree
 
     private void PropagateOverflow(int id)
     {
+        if (_boxes[id].Inline && (uint)_boxes[id].Owner < _boxes.Length)
+        {
+            ref readonly var inline = ref _boxes[id];
+            if (_boxes[inline.Owner].Flow is not { } rows || (uint)inline.Slot >= rows.Rows.Count ||
+                rows.Rows[inline.Slot].Inline is not { } paragraph) return;
+            float extra = inline.Measured ? Overflow(inline) : EffectOverflow(inline.Style);
+            if (extra <= paragraph.InkOverflow) return;
+            paragraph.InkOverflow = extra;
+            if (rows is FragmentFlow fragments) RefreshGridRun(fragments, inline.Slot);
+            else rows.IncludeOverflow(extra);
+            id = inline.Owner;
+        }
         for (; id > 0 && id != _documentRoot && _boxes[id].Measured && !_boxes[id].Style.Fixed; id = _boxes[id].Owner)
         {
             ref var b = ref _boxes[id];
@@ -918,7 +930,8 @@ internal sealed partial class LayoutTree
         int leaf = _dom.FlatFirst(id);
         // A definite-height block with exactly one text node has no element descendants
         // whose geometry depends on shaping. Account for potential overflow even when offscreen.
-        if (!replaced && leaf >= 0 && exclusions != null)
+        bool hasContent = !replaced && (leaf >= 0 || HasFlowPseudo(id));
+        if (hasContent && exclusions != null)
         {
             // Keep edges in the formatting root's coordinates. Ordinary blocks
             // only change the line interval while their children are measured.
@@ -929,7 +942,7 @@ internal sealed partial class LayoutTree
             try { BuildFragments(id, inner, childHeight, height.HasValue, exclusions); }
             finally { (exclusions.X, exclusions.Y, exclusions.Width) = saved; }
         }
-        else if (!replaced && leaf >= 0 && (box.Complex || s.Flow?.Columns == true))
+        else if (hasContent && (box.Complex || s.Flow?.Columns == true))
             BuildFragments(id, inner, childHeight, height.HasValue);
         else if (shaped != null)
         {
@@ -1150,7 +1163,7 @@ internal sealed partial class LayoutTree
         leaf.Slot = slot;
         leaf.Inline = true;
         leaf.Local = new Rect(line.LineCount == 1 ? line.GetLine(0).Left : 0, 0, line.Width, line.Height);
-        return new Paragraph(line, [first], [], [], [], []);
+        return new Paragraph(line, [first], [], [], [], []) { InkOverflow = EffectOverflow(leaf.Style) };
     }
 
     // Scratch belongs to the current formatting invocation, never to the resulting
@@ -1194,7 +1207,8 @@ internal sealed partial class LayoutTree
         var objects = scratch.Objects;
         var runs = scratch.Runs;
         var ranges = scratch.Ranges;
-        Dictionary<int, (Color Ink, bool Hidden)>? generated = null;
+        Dictionary<int, (Color Ink, bool Hidden, BoxShadow Shadow)>? generated = null;
+        float inkOverflow = 0;
         int offset = 0;
         bool content = false;
         for (int i = first; i != end; i = _dom.FlatNext(i)) AppendInline(i);
@@ -1223,10 +1237,16 @@ internal sealed partial class LayoutTree
             }
             _boxes[node].Local = r;
         }
-        for (int i = 0; i < objects.Count; ++i) _boxes[objects[i]].Local = layout.GetPlaceholderRect(i);
+        for (int i = 0; i < objects.Count; ++i)
+        {
+            ref var item = ref _boxes[objects[i]];
+            item.Local = layout.GetPlaceholderRect(i);
+            inkOverflow = Math.Max(inkOverflow, Overflow(item));
+        }
         var result = new Paragraph(layout, owners.ToArray(), breaks.ToArray(), labels.ToArray(), objects.ToArray(), fragments.ToArray())
         {
             Generated = generated,
+            InkOverflow = inkOverflow,
             Runs = runs.Count == 0 || runs.Count == 1 && runs[0].Start == 0 && runs[0].DomOffsets == null && objects.Count == 0
                 ? null : runs.ToArray()
         };
@@ -1279,6 +1299,7 @@ internal sealed partial class LayoutTree
                 return;
             }
             b.Local = default;
+            inkOverflow = Math.Max(inkOverflow, EffectOverflow(b.Style));
             int range = ranges.Count;
             ranges.Add(default);
             AppendGenerated(node, true);
@@ -1327,7 +1348,8 @@ internal sealed partial class LayoutTree
             if (push) builder.Pop();
             offset = builder.Length;
             if (start >= offset) return;
-            (generated ??= [])[owners.Count] = (style.Foreground, style.Invisible);
+            (generated ??= [])[owners.Count] = (style.Foreground, style.Invisible, style.TextShadow);
+            inkOverflow = Math.Max(inkOverflow, EffectOverflow(style));
             content |= !OnlyCollapsible(value, style.WhiteSpace);
             if (owners.Count != 0) breaks.Add(start);
             labels.Add(owners.Count);

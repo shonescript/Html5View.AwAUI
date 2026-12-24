@@ -113,7 +113,9 @@ internal class FlowIndex
         else _sums = null;
         for (int i = 1; i <= count; i++)
         {
-            float height = Rows[i - 1].Height;
+            var row = Rows[i - 1];
+            if (row.Inline != null) IncludeOverflow(row.Inline.InkOverflow);
+            float height = row.Height;
             Total += height;
             if (_sums is null) continue;
             _sums[i] += height;
@@ -177,7 +179,8 @@ internal sealed class Paragraph(TextLayout layout, int[] textIds, int[] breaks, 
     internal readonly InlineFragment[] Fragments = fragments;
     internal int SourceStart;
     internal int SourceLength;
-    internal Dictionary<int, (Color Ink, bool Hidden)>? Generated;
+    internal float InkOverflow;
+    internal Dictionary<int, (Color Ink, bool Hidden, BoxShadow Shadow)>? Generated;
     internal TextRun[]? Runs; // null for a direct, single text node
 
     internal readonly record struct TextRun(int Start, int End, int[]? DomOffsets);

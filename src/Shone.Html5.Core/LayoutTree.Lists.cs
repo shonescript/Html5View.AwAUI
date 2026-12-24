@@ -12,7 +12,8 @@ internal sealed partial class LayoutTree
 {
     // Compute ordinals while building the block index, but shape markers only when
     // their rows are exposed. Color is deliberately not part of the shaping key.
-    private readonly record struct MarkerKey(MarkerType Type, int Value, float Size, float Height, bool Bold, FontStyle Style, GenericFamily Family);
+    private readonly record struct MarkerKey(MarkerType Type, int Value, float Size, float Height, int Weight,
+        FontStyle Style, GenericFamily Family, FontFamilyList? List, float LetterSpacing, float WordSpacing);
     private readonly Dictionary<MarkerKey, TextLayout> _markerCache = [];
     private readonly Dictionary<int, TextLayout> _visibleMarkers = [];
 
@@ -28,7 +29,7 @@ internal sealed partial class LayoutTree
     {
         bool open = _dom.Attribute(id, "open") != null;
         var key = new MarkerKey(MarkerType.None, open ? 1 : 0, style.FontSize, style.LineHeight,
-            style.Bold, style.FontStyle, style.Family);
+            style.FontWeight, style.FontStyle, style.Family, style.FontList, style.LetterSpacing, style.WordSpacing);
         if (!_markerCache.TryGetValue(key, out var layout))
         {
             if (_markerCache.Count >= 512) _markerCache.Clear();
@@ -108,7 +109,8 @@ internal sealed partial class LayoutTree
     {
         ref readonly var style = ref box.Style;
         int number = style.Marker <= MarkerType.Square ? 0 : box.Ordinal;
-        var key = new MarkerKey(style.Marker, number, style.FontSize, style.LineHeight, style.Bold, style.FontStyle, style.Family);
+        var key = new MarkerKey(style.Marker, number, style.FontSize, style.LineHeight,
+            style.FontWeight, style.FontStyle, style.Family, style.FontList, style.LetterSpacing, style.WordSpacing);
         if (!_markerCache.TryGetValue(key, out var layout))
         {
             if (_markerCache.Count >= 512) _markerCache.Clear();

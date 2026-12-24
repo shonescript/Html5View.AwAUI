@@ -572,9 +572,9 @@ internal sealed partial class LayoutTree
             if (s.Backdrop!=null && id!=CanvasBackground)PaintBackdrop(dc,id,rect,clip);
             if (s.Shadow.Effect?.Inset == true) PaintShadow(dc, rect, s);
             if (s.Flow?.Edges is { } edges && !CollapsedPart(id)) PaintStyledBorder(dc, rect, s, edges);
-            if (s.OutlineWidth > 0) PaintOutline(dc, rect, s, clip);
             if (s.Marker != MarkerType.None && _dom.Tag(id) == "li") PaintMarker(dc, id, rect, s);
         }
+        var outlineClip = clip;
         if (s.Clip)
         {
             Flush(dc);
@@ -623,6 +623,7 @@ internal sealed partial class LayoutTree
             PaintVerticalScrollBar(dc, id, PaddingPort(rect, s), clip);
         if (!s.Invisible && _focus == id && Focused == id) FocusRing(dc, rect);
         if (s.Clip) { Flush(dc); dc.Restore(); }
+        if (!s.Invisible && s.OutlineWidth > 0) PaintOutline(dc, rect, s, outlineClip);
         if (layer)
         {
             Flush(dc);
@@ -676,6 +677,7 @@ internal sealed partial class LayoutTree
     private void PaintInline(DrawingContext dc, Paragraph paragraph, in BoxStyle root, float x, float y, Rect clip)
     {
         var ids = paragraph.TextIds;
+        bool outlines = false;
         if (ids.Length > 0)
         {
             // Fonts can overhang their line box. Conservatively disable backdrop folding below this run.
@@ -696,31 +698,48 @@ internal sealed partial class LayoutTree
                     dc.FillRect(bounds, new Paint(image.BrushFor(bounds)));
                 }
                 if (span.Shadow.Effect?.Inset == true) PaintShadow(dc, bounds, span);
-                if (span.OutlineWidth > 0) PaintOutline(dc, bounds, span, clip);
+                outlines |= span.OutlineWidth > 0;
                 decorations |= span.Decoration;
             }
             if (_dom.Selected is { Collapsed: false } range) Highlight(dc, paragraph, x, y, range);
             if (_focus > 0 && Focused == _focus)
                 foreach (ref readonly var part in paragraph.Fragments.AsSpan())
                     if (part.Node == _focus) FocusRing(dc, part.Bounds.Offset(x, y));
-            if ((decorations & (TextDecorationLine.Underline | TextDecorationLine.Overline)) != 0)
-                Decorate(dc, paragraph, root, x, y, TextDecorationLine.Underline | TextDecorationLine.Overline, clip);
             Flush(dc);
             (Color Ink, bool Hidden) RunColor(int index)
             {
-                if (paragraph.Generated != null && paragraph.Generated.TryGetValue(index, out var generated)) return generated;
+                if (paragraph.Generated != null && paragraph.Generated.TryGetValue(index, out var generated))
+                    return (generated.Ink, generated.Hidden);
                 ref readonly var style = ref _boxes[ids[index]].Style;
                 return (style.Foreground, style.Invisible);
             }
+            BoxShadow RunShadow(int index)
+            {
+                if (paragraph.Generated != null && paragraph.Generated.TryGetValue(index, out var generated))
+                    return generated.Hidden ? default : generated.Shadow;
+                ref readonly var style = ref _boxes[ids[index]].Style;
+                return style.Invisible ? default : style.TextShadow;
+            }
             for (int i = 0; i < ids.Length; i++)
             {
-                var shadow = _boxes[ids[i]].Style.TextShadow;
-                if (!shadow.Enabled || shadow.Color.IsTransparent || RunColor(i).Hidden) continue;
+                var shadow = RunShadow(i);
+                if (!shadow.Enabled || shadow.Color.IsTransparent) continue;
+                int end = i + 1;
+                while (end < ids.Length && RunShadow(end) == shadow) end++;
                 var blur = shadow.Effect?.TextFilter;
                 if (blur != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, FilterInput(blur, clip), blur));
-                paragraph.Layout.Paint(dc, new Point(x + shadow.X, y + shadow.Y), paragraph.Breaks,
-                    paragraph.Labels, i, new Paint(shadow.Color));
+                var shifted = new Point(x + shadow.X, y + shadow.Y);
+                var paint = new Paint(shadow.Color);
+                if (i == 0 && end == ids.Length) paragraph.Layout.Paint(dc, shifted, paint);
+                else for (int run = i; run < end; run++)
+                    paragraph.Layout.Paint(dc, shifted, paragraph.Breaks, paragraph.Labels, run, paint);
                 if (blur != null) dc.PopLayer();
+                i = end - 1;
+            }
+            if ((decorations & (TextDecorationLine.Underline | TextDecorationLine.Overline)) != 0)
+            {
+                Decorate(dc, paragraph, root, x, y, TextDecorationLine.Underline | TextDecorationLine.Overline, clip);
+                Flush(dc);
             }
             var (ink, hidden) = RunColor(0);
             int same = 1;
@@ -739,6 +758,12 @@ internal sealed partial class LayoutTree
                 Decorate(dc, paragraph, root, x, y, TextDecorationLine.LineThrough, clip);
         }
         foreach (int obj in paragraph.Objects) PaintBox(dc, obj, x, y, clip);
+        if (outlines)
+            foreach (ref readonly var part in paragraph.Fragments.AsSpan())
+            {
+                ref readonly var span = ref _boxes[part.Node].Style;
+                if (!span.Invisible && span.OutlineWidth > 0) PaintOutline(dc, part.Bounds.Offset(x, y), span, clip);
+            }
     }
 
     // Paint the decorating element's fragments, not the leaf's union bounds. The line therefore
