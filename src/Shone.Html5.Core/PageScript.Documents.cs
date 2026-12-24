@@ -20,7 +20,10 @@ internal sealed partial class PageScript
         });
         engine.SetFunction<string,string,int>("__page_qualifiedElement",dom.QualifiedElement);
         engine.SetFunction<string,int>("__page_newDocument",dom.NewDocument);
-        engine.SetFunction<int>("__page_newDoctype",dom.NewDoctype);
+        engine.SetFunction<string,string,string,int>("__page_newDoctype",dom.NewDoctype);
+        engine.SetFunction<int,string>("__page_doctypeName", id => dom.DoctypeInfo(id).Name);
+        engine.SetFunction<int,string>("__page_doctypePublic", id => dom.DoctypeInfo(id).PublicId);
+        engine.SetFunction<int,string>("__page_doctypeSystem", id => dom.DoctypeInfo(id).SystemId);
         engine.SetFunction<string,string,int>("__page_parseDetached",dom.ParseDetached);
     }
 
@@ -62,9 +65,7 @@ internal sealed partial class PageScript
             createDocumentType(name,publicId='',systemId=''){
               name=semanticString(name);
               attributeName(name,null,false);
-              const result=ownedNode(implementationOwners.get(this),host.newDoctype());
-              Object.defineProperties(result,{name:{value:name},publicId:{value:String(publicId)},systemId:{value:String(systemId)}});
-              return result;
+              return ownedNode(implementationOwners.get(this),host.newDoctype(name,String(publicId),String(systemId)));
             }
             createDocument(ns,name='',doctype=null){
               if(doctype!==null&&!(doctype instanceof DocumentType))throw new TypeError('Expected DocumentType');

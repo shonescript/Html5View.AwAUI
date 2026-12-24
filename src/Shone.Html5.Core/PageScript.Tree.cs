@@ -68,7 +68,9 @@ internal sealed partial class PageScript
             get length() { return this.data.length; }
           }
           class DocumentType extends Node {
-            get name() { return 'html'; }
+            get name() { return host.doctypeName(idOf(this)); }
+            get publicId() { return host.doctypePublic(idOf(this)); }
+            get systemId() { return host.doctypeSystem(idOf(this)); }
             get textContent() { return null; }
             set textContent(value) {}
           }

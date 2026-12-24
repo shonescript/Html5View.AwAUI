@@ -113,6 +113,11 @@ internal sealed partial class DomTree
     {
         if (Tag(source) == "#document" || depth > MaxDepth) throw new InvalidOperationException("Unsupported document or clone depth.");
         ref var original = ref At(source);
+        if (original.Tag == "#doctype")
+        {
+            var info = DoctypeInfo(source);
+            return NewDoctype(info.Name, info.PublicId, info.SystemId);
+        }
         int copy = Add(original.Tag, original.Text);
         At(copy).Svg = original.Svg;
         if (_qualified.TryGetValue(source,out var qualified)) _qualified[copy] = qualified;

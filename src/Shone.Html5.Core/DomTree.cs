@@ -153,6 +153,7 @@ internal sealed partial class DomTree
             ref var y = ref At(b);
             if (x.Tag != y.Tag || x.Svg != y.Svg || x.Text != y.Text ||
                 _qualified.GetValueOrDefault(a) != _qualified.GetValueOrDefault(b) ||
+                Tag(a) == "#doctype" && DoctypeInfo(a) != DoctypeInfo(b) ||
                 x.Depth - At(left).Depth != y.Depth - At(right).Depth ||
                 (x.Attributes?.Length ?? 0) != (y.Attributes?.Length ?? 0)) return false;
             if (x.Attributes != null)

@@ -61,7 +61,19 @@ internal sealed partial class DomTree
         return id;
     }
 
-    internal int NewDoctype() => Add("#doctype",null);
+    private readonly Dictionary<int,(string Name,string PublicId,string SystemId)> _doctypes = [];
+
+    internal (string Name,string PublicId,string SystemId) DoctypeInfo(int id) =>
+        _doctypes.GetValueOrDefault(id, ("html", "", ""));
+
+    internal int NewDoctype(string name, string publicId, string systemId)
+    {
+        XmlConvert.VerifyName(name);
+        ReserveValues(checked(name.Length + publicId.Length + systemId.Length));
+        int id = Add("#doctype", null);
+        _doctypes.Add(id, (name, publicId, systemId));
+        return id;
+    }
     internal int NewDocument(string contentType)
     {
         if (_documents.Count >= 256) throw new InvalidOperationException("Document limit exceeded.");
@@ -74,58 +86,65 @@ internal sealed partial class DomTree
     {
         input = NormalizeInput(input);
         if (input.Length > 1048576) throw new ArgumentException("Document input limit exceeded.");
-        int root = NewDocument(contentType);
         if (contentType == "text/html")
         {
-            new HtmlParser(this, input, document:true, root:root).Read(false);
-            return root;
+            int html = NewDocument(contentType);
+            new HtmlParser(this, input, document:true, root:html).Read(false);
+            return html;
         }
         var settings = new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
             MaxCharactersInDocument = 1048576, MaxCharactersFromEntities = 4096
         };
+        int root = NewDocument(contentType);
         try
         {
-            using var reader = XmlReader.Create(new StringReader(input),settings);
-            int parent = root;
-            while (reader.Read())
+            // Validate before allocating nodes in the shared, append-only arena.
+            using (var validation = XmlReader.Create(new StringReader(input), settings))
             {
-                switch (reader.NodeType)
-                {
-                    case XmlNodeType.Element:
-                        int element = QualifiedElement(reader.NamespaceURI,reader.Name);
-                        if (reader.MoveToFirstAttribute())
-                        {
-                            do
-                            {
-                                SetAttribute(element,reader.Name,reader.Value);
-                                SetNamespace(element,reader.Name,reader.NamespaceURI);
-                            } while (reader.MoveToNextAttribute());
-                            reader.MoveToElement();
-                        }
-                        AppendParsed(parent, element);
-                        if (!reader.IsEmptyElement) parent = element;
-                        break;
-                    case XmlNodeType.EndElement:
-                        parent = Parent(parent);
-                        break;
-                    case XmlNodeType.Comment:
-                        AppendParsed(parent,CreateComment(reader.Value));
-                        break;
-                    case XmlNodeType.CDATA or XmlNodeType.Text or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace:
-                        if (parent != root) AppendParsed(parent,CreateText(reader.Value));
-                        break;
-                }
+                while (validation.Read())
+                    if (validation.Depth >= MaxDepth && validation.NodeType is not XmlNodeType.EndElement)
+                        throw new XmlException("Document nesting limit exceeded.");
             }
         }
         catch (XmlException)
         {
-            // No handle to an incomplete tree may be exposed.
-            while (FirstChild(root) >= 0) Move(FirstChild(root),-1);
             int error = QualifiedElement("http://www.mozilla.org/newlayout/xml/parsererror.xml","parsererror");
             AppendParsed(root,error);
             AppendParsed(error,CreateText("Invalid XML document"));
+            return root;
+        }
+        using var reader = XmlReader.Create(new StringReader(input),settings);
+        int parent = root;
+        while (reader.Read())
+        {
+            switch (reader.NodeType)
+            {
+                case XmlNodeType.Element:
+                    int element = QualifiedElement(reader.NamespaceURI,reader.Name);
+                    if (reader.MoveToFirstAttribute())
+                    {
+                        do
+                        {
+                            SetAttribute(element,reader.Name,reader.Value);
+                            SetNamespace(element,reader.Name,reader.NamespaceURI);
+                        } while (reader.MoveToNextAttribute());
+                        reader.MoveToElement();
+                    }
+                    AppendParsed(parent, element);
+                    if (!reader.IsEmptyElement) parent = element;
+                    break;
+                case XmlNodeType.EndElement:
+                    parent = Parent(parent);
+                    break;
+                case XmlNodeType.Comment:
+                    AppendParsed(parent,CreateComment(reader.Value));
+                    break;
+                case XmlNodeType.CDATA or XmlNodeType.Text or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace:
+                    if (parent != root) AppendParsed(parent,CreateText(reader.Value));
+                    break;
+            }
         }
         return root;
     }
