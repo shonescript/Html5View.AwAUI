@@ -91,6 +91,21 @@ internal sealed partial class CssCascade
         _guard = previous;
     }
 
+    internal static bool SupportedCondition(string expression)
+    {
+        if (expression.Length is 0 or > 4096) return false;
+        try
+        {
+            if (expression.StartsWith("selector(", StringComparison.OrdinalIgnoreCase) && expression.EndsWith(')'))
+            {
+                _ = new Selector(expression[9..^1]);
+                return true;
+            }
+            return Supports(expression[0] == '(' ? expression : $"({expression})", false);
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return false; }
+    }
+
     private static bool Supports(ReadOnlySpan<char> expression, bool nested)
     {
         if (expression.Equals("selector(&)", StringComparison.OrdinalIgnoreCase)) return nested;
@@ -98,6 +113,7 @@ internal sealed partial class CssCascade
         var test = expression[1..^1].Trim().ToString().ToLowerInvariant().AsSpan();
         int colon = test.IndexOf(':');
         if (colon < 1) return false;
+        if (test.StartsWith("--") && colon > 2 && !test[(colon + 1)..].Trim().IsEmpty) return true;
         Span<Declaration> buffer = stackalloc Declaration[(int)Property.Count];
         buffer.Clear();
         ParseDeclaration(test[..colon].Trim(), test[(colon + 1)..].Trim(), 0, buffer);
@@ -135,7 +151,8 @@ internal sealed partial class CssCascade
             if (value is not ("odd" or "even") && !int.TryParse(value, out _)) return false;
             selector = selector[(end + 1)..];
         }
-        else if (name is not ("root" or "first-child" or "last-child" or "only-child" or "empty")) return false;
+        else if (name is not ("root" or "first-child" or "last-child" or "only-child" or "empty" or "focus" or "focus-within" or
+            "enabled" or "disabled" or "checked" or "required" or "optional" or "placeholder-shown" or "link" or "any-link")) return false;
         test = new(name, ':', value);
         return true;
     }
@@ -155,6 +172,16 @@ internal sealed partial class CssCascade
         switch (test.Name)
         {
             case "root": return dom.Parent(id) == 0;
+            case "focus": return dom.FocusTarget == id;
+            case "focus-within": return dom.HasFocusWithin(id);
+            case "link": case "any-link": return dom.Tag(id) is "a" or "area" && dom.Attribute(id, "href") != null;
+            case "enabled": case "disabled": return dom.CanDisable(id) && dom.Disabled(id) == (test.Name == "disabled");
+            case "checked": return dom.IsChecked(id);
+            case "optional": case "required":
+                return dom.Tag(id) is "input" or "textarea" or "select" &&
+                    (dom.Attribute(id, "required") != null) == (test.Name == "required");
+            case "placeholder-shown":
+                return dom.Tag(id) is "input" or "textarea" && dom.Attribute(id, "placeholder") != null && dom.FormValue(id).Length == 0;
             case "first-child": return ElementSibling(dom, id, true, ref budget) < 0;
             case "last-child": return ElementSibling(dom, id, false, ref budget) < 0;
             case "only-child": return ElementSibling(dom, id, true, ref budget) < 0 && ElementSibling(dom, id, false, ref budget) < 0;

@@ -13,7 +13,7 @@ internal sealed partial class CssCascade
         Display, Width, Height, PaddingTop, PaddingRight, PaddingBottom, PaddingLeft,
         MarginTop, MarginRight, MarginBottom, MarginLeft, FontSize, LineHeight, Bold,
         FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, BorderBox,
-        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid, ContainerType, ContainerName, AspectRatio, SvgFill, SvgStroke, SvgStrokeWidth, Visibility,
+        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid, ContainerType, ContainerName, AspectRatio, SvgFill, SvgStroke, SvgStrokeWidth, Visibility, PointerEvents,
         Float, Clear, Position, Top, Right, Bottom, Left, ColumnCount, ColumnWidth, ColumnFill, ColumnSpan,
         BreakBefore, BreakAfter, BreakInside, MinWidth, MinHeight, MaxWidth, MaxHeight,
         TransitionProperty, TransitionDuration, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, BoxShadow,
@@ -48,7 +48,7 @@ internal sealed partial class CssCascade
             "initial" => Unit.Initial,
             "inherit" => Unit.Inherit,
             "unset" => name is "font" or "font-size" or "line-height" or "font-weight" or "font-style" or "font-family" or
-                "white-space" or "visibility" or "color" or "list-style-type" or "list-style" or "border-spacing" or "border-collapse" or
+                "white-space" or "pointer-events" or "visibility" or "color" or "list-style-type" or "list-style" or "border-spacing" or "border-collapse" or
                 "text-align" or "caption-side" ? Unit.Inherit : Unit.Initial,
             _ => Unit.Px
         };
@@ -197,6 +197,7 @@ internal sealed partial class CssCascade
             "font-style" => Property.FontStyle,
             "font-family" => Property.Family,
             "visibility" => Property.Visibility,
+            "pointer-events" => Property.PointerEvents,
             "white-space" => Property.WhiteSpace,
             "text-decoration" or "text-decoration-line" => Property.Decoration,
             "list-style-type" or "list-style" => Property.Marker,
@@ -296,7 +297,7 @@ internal sealed partial class CssCascade
                     value.Number = (int)Family(s);
                     break;
                 case Property.FixedTable or Property.Collapse or Property.CaptionBelow or Property.Vertical or Property.Align:
-                case Property.Visibility or Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Clip or Property.Position or Property.BorderBox:
+                case Property.PointerEvents or Property.Visibility or Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Clip or Property.Position or Property.BorderBox:
                 case Property.Float or Property.Clear or Property.ColumnFill or Property.ColumnSpan or Property.BreakBefore or Property.BreakAfter or Property.BreakInside:
                     int code = key switch
                     {
@@ -307,6 +308,7 @@ internal sealed partial class CssCascade
                             "oblique" => (int)FontStyle.Oblique,
                             _ => -1
                         },
+                        Property.PointerEvents => s switch { "auto" or "all" => 0, "none" => 1, _ => -1 },
                         Property.Visibility => s switch { "visible" => 0, "hidden" or "collapse" => 1, _ => -1 },
                         Property.WhiteSpace => s switch
                         {

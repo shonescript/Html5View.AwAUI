@@ -228,13 +228,18 @@ internal sealed partial class PageScript
             constructor(message = '', name = 'Error') {
               super(message);
               this.name = semanticString(name);
-              this.code = this.name === 'IndexSizeError' ? 1 : this.name === 'HierarchyRequestError' ? 3 :
-                this.name === 'NotFoundError' ? 8 : this.name === 'SyntaxError' ? 12 : 0;
+              this.code = exceptionCodes.get(this.name)??0;
             }
           }
-          for (const [name, value] of Object.entries({INDEX_SIZE_ERR:1, HIERARCHY_REQUEST_ERR:3, NOT_FOUND_ERR:8, SYNTAX_ERR:12})) {
-            Object.defineProperty(DOMException, name, {value, enumerable:true});
-            Object.defineProperty(DOMException.prototype, name, {value, enumerable:true});
+          const exceptionCodes=new Map();
+          for(const [index,name] of ['IndexSize','DOMStringSize','HierarchyRequest','WrongDocument','InvalidCharacter',
+            'NoDataAllowed','NoModificationAllowed','NotFound','NotSupported','InUseAttribute','InvalidState','Syntax',
+            'InvalidModification','Namespace','InvalidAccess','Validation','TypeMismatch','Security','Network','Abort',
+            'URLMismatch','QuotaExceeded','Timeout','InvalidNodeType','DataClone'].entries()){
+            exceptionCodes.set(name+'Error',index+1);
+            const key=name.replace(/([a-z])([A-Z])/g,'$1_$2').replace('DOMString','DOM_String').replace('URLMismatch','URL_Mismatch').toUpperCase()+'_ERR';
+            for(const target of [DOMException,DOMException.prototype])
+              Object.defineProperty(target,key,{value:index+1,enumerable:true});
           }
           const tableCollections = new Map(), collectionKeys = new WeakMap();
           function collectionKey(value) {

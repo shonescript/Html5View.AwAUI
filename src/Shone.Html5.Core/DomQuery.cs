@@ -111,7 +111,7 @@ internal sealed partial class DomTree
 
     private int CopyNode(int source, bool deep, int depth)
     {
-        if (source == 0 || depth > MaxDepth) throw new InvalidOperationException("Unsupported document or clone depth.");
+        if (Tag(source) == "#document" || depth > MaxDepth) throw new InvalidOperationException("Unsupported document or clone depth.");
         ref var original = ref At(source);
         int copy = Add(original.Tag, original.Text);
         At(copy).Svg = original.Svg;

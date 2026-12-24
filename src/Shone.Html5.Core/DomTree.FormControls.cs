@@ -67,12 +67,52 @@ internal sealed partial class DomTree
         NotifyChoice(id);
     }
 
-    internal bool IsEditable(int id) => Attribute(id,"disabled") == null && Attribute(id,"readonly") == null &&
+    internal int FocusTarget { get; set; } = -1;
+
+    internal bool HasFocusWithin(int id) => FlatContains(id, FocusTarget);
+
+    internal bool FlatContains(int id, int child)
+    {
+        for (int current = child; current > 0; current = FlatParent(current))
+            if (id == current) return true;
+        return false;
+    }
+
+    internal bool CanDisable(int id) => Tag(id) is "input" or "button" or "select" or "textarea" or
+        "fieldset" or "optgroup" or "option" || _customControls.Contains(id);
+
+    internal bool Disabled(int id)
+    {
+        if (Tag(id) == "option") return OptionDisabled(id);
+        if (Attribute(id, "disabled") != null) return true;
+        if (Tag(id) == "optgroup") return false;
+        // A disabled fieldset exempts descendants of its first legend.
+        for (int child = id, p = Parent(id); p > 0; child = p, p = Parent(p))
+        {
+            if (Tag(p) != "fieldset" || Attribute(p, "disabled") == null) continue;
+            if (Tag(child) != "legend") return true;
+            for (int prev = PreviousSibling(child); prev > 0; prev = PreviousSibling(prev))
+                if (Tag(prev) == "legend") return true;
+        }
+        return false;
+    }
+
+    internal bool IsChecked(int id)
+    {
+        if (Tag(id) == "input") return Attribute(id, "type")?.ToLowerInvariant() is "checkbox" or "radio" && Checked(id);
+        if (Tag(id) != "option") return false;
+        int owner = Parent(id);
+        if (Tag(owner) == "optgroup") owner = Parent(owner);
+        return Tag(owner) == "select" && Attribute(owner, "multiple") == null ? SelectedOption(owner) == id : Checked(id);
+    }
+
+    internal bool IsEditable(int id) => !Disabled(id) && Attribute(id,"readonly") == null &&
         (Tag(id) == "textarea" || Tag(id) == "input" && Attribute(id,"type")?.ToLowerInvariant() is
             null or "" or "text" or "search" or "tel" or "url" or "email" or "password" or "number");
 
     private void NotifyChoice(int id)
     {
+        _attributeRevision++;
         if (Tag(id) == "option")
             while (id > 0 && Tag(id) != "select") id = Parent(id);
         if (id > 0) FormValueChanged?.Invoke(id);
@@ -80,7 +120,7 @@ internal sealed partial class DomTree
 
     internal void ActivateChoice(int id)
     {
-        if (Tag(id) != "input" || Attribute(id,"disabled") != null) return;
+        if (Tag(id) != "input" || Disabled(id)) return;
         string? type = Attribute(id,"type")?.ToLowerInvariant();
         if (type == "checkbox") SetChecked(id,!Checked(id));
         if (type != "radio" || Checked(id)) return;
@@ -178,6 +218,7 @@ internal sealed partial class DomTree
             {
                 for(int option=FirstChild(id);option>=0;option=NextWithin(id,option))
                     if(Tag(option)=="option")At(option).Checked=null;
+                _attributeRevision++;
                 FormValueChanged?.Invoke(id);
             }
             else if (Tag(id) is "input" or "textarea")

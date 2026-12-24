@@ -76,6 +76,12 @@ internal sealed partial class LayoutTree
             else _scopes.Remove(root);
             _all = _fullDamage = true;
         };
+        dom.ControlDetached += id =>
+        {
+            _controlText.Remove(id);
+            _selectStart.Remove(id);
+            _visibleOptions.Remove(id);
+        };
         dom.FormValueChanged += FormValueChanged;
         dom.Changed += Changed;
     }
@@ -105,9 +111,24 @@ internal sealed partial class LayoutTree
 
     private sealed record ControlText(string Value, BoxStyle Style, float Width, TextLayout Layout);
 
+    private void StateChanged(int id)
+    {
+        if (_all || id <= 0 || !_dom.ComposedConnected(id)) return;
+        if (_dom.HasShadow || _css.Relational)
+        {
+            _all = _fullDamage = true;
+            return;
+        }
+        _style.Add(id);
+        _subtrees.Add(id);
+        InvalidateFollowing(id);
+        if (_css.HasPseudoRules) Invalidate(_dom.FlatParent(id));
+    }
+
     private void FormValueChanged(int id)
     {
         if (!_dom.ComposedConnected(id)) return;
+        if (_css.UsesControlState || _dom.HasShadow) StateChanged(id);
         if (_dom.Tag(id) == "select" || _dom.Tag(id) == "input" && InputType(id) is "checkbox" or "radio")
         {
             ChangedPixels(id);
@@ -168,6 +189,12 @@ internal sealed partial class LayoutTree
 
     private void Changed(int id, DomChange kind, string? name)
     {
+        if (_focus > 0 && (kind == DomChange.Children && !_dom.ComposedConnected(_focus) ||
+            name == "disabled" && !Focusable(_focus)))
+        {
+            _dom.FocusTarget = _focus = -1;
+            FocusChanged?.Invoke();
+        }
         if (kind == DomChange.Children && _animations.Count > 0)
             foreach (int animated in _animations.Keys)
                 if (!_dom.ComposedConnected(animated)) _animations.Remove(animated);
@@ -185,7 +212,11 @@ internal sealed partial class LayoutTree
         {
             int owner = id;
             while (owner > 0 && _dom.Tag(owner) != "select") owner = _dom.Parent(owner);
-            if (owner > 0) Invalidate(owner);
+            if (owner > 0)
+            {
+                Invalidate(owner);
+                if (_css.UsesControlState) StateChanged(owner);
+            }
         }
         if (_css.Relational && !_all)
         {
@@ -219,6 +250,8 @@ internal sealed partial class LayoutTree
             if (name == "value" && _dom.Tag(id) == "li") Invalidate(_dom.FlatParent(id));
             if (name is "cellpadding" or "border" && _dom.Tag(id) == "table") _subtrees.Add(id);
             if (name is "rowspan" or "colspan" or "span" && _dom.Tag(id) is "td" or "th" or "col" or "colgroup") Invalidate(id);
+            if (_css.UsesControlState && name is "disabled" or "required" or "selected" or "type" or "href" or "multiple" or "size")
+                StateChanged(id);
             if (_css.AffectsDescendants(name!))
             {
                 _subtrees.Add(id);
@@ -348,7 +381,7 @@ internal sealed partial class LayoutTree
     private static BoxStyle GeometryKey(BoxStyle style) => style with
     {
         Fit = default, Placement = default, ImportantOpacity = false, ImportantTransform = false, HasTransform = false,
-        Invisible = false, Foreground = default, Background = default, Image = null, Mask = null, Filter = null, Animation = null, Decoration = default, Shadow = default, Opacity = 1,
+        Invisible = false, IgnorePointer = false, Foreground = default, Background = default, Image = null, Mask = null, Filter = null, Animation = null, Decoration = default, Shadow = default, Opacity = 1,
         TranslateX = 0, TranslateY = 0, TranslateXFraction = 0, TranslateYFraction = 0, TransitionProperties = 0, TransitionDuration = 0, Overflow = default
     };
 
@@ -454,7 +487,7 @@ internal sealed partial class LayoutTree
             before.Flow != after.Flow && _css.FlowMayInherit ||
             before.ContainerInline != after.ContainerInline || before.WidthSize != after.WidthSize ||
             _css.GridMayInherit && before.Grid != after.Grid ||
-            before.Invisible != after.Invisible || before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
+            before.Invisible != after.Invisible || before.IgnorePointer != after.IgnorePointer || before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
             before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.FontWeight != after.FontWeight || before.FontList != after.FontList ||
             before.FontStyle != after.FontStyle || before.Family != after.Family || before.WhiteSpace != after.WhiteSpace || before.Marker != after.Marker ||
             before.Align != after.Align || before.Vertical != after.Vertical || before.CaptionBelow != after.CaptionBelow ||
@@ -960,6 +993,7 @@ internal sealed partial class LayoutTree
         var objects = scratch.Objects;
         var runs = scratch.Runs;
         var ranges = scratch.Ranges;
+        Dictionary<int, (Color Ink, bool Hidden)>? generated = null;
         int offset = 0;
         bool content = false;
         for (int i = first; i != end; i = _dom.FlatNext(i)) AppendInline(i);
@@ -991,6 +1025,7 @@ internal sealed partial class LayoutTree
         for (int i = 0; i < objects.Count; ++i) _boxes[objects[i]].Local = layout.GetPlaceholderRect(i);
         var result = new Paragraph(layout, owners.ToArray(), breaks.ToArray(), labels.ToArray(), objects.ToArray(), fragments.ToArray())
         {
+            Generated = generated,
             Runs = runs.Count == 0 || runs.Count == 1 && runs[0].Start == 0 && runs[0].DomOffsets == null && objects.Count == 0
                 ? null : runs.ToArray()
         };
@@ -1015,7 +1050,7 @@ internal sealed partial class LayoutTree
                 mixed = mode != style.WhiteSpace;
             }
             else if (style.Display < BoxDisplay.Block &&
-                (_css.PseudoContent(node, true) is { Length: > 0 } || _css.PseudoContent(node, false) is { Length: > 0 }))
+                (CascadeAt(node).PseudoContent(node, true) is { Length: > 0 } || CascadeAt(node).PseudoContent(node, false) is { Length: > 0 }))
             {
                 mode ??= style.WhiteSpace;
                 mixed = mode != style.WhiteSpace;
@@ -1076,20 +1111,23 @@ internal sealed partial class LayoutTree
         void AppendGenerated(int node, bool before)
         {
             if (_boxes[node].Style.Display >= BoxDisplay.Block) return;
-            string? value = _css.PseudoContent(node, before);
-            if (string.IsNullOrEmpty(value)) return;
+            var cascade = CascadeAt(node);
+            if (!cascade.HasPseudoRules || string.IsNullOrEmpty(cascade.PseudoContent(node, before))) return;
+            var style = cascade.PseudoStyle(node, before, _boxes[node].Style, out var value, out _);
+            if (style.Display == BoxDisplay.None || string.IsNullOrEmpty(value)) return;
             if (value.Length > MaxPseudoTextPerLayout - _pseudoTextWork)
                 throw new InvalidOperationException("Generated pseudo-text layout budget exceeded.");
             _pseudoTextWork += value.Length;
             int start = offset;
-            bool push = !SameFont(root, _boxes[node].Style);
-            if (push) builder.PushStyle(Font(_boxes[node].Style));
-            if (mixed) AddMixedText(builder, value, _boxes[node].Style.WhiteSpace, ref afterSpace);
+            bool push = !SameFont(root, style);
+            if (push) builder.PushStyle(Font(style));
+            if (mixed) AddMixedText(builder, value, style.WhiteSpace, ref afterSpace);
             else builder.AddText(value);
             if (push) builder.Pop();
             offset = builder.Length;
             if (start >= offset) return;
-            content |= !OnlyCollapsible(value, _boxes[node].Style.WhiteSpace);
+            (generated ??= [])[owners.Count] = (style.Foreground, style.Invisible);
+            content |= !OnlyCollapsible(value, style.WhiteSpace);
             if (owners.Count != 0) breaks.Add(start);
             labels.Add(owners.Count);
             owners.Add(node);

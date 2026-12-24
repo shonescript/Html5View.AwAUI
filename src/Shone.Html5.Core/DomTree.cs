@@ -57,6 +57,7 @@ internal sealed partial class DomTree
 
     internal event Action<int, DomChange, string?>? Changed;
     internal event Action<int>? Attached;
+    internal event Action<int>? ControlDetached;
     internal event Action<int>? FormValueChanged;
     internal event Action? StyleSheetsChanged;
 
@@ -515,6 +516,7 @@ internal sealed partial class DomTree
             current.Depth += delta;
             if (current.Connected == connected) continue;
             current.Connected = connected;
+            if (!connected && current.Tag is "input" or "textarea" or "option" or "select") ControlDetached?.Invoke(i);
             if (current.Tag == "details")
             {
                 if (connected) JoinGroup(i, opening: false);

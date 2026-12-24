@@ -49,8 +49,29 @@ internal sealed partial class CssCascade
         return true;
     }
 
+    internal BoxStyle PseudoStyle(int id, bool before, BoxStyle parent, out string? content,
+        out CssVariableEnvironment? variables)
+    {
+        var winners = new Declaration[(int)Property.Count];
+        VariableWork work = default;
+        content = PseudoContent(id, before, winners, ref work);
+        variables = work.Compute(EnvironmentAt(id));
+        if (work.Deferred != null) ApplyDeferred(work.Deferred, work.Rank, variables, winners);
+        if (work.Extra != null)
+            foreach (var (css, rank) in work.Extra) ApplyDeferred(css, rank, variables, winners);
+        _element = id;
+        return Resolve("span", false, parent, winners, null, false, false);
+    }
+
     internal string? PseudoContent(int id, bool before)
     {
+        VariableWork work = default;
+        return PseudoContent(id, before, null, ref work);
+    }
+
+    private string? PseudoContent(int id, bool before, Declaration[]? values, ref VariableWork work)
+    {
+        VariableWork matched = default;
         if (!HasPseudoRules || !_dom.IsElement(id)) return null;
         var target = before ? PseudoTarget.Before : PseudoTarget.After;
         string? winner = null;
@@ -69,14 +90,21 @@ internal sealed partial class CssCascade
         }
         foreach (var (name, bucket) in _pseudoAttributes)
             if (_dom.Attribute(id, name) != null) Consider(bucket);
+        work = matched;
         return found ? winner : null;
 
         void Consider(List<Rule> candidates)
         {
             foreach (var rule in candidates)
             {
-                if (rule.Target != target || !rule.HasContent || !ConditionsMatch(rule.Rank, id) ||
+                if (rule.Target != target || values == null && !rule.HasContent || !ConditionsMatch(rule.Rank, id) ||
                     !Matches(_dom, rule.Parts, id, ref budget)) continue;
+                if (values != null)
+                {
+                    Apply(rule.Values, rule.Rank, values);
+                    if (rule.Variables != null) matched.Add(rule.Variables, rule.Rank);
+                }
+                if (!rule.HasContent) continue;
                 ulong rank = rule.ContentImportant ? Important | rule.Rank : rule.Rank;
                 if (found && rank < winningRank) continue;
                 found = true;

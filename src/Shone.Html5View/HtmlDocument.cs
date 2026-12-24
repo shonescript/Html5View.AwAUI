@@ -315,7 +315,8 @@ public sealed partial class HtmlDocument : IDisposable
             Tree.ChangedPixels(_textControl);
             Request();
         }
-        if (hit <= 0) return;
+        if (hit <= 0) { Tree.FocusLink(-1, reveal:false); return; }
+        if (_dom.CanDisable(hit) && _dom.Disabled(hit)) return;
         bool fallback = Tree.HitDisclosure(hit, local);
         int focus = _dom.Tag(hit) is "input" or "textarea" or "button" or "select" ? hit : LinkAncestor(hit);
         if (!Tree.FocusLink(focus, reveal:false)) Tree.FocusLink(-1, reveal:false);
@@ -325,6 +326,8 @@ public sealed partial class HtmlDocument : IDisposable
             UpdateTime(_clock?.Invoke() ?? PageTime);
             if (!_script.DispatchInput("click", hit)) return;
         }
+        if (_dom.ComposedConnected(hit) && _dom.Tag(hit) is "select" or "input" && Tree.ChangeChoice(hit, local))
+            ChoiceChanged(hit);
         if (fallback && _dom.Connected(hit) && _dom.HasDefaultSummary(hit))
             _dom.SetAttribute(hit, "open", _dom.Attribute(hit, "open") == null ? "" : null);
     }

@@ -138,6 +138,23 @@ internal sealed partial class PageScript
             }
           }
           class HTMLAudioElement extends HTMLMediaElement {}
+          function Audio(source){
+            const element=doc.createElement('audio');
+            element.preload='auto';
+            if(source!==undefined)element.setAttribute('src',String(source));
+            return element;
+          }
+          Audio.prototype=HTMLAudioElement.prototype;
+          globalThis.Audio=Audio;
+          for(const name of ['preload','autoplay','loop','controls','muted']){
+            Object.defineProperty(HTMLMediaElement.prototype,name,{
+              configurable:true,enumerable:true,
+              get(){return name==='preload'?this.getAttribute(name)??'':this.hasAttribute(name)},
+              set(value){if(name==='preload')this.setAttribute(name,value);else this.toggleAttribute(name,!!value)}
+            });
+          }
+          for(const target of [HTMLMediaElement,HTMLMediaElement.prototype])
+            Object.assign(target,{HAVE_NOTHING:0,HAVE_METADATA:1,HAVE_CURRENT_DATA:2,HAVE_FUTURE_DATA:3,HAVE_ENOUGH_DATA:4});
           class HTMLVideoElement extends HTMLMediaElement {}
           class HTMLIFrameElement extends HTMLElement {}
           Object.assign(semanticTypes,{audio:HTMLAudioElement,video:HTMLVideoElement,iframe:HTMLIFrameElement});

@@ -168,6 +168,7 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<int, bool>("__page_connected", dom.InDocumentTree);
             engine.SetFunction<int, string>("__page_text", dom.TextContent);
             engine.SetFunction<int, string>("__page_formValue", dom.FormValue);
+            engine.SetFunction<int, bool>("__page_disabled", dom.Disabled);
             engine.SetFunction<int, bool>("__page_checked", dom.Checked);
             engine.SetFunction<int, bool>("__page_selectionDirty", dom.SelectionDirty);
             engine.SetFunction<int, bool, JsValue>("__page_setChecked", (id, value) => { dom.SetChecked(id, value); return default; });
@@ -487,7 +488,7 @@ internal sealed partial class PageScript : IDisposable
           let readyState = 'loading';
           const listeners = new WeakMap(), clicking = new Set();
           let count = 0;
-          function add(target, callback, type, capture, once, handler, signal) {
+          function add(target, callback, type, capture, once, handler, signal, passive=false) {
             const state=signal==null?null:signals.get(signal);
             if(signal!=null&&!state)throw new TypeError('Expected AbortSignal');
             if(state?.aborted)return;
@@ -495,7 +496,7 @@ internal sealed partial class PageScript : IDisposable
             if (!list) listeners.set(target, list = []);
             if (!handler && list.some(r => !r.handler && r.type === type && r.callback === callback && r.capture === capture)) return;
             if (count >= 16384) throw new RangeError('Event listener limit exceeded');
-            const record={ callback, type, capture, once, handler, removed: false };
+            const record={ callback, type, capture, once, handler, passive, removed: false };
             if(state){
               record.state=state;
               record.cancel=()=>drop(list,record);
@@ -528,7 +529,10 @@ internal sealed partial class PageScript : IDisposable
               this.defaultPrevented=this.cancelBubble=this._immediate=false;
               this.target=null;
             }
-            preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+            preventDefault() { if (this.cancelable&&!this._passive) this.defaultPrevented = true; }
+            get returnValue(){return !this.defaultPrevented}
+            set returnValue(value){if(!value)this.preventDefault()}
+            get srcElement(){return this.target}
             stopPropagation() { this.cancelBubble = true; }
             stopImmediatePropagation() { this.cancelBubble = true; this._immediate = true; }
             composedPath() { return this._path ? this._path.slice() : []; }
@@ -547,7 +551,7 @@ internal sealed partial class PageScript : IDisposable
             addEventListener(type, callback, options) {
               if (this!==globalThis&&!(this instanceof EventTarget))throw new TypeError('Illegal invocation');
               if (callback == null) return;
-              add(this, callback, String(type), typeof options === 'boolean' ? options : !!options?.capture, !!options?.once, false, options?.signal);
+              add(this, callback, String(type), typeof options === 'boolean' ? options : !!options?.capture, !!options?.once, false, options?.signal, !!options?.passive);
             }
             removeEventListener(type, callback, options) {
               const list = listeners.get(this), capture = typeof options === 'boolean' ? options : !!options?.capture;
@@ -555,7 +559,7 @@ internal sealed partial class PageScript : IDisposable
             }
             dispatchEvent(event) {
               if (!(event instanceof Event)) throw new TypeError('Expected an Event');
-              if (event._path) throw new DOMException('Event is already being dispatched', 'InvalidStateError');
+              if (event._path||!event.type) throw new DOMException('Invalid dispatch state', 'InvalidStateError');
               trustedEvents.delete(event);
               const steps = dispatch(event.type, this === globalThis ? -1 : ids.get(this), event.bubbles, event.cancelable, event, this);
               while (!steps.next().done) {}
@@ -628,6 +632,7 @@ internal sealed partial class PageScript : IDisposable
                 const r = snapshot[j];
                 if (r.removed || r.capture !== capture || r.type !== type) continue;
                 if (r.once) drop(list, r);
+                event._passive=r.passive;
                 try {
                   if (typeof r.callback === 'function') {
                     if (r.handler && type==='error' && current===globalThis && event instanceof ErrorEvent) {
@@ -636,6 +641,7 @@ internal sealed partial class PageScript : IDisposable
                     } else if (r.callback.call(current, event) === false && r.handler) event.preventDefault();
                   } else r.callback.handleEvent(event);
                 } catch (error) { host.report(error); }
+                event._passive=false;
                 if (event.cancelBubble) stopped = true;
                 if (event._immediate) immediate = true;
                 yield;
@@ -676,7 +682,15 @@ internal sealed partial class PageScript : IDisposable
               const root=node(i);
               return options.composed&&root instanceof ShadowRoot?root.host.getRootNode(options):root;
             }
-            cloneNode(deep = false) { return node(host.clone(idOf(this), !!deep)); }
+            cloneNode(deep = false) {
+              if(this instanceof ShadowRoot)throw new DOMException('Shadow root cannot be cloned','NotSupportedError');
+              if(this instanceof Document){
+                const copy=node(host.newDocument(this.contentType));
+                if(deep)for(const child of this.childNodes)copy.appendChild(copy.importNode(child,true));
+                return copy;
+              }
+              return ownedNode(this.ownerDocument,host.clone(idOf(this),!!deep));
+            }
             get firstChild() { return node(host.first(idOf(this))); }
             get nextSibling() { return node(host.next(idOf(this))); }
             get previousSibling() { return node(host.previous(idOf(this))); }
@@ -754,10 +768,7 @@ internal sealed partial class PageScript : IDisposable
             focus() { focusElement(this); }
             blur() { if(host.active()===idOf(this))focusElement(null); }
             getBoundingClientRect() {
-              const values=host.rect(idOf(this)), snapshot={};
-              for(const key of Object.keys(values))Object.defineProperty(snapshot,key,{get:()=>values[key]});
-              Object.defineProperty(snapshot,'toJSON',{value:()=>({...values})});
-              return snapshot;
+              return DOMRect.fromRect(host.rect(idOf(this)));
             }
             get style() {
               let style = styles.get(this);
@@ -765,7 +776,7 @@ internal sealed partial class PageScript : IDisposable
               return style;
             }
             click() {
-              if (clicking.has(this)) return;
+              if (clicking.has(this)||['input','select','textarea','button'].includes(this.localName)&&host.disabled(idOf(this))) return;
               clicking.add(this);
               try { const steps = dispatch('click', idOf(this), true, true); while (!steps.next().done) {} }
               finally { clicking.delete(this); }
@@ -799,7 +810,7 @@ internal sealed partial class PageScript : IDisposable
             }
           }
           for (const name of ['width','height','color','backgroundColor','background','opacity','transform',
-            'backgroundImage','animation','animationName','animationDuration','animationIterationCount','animationFillMode',
+            'content','backgroundImage','animation','animationName','animationDuration','animationIterationCount','animationFillMode',
             'animationDelay','animationDirection','animationTimingFunction','animationPlayState',
             'transformOrigin','userSelect','borderTopLeftRadius','offsetPath','filter','mask','maskImage','visibility','aspectRatio','container','containerName','containerType',
             'borderRadius','objectFit','objectPosition','overflowX','textOverflow','letterSpacing','wordSpacing',
@@ -882,7 +893,7 @@ internal sealed partial class PageScript : IDisposable
             if (type === 'load' && id === -1) readyState = 'complete';
             const input = type === 'click' || type === 'wheel' || type === 'keydown';
             const cancelable = input || type === 'beforeinput';
-            const bubbles = input || cancelable || type === 'input' || type.startsWith('composition') || type === 'DOMContentLoaded' || (type === 'scroll' && id === 0);
+            const bubbles = input || cancelable || type === 'input' || type === 'change' || type.startsWith('composition') || type === 'DOMContentLoaded' || (type === 'scroll' && id === 0);
             const steps = dispatch(type, id, bubbles, cancelable, null, null, deltaY, inputType, data, true);
             // Keep host activation on one JS stack until currentTarget is cleared.
             if (type === 'click') {

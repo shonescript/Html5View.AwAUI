@@ -122,6 +122,8 @@ internal sealed partial class PageScript
           Document.prototype.getSelection=()=>selection;
           Document.prototype.createRange=()=>new Range();
           Object.assign(globalThis,{Range,Selection,getSelection:()=>selection});
-          Object.defineProperty(Document.prototype,'activeElement',{get(){return node(host.active()) || this.body;}});
+          Object.defineProperty(Document.prototype,'activeElement',{get(){
+            return this===doc?hitTarget(doc,host.active())??this.body??this.documentElement:null;
+          }});
         """;
 }

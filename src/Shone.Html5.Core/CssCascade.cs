@@ -161,14 +161,16 @@ internal sealed partial class CssCascade
 
     private static PseudoTarget StripPseudoTarget(ref ReadOnlySpan<char> selector)
     {
-        if (selector.EndsWith("::before", StringComparison.OrdinalIgnoreCase))
+        if (selector.EndsWith(":before", StringComparison.OrdinalIgnoreCase))
         {
-            selector = selector[..^8].TrimEnd();
+            selector = selector[..^(selector.EndsWith("::before", StringComparison.OrdinalIgnoreCase) ? 8 : 7)].TrimEnd();
+            if (selector.IsEmpty) selector = "*";
             return selector.Contains("::", StringComparison.Ordinal) ? PseudoTarget.Invalid : PseudoTarget.Before;
         }
-        if (selector.EndsWith("::after", StringComparison.OrdinalIgnoreCase))
+        if (selector.EndsWith(":after", StringComparison.OrdinalIgnoreCase))
         {
-            selector = selector[..^7].TrimEnd();
+            selector = selector[..^(selector.EndsWith("::after", StringComparison.OrdinalIgnoreCase) ? 7 : 6)].TrimEnd();
+            if (selector.IsEmpty) selector = "*";
             return selector.Contains("::", StringComparison.Ordinal) ? PseudoTarget.Invalid : PseudoTarget.After;
         }
         return selector.Contains("::", StringComparison.Ordinal) ? PseudoTarget.Invalid : PseudoTarget.None;
@@ -241,7 +243,7 @@ internal sealed partial class CssCascade
         if (tag is "#comment" or "#doctype") return new() { Display = BoxDisplay.None };
         if (tag == "#text") return new()
         {
-            Display = BoxDisplay.Inline, Invisible = inherited.Invisible, Foreground = inherited.Foreground,
+            Display = BoxDisplay.Inline, Invisible = inherited.Invisible, IgnorePointer = inherited.IgnorePointer, Foreground = inherited.Foreground,
             FontSize = inherited.FontSize, LineHeight = inherited.LineHeight, LineScale = inherited.LineScale,
             FontWeight = inherited.FontWeight, FontList = inherited.FontList, FontStyle = inherited.FontStyle, Family = inherited.Family, WhiteSpace = inherited.WhiteSpace
         };
@@ -529,6 +531,10 @@ internal sealed partial class CssCascade
 
     private readonly HashSet<Group> _registered = new(ReferenceEqualityComparer.Instance);
 
+    internal bool UsesControlState { get; private set; }
+    internal bool UsesFocus { get; private set; }
+    internal bool UsesFocusWithin { get; private set; }
+
     private void RegisterDependencies(Part[] parts, bool nested)
     {
         for (int i = 0; i < parts.Length; i++)
@@ -545,7 +551,14 @@ internal sealed partial class CssCascade
                     if (_registered.Add(group))
                         foreach (var option in group.Alternatives) RegisterDependencies(option, true);
                 }
-                else if (test.Op == ':') Structural |= test.Name != "root";
+                else if (test.Op == ':')
+                {
+                    Structural |= test.Name != "root";
+                    UsesFocus |= test.Name == "focus";
+                    UsesFocusWithin |= test.Name == "focus-within";
+                    UsesControlState |= test.Name is "checked" or "enabled" or "disabled" or "required" or "optional" or
+                        "placeholder-shown" or "link" or "any-link";
+                }
                 else if (nested || i > 0) _ancestorAttributes.Add(test.Name);
             }
         }
@@ -685,7 +698,20 @@ internal sealed partial class CssCascade
             var token = new System.Text.StringBuilder(s[..i].ToString());
             while (i < s.Length)
             {
-                if (s[i] == '\\' && i + 1 < s.Length) i++;
+                if (s[i] == '\\' && i + 1 < s.Length)
+                {
+                    i++;
+                    if (char.IsAsciiHexDigit(s[i]))
+                    {
+                        int start = i;
+                        while (i < s.Length && i - start < 6 && char.IsAsciiHexDigit(s[i])) i++;
+                        int code = int.Parse(s[start..i], System.Globalization.NumberStyles.HexNumber,
+                            System.Globalization.CultureInfo.InvariantCulture);
+                        token.Append(code == 0 || !System.Text.Rune.IsValid(code) ? "\uFFFD" : char.ConvertFromUtf32(code));
+                        if (i < s.Length && Whitespace.Contains(s[i])) i++;
+                        continue;
+                    }
+                }
                 else if (!(char.IsAsciiLetterOrDigit(s[i]) || s[i] is '-' or '_' or >= '\u0080')) break;
                 token.Append(s[i++]);
             }

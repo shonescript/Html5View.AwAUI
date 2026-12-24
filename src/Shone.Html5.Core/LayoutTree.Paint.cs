@@ -70,6 +70,45 @@ internal sealed partial class LayoutTree
         }
     }
 
+    internal List<Rect> ClientRects(int id)
+    {
+        var bounds = Geometry(id);
+        List<Rect> result = [];
+        if (bounds == default) return result;
+        ref readonly var box = ref _boxes[id];
+        if (Slices(id) is { } slices)
+        {
+            var origin = Bounds(id);
+            foreach (var part in slices) result.Add(part.Offset(origin.X, origin.Y));
+        }
+        else if (box.Inline && _boxes[box.Owner].Flow is { } flow && box.Slot < flow.Rows.Count &&
+            flow.Rows[box.Slot].Inline is { } text)
+        {
+            foreach (var part in text.Fragments)
+                if (part.Node == id) result.Add(part.Bounds.Offset(bounds.X - box.Local.X, bounds.Y - box.Local.Y));
+        }
+        if (result.Count == 0) result.Add(bounds);
+        return result;
+    }
+
+    internal List<int> ElementsAt(Point point)
+    {
+        Ensure(true);
+        List<int> hits = [];
+        if (!Screen.Contains(point)) return hits;
+        // Traverse in paint order, including underlying boxes and fixed overlays.
+        int top = HitBox(0, point, hits);
+        foreach (int id in _fixed)
+            if (FixedVisible(id) && HitBox(id, point, hits) is >= 0 and var hit) top = hit;
+        // A spanning table cell can cover a later row's background.
+        if (top > 0 && hits[^1] != top) hits.Add(top);
+        hits.Reverse();
+        if (_dom.DocumentElement > 0) hits.Add(_dom.DocumentElement);
+        return hits;
+    }
+
+    private bool AcceptsPointer(int id) => !_boxes[id].Style.Invisible && !_boxes[id].Style.IgnorePointer;
+
     internal int HitTest(Point point)
     {
         Ensure(true);
@@ -84,20 +123,22 @@ internal sealed partial class LayoutTree
         return top >= 0 ? top : HitBox(0, point);
     }
 
-    private int HitBox(int id, Point p)
+    private int HitBox(int id, Point p, List<int>? hits = null)
     {
         ref var box = ref _boxes[id];
         var rect = Bounds(id);
         if (Slices(id) is { } slices)
         {
-            if (box.Style.Invisible) return -1;
-            foreach (var part in slices) if (part.Offset(rect.X, rect.Y).Contains(p)) return id;
+            if (!AcceptsPointer(id)) return -1;
+            foreach (var part in slices)
+                if (part.Offset(rect.X, rect.Y).Contains(p)) { hits?.Add(id); return id; }
             return -1;
         }
         bool inside = rect.Contains(p);
         if (box.Style.Display == BoxDisplay.None || (!inside && box.Style.Clip)) return -1;
         if (box.Style.Display is BoxDisplay.Column or BoxDisplay.ColumnGroup) return -1;
-        int result = inside && !box.Style.Invisible ? (_dom.Tag(id) == "#text" ? _dom.FlatParent(id) : id) : -1;
+        int result = inside && AcceptsPointer(id) ? (_dom.Tag(id) == "#text" ? _dom.FlatParent(id) : id) : -1;
+        if (result > 0) hits?.Add(result);
         if (box.Flow is not { } flow || box.Style.Clip && box.Style.Flow?.Edges != null && !ScrollPort(id).Contains(p)) return result;
         float local = p.Y - rect.Y - box.Style.PaddingTop - flow.ContentOffset + ScrollOffset(id);
         foreach (var (i, top) in flow.Visible(local, local))
@@ -116,7 +157,11 @@ internal sealed partial class LayoutTree
                         {
                             var part = text.Layout.GetLine(line);
                             if (local - top < part.Top || local - top >= part.Top + part.Height) continue;
-                            if (!_boxes[text.TextIds[0]].Style.Invisible && x >= part.Left && x < part.Left + part.Width) result = _dom.FlatParent(text.TextIds[0]);
+                            if (AcceptsPointer(text.TextIds[0]) && x >= part.Left && x < part.Left + part.Width)
+                            {
+                                result = _dom.FlatParent(text.TextIds[0]);
+                                hits?.Add(result);
+                            }
                             break;
                         }
                     }
@@ -125,20 +170,28 @@ internal sealed partial class LayoutTree
                         // A wrapped inline link is not clickable in the blank part of its last line.
                         var point = new Point(p.X - rect.X - box.Style.PaddingLeft - flow.Left(i) + ScrollLeft(id), local - top);
                         foreach (ref readonly var part in text.Fragments.AsSpan())
-                            if (!_boxes[part.Node].Style.Invisible && part.Bounds.Contains(point)) result = part.Node;
+                            if (AcceptsPointer(part.Node) && part.Bounds.Contains(point))
+                            {
+                                result = part.Node;
+                                hits?.Add(result);
+                            }
                     }
                     else foreach (int leaf in text.TextIds)
-                        if (!_boxes[leaf].Style.Invisible && Bounds(leaf).Contains(p)) result = _dom.FlatParent(leaf);
+                        if (AcceptsPointer(leaf) && Bounds(leaf).Contains(p))
+                        {
+                            result = _dom.FlatParent(leaf);
+                            hits?.Add(result);
+                        }
                 }
                 foreach (int obj in text.Objects)
                 {
-                    int h = HitBox(obj, p);
+                    int h = HitBox(obj, p, hits);
                     if (h >= 0) result = h;
                 }
             }
             else
             {
-                int h = HitBox(row.Node, p);
+                int h = HitBox(row.Node, p, hits);
                 // A cell extending from an earlier row is above this row's background.
                 if (h >= 0 && !(h == row.Node && _boxes[h].Style.Display == BoxDisplay.Row && result != id && result >= 0)) result = h;
             }
@@ -411,17 +464,25 @@ internal sealed partial class LayoutTree
             if ((decorations & (TextDecorationLine.Underline | TextDecorationLine.Overline)) != 0)
                 Decorate(dc, paragraph, root, x, y, TextDecorationLine.Underline | TextDecorationLine.Overline);
             Flush(dc);
-            var ink = _boxes[ids[0]].Style.Foreground;
-            bool hidden = _boxes[ids[0]].Style.Invisible;
+            (Color Ink, bool Hidden) RunColor(int index)
+            {
+                if (paragraph.Generated != null && paragraph.Generated.TryGetValue(index, out var generated)) return generated;
+                ref readonly var style = ref _boxes[ids[index]].Style;
+                return (style.Foreground, style.Invisible);
+            }
+            var (ink, hidden) = RunColor(0);
             int same = 1;
-            while (same < ids.Length && _boxes[ids[same]].Style.Invisible == hidden && _boxes[ids[same]].Style.Foreground == ink) same++;
+            while (same < ids.Length && RunColor(same) == (ink, hidden)) same++;
             if (same == ids.Length)
             {
                 if (!hidden) paragraph.Layout.Paint(dc, origin, new Paint(ink));
             }
             else
                 for (int i = 0; i < ids.Length; i++)
-                    if (!_boxes[ids[i]].Style.Invisible) paragraph.Layout.Paint(dc, origin, paragraph.Breaks, paragraph.Labels, i, new Paint(_boxes[ids[i]].Style.Foreground));
+                {
+                    var color = RunColor(i);
+                    if (!color.Hidden) paragraph.Layout.Paint(dc, origin, paragraph.Breaks, paragraph.Labels, i, new Paint(color.Ink));
+                }
             if ((decorations & TextDecorationLine.LineThrough) != 0)
                 Decorate(dc, paragraph, root, x, y, TextDecorationLine.LineThrough);
         }

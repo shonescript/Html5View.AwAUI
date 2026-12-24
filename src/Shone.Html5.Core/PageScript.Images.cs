@@ -19,6 +19,15 @@ internal sealed partial class PageScript
     private static void BindImages(JsEngine engine, DomTree dom)
     {
         engine.SetFunction<int, bool>("__page_svg", dom.IsSvg);
+        engine.SetFunction("__page_svgMetrics", (ref JsCallContext c) =>
+        {
+            int id = c.GetInt32(0);
+            if (!dom.IsSvg(id)) throw new ArgumentException("Expected SVG element.");
+            var metrics = new SvgMetrics(dom, c.GetNumber(1));
+            metrics.Measure(id);
+            return c.CreateArray([metrics.Origin.X, metrics.Origin.Y, metrics.Size.X, metrics.Size.Y,
+                metrics.Length, metrics.Sample.X, metrics.Sample.Y]);
+        });
         engine.SetFunction<string, int>("__page_svgElement", dom.CreateSvgElement);
         engine.SetFunction<int, string>("__page_currentSrc", id => dom.ImageInfo(id)?.Candidate.Source ?? "");
         engine.SetFunction<int, bool>("__page_complete", id => !dom.DeferredImages.Contains(id) && (dom.ImageInfo(id)?.Complete ?? true));

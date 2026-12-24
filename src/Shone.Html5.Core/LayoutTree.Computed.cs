@@ -37,7 +37,11 @@ internal sealed partial class LayoutTree
     private static string TrackText(float[]? sizes) =>
         sizes is { Length: > 0 } ? string.Join(" ", sizes.Select(Pixels)) : "none";
 
-    internal string ComputedValue(int id, string name)
+    private CssCascade CascadeAt(int id) => _dom.HasShadow ? _scopes.GetValueOrDefault(_dom.ShadowScope(id), _css) : _css;
+
+    internal string ComputedValue(int id, string name) => ComputedValue(id, name, 0);
+
+    internal string ComputedValue(int id, string name, int pseudo)
     {
         if (!_dom.IsElement(id)) return "";
         Ensure(true);
@@ -45,21 +49,27 @@ internal sealed partial class LayoutTree
             return CssCascade.GetProperty(_dom.Attribute(id, "style"), name) ?? "";
         ref readonly var box = ref _boxes[id];
         var s = box.Style;
+        string? content = null;
+        CssVariableEnvironment? env = null;
+        if (pseudo != 0)
+            s = CascadeAt(id).PseudoStyle(id, pseudo == 1, s, out content, out env);
+        if (name == "content") return content == null ? "normal" :
+            "\"" + content.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         if (name.StartsWith("--", StringComparison.Ordinal))
         {
-            var cascade = _scopes.GetValueOrDefault(_dom.ShadowScope(id), _css);
-            var env = cascade.EnvironmentAt(id);
+            if (pseudo == 0) env = CascadeAt(id).EnvironmentAt(id);
             return name == "--" ? env == null ? "" : string.Join('\n', env.Names) : env?.Get(name) ?? "";
         }
         var edges = s.Flow?.Edges;
         float t = edges?.Top ?? 0, r = edges?.Right ?? 0, b = edges?.Bottom ?? 0, l = edges?.Left ?? 0;
-        bool measured = box.Measured && s.Display != BoxDisplay.None;
-        var rect = box.Local;
+        bool measured = pseudo == 0 && box.Measured && s.Display != BoxDisplay.None;
+        var rect = pseudo == 0 ? box.Local : default;
         float dx = s.TranslateX + rect.Width * s.TranslateXFraction, dy = s.TranslateY + rect.Height * s.TranslateYFraction;
         return name switch
         {
             "display" => DisplayName(s.Display),
             "position" => Position(s).ToString().ToLowerInvariant(),
+            "pointer-events" => s.IgnorePointer ? "none" : "auto",
             "visibility" => s.Invisible ? "hidden" : "visible",
             "object-fit" => s.Fit == ObjectFit.ScaleDown ? "scale-down" : s.Fit.ToString().ToLowerInvariant(),
             "object-position" => (s.Placement.X != 0 ? Pixels(s.Placement.X) : NumberText(s.Placement.Fx * 100) + "%") + " " +
@@ -83,8 +93,8 @@ internal sealed partial class LayoutTree
             "transform" => !s.HasTransform && dx == 0 && dy == 0 ? "none" : $"matrix(1, 0, 0, 1, {NumberText(dx)}, {NumberText(dy)})",
             "transform-origin" => Pixels(rect.Width / 2) + " " + Pixels(rect.Height / 2),
             "overflow" or "overflow-x" or "overflow-y" => s.Overflow.ToString().ToLowerInvariant(),
-            "grid-template-columns" => TrackText((box.Flow as GridFlow)?.ColumnSizes),
-            "grid-template-rows" => TrackText((box.Flow as GridFlow)?.RowSizes),
+            "grid-template-columns" => pseudo != 0 ? "none" : TrackText((box.Flow as GridFlow)?.ColumnSizes),
+            "grid-template-rows" => pseudo != 0 ? "none" : TrackText((box.Flow as GridFlow)?.RowSizes),
             "font-size" => Pixels(s.FontSize), "line-height" => Pixels(s.LineHeight),
             "font-weight" => s.FontWeight.ToString(CultureInfo.InvariantCulture),
             "font-family" => s.FontList?.Source ?? (s.Family == GenericFamily.Default ? "sans-serif" : s.Family.ToString()),
@@ -99,7 +109,7 @@ internal sealed partial class LayoutTree
             "animation-name" => s.Animation?.Name ?? "none",
             "animation-duration" => NumberText((s.Animation?.Duration ?? 0) / 1000) + "s",
             "transition-duration" => NumberText(s.TransitionDuration / 1000) + "s",
-            _ => CssCascade.GetProperty(_dom.Attribute(id, "style"), name) ?? ""
+            _ => pseudo != 0 ? "" : CssCascade.GetProperty(_dom.Attribute(id, "style"), name) ?? ""
         };
     }
 

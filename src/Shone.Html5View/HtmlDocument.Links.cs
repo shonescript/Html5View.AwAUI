@@ -121,6 +121,13 @@ public sealed partial class HtmlDocument
 
     internal void CancelSelectionDrag() => _selecting = _dragged = false;
 
+    private void ChoiceChanged(int id)
+    {
+        _script?.DispatchInput("input", id);
+        _script?.DispatchInput("change", id);
+        Request();
+    }
+
     internal bool KeyDown(string key, bool shift = false, bool control = false, Action<string>? copy = null)
     {
         Check();
@@ -143,6 +150,24 @@ public sealed partial class HtmlDocument
                 return true;
             }
             return false;
+        }
+        if (active > 0 && active == Tree.Focused)
+        {
+            var tag = _dom.Tag(active);
+            string? type = tag == "input" ? _dom.Attribute(active, "type")?.ToLowerInvariant() : null;
+            if ((tag == "select" || type == "range") &&
+                key is "Home" or "End" or "ArrowLeft" or "ArrowRight" or "ArrowUp" or "ArrowDown")
+            {
+                if (Tree.ChangeChoice(active, null, key)) ChoiceChanged(active);
+                return true;
+            }
+            if ((key is " " or "Space" or "Enter") && (tag == "button" || type is "button" or "submit" or "reset" ||
+                key != "Enter" && type is "checkbox" or "radio"))
+            {
+                if (_script == null) Activate(active);
+                else _script.DispatchInput("click", active);
+                return true;
+            }
         }
         switch (key)
         {

@@ -9,6 +9,92 @@ internal sealed partial class LayoutTree
 {
     private string InputType(int id) => _dom.Attribute(id, "type")?.ToLowerInvariant() ?? "text";
 
+    private readonly Dictionary<int, int> _selectStart = [];
+    private readonly Dictionary<int, List<int>> _visibleOptions = [];
+
+    internal bool ChangeChoice(int id, Point? click, string? key = null)
+    {
+        Ensure(true);
+        if (!HasBox(id) || _dom.Disabled(id)) return false;
+        if (_dom.Tag(id) == "input" && InputType(id) == "range") return ChangeRange(id, click, key);
+        if (_dom.Tag(id) != "select" || !_visibleOptions.TryGetValue(id, out var options) || options.Count == 0)
+            return false;
+        int rows = SelectRows(id), selected = _dom.SelectedOption(id), current = options.IndexOf(selected);
+        int start = Math.Clamp(_selectStart.GetValueOrDefault(id), 0, Math.Max(0, options.Count - rows));
+        int next;
+        if (click.HasValue && rows > 1)
+        {
+            var style = _boxes[id].Style;
+            float top = Bounds(id).Y + style.PaddingTop;
+            int row = (int)MathF.Floor((click.Value.Y - top) / Math.Max(16, style.LineHeight));
+            if (row < 0 || row >= rows) return false;
+            next = start + row;
+        }
+        else
+        {
+            int direction = key is "ArrowUp" or "ArrowLeft" or "End" ? -1 : 1;
+            next = key switch
+            {
+                "Home" => 0, "End" => options.Count - 1,
+                _ => current < 0 ? (direction < 0 ? options.Count - 1 : 0) : current + direction
+            };
+            for (int n = 0; n < options.Count; n++, next += direction)
+            {
+                if (click.HasValue && next == options.Count) next = 0;
+                if ((uint)next >= options.Count || !_dom.OptionDisabled(options[next])) break;
+            }
+        }
+        if ((uint)next >= options.Count || _dom.OptionDisabled(options[next])) return false;
+        int choice = options[next];
+        if (_dom.Attribute(id, "multiple") != null && click.HasValue && rows > 1)
+            _dom.SetChecked(choice, !_dom.Checked(choice));
+        else
+        {
+            if (choice == selected) return false;
+            foreach (int option in _dom.Options(id))
+                if (option == choice || _dom.Checked(option)) _dom.SetChecked(option, option == choice);
+        }
+        _selectStart[id] = Math.Clamp(start, Math.Max(0, next - rows + 1), next);
+        return true;
+    }
+
+    private bool ChangeRange(int id, Point? click, string? key)
+    {
+        static double Number(string? value, double fallback) =>
+            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double n) && double.IsFinite(n)
+                ? Math.Clamp(n, -1e20, 1e20) : fallback;
+        double min = Number(_dom.Attribute(id, "min"), 0), max = Number(_dom.Attribute(id, "max"), 100);
+        if (max <= min) return false;
+        double old = Number(_dom.FormValue(id), (min + max) / 2);
+        string? stepText = _dom.Attribute(id, "step");
+        double step = Number(stepText, 1);
+        if (step <= 0) step = 1;
+        double value;
+        if (click is { } point)
+        {
+            var bounds = Bounds(id);
+            var style = _boxes[id].Style;
+            double width = bounds.Width - style.PaddingLeft - style.PaddingRight;
+            double radius = Math.Min(7, Math.Min(width, bounds.Height) / 2);
+            if (width <= radius * 2) return false;
+            value = min + (max - min) * (point.X - bounds.Left - style.PaddingLeft - radius) / (width - 2 * radius);
+        }
+        else value = key switch
+        {
+            "Home" => min, "End" => max, "ArrowLeft" or "ArrowDown" => old - step, _ => old + step
+        };
+        if (!string.Equals(stepText, "any", StringComparison.OrdinalIgnoreCase))
+        {
+            double steps = (Math.Clamp(value, min, max) - min) / step;
+            if (!double.IsFinite(steps)) return false;
+            value = min + Math.Min(Math.Floor((max - min) / step + 1e-10), Math.Floor(steps + .5)) * step;
+        }
+        value = Math.Clamp(value, min, max);
+        if (value == old) return false;
+        _dom.SetFormValue(id, value.ToString("G15", CultureInfo.InvariantCulture));
+        return true;
+    }
+
     private int SelectRows(int id) => int.TryParse(_dom.Attribute(id,"size"),out int size) && size>0
         ? Math.Min(1024,size) : _dom.Attribute(id,"multiple")!=null ? 4 : 1;
 
@@ -29,9 +115,12 @@ internal sealed partial class LayoutTree
         if (tag == "select")
         {
             float longest = 0;
+            if (!_visibleOptions.TryGetValue(id, out var options)) _visibleOptions[id] = options = [];
+            options.Clear();
             foreach (int option in _dom.Options(id))
             {
                 if (_dom.Attribute(option,"hidden") != null) continue;
+                options.Add(option);
                 longest = Math.Max(longest,ChoiceLabel(option,OptionLabel(option),s).Width);
             }
             width ??= MathF.Ceiling(longest)+24;
@@ -68,7 +157,7 @@ internal sealed partial class LayoutTree
     {
         string kind = _dom.Tag(id) == "input" ? InputType(id) : _dom.Tag(id);
         var ink = style.Foreground;
-        var accent = _dom.Attribute(id,"disabled") == null ? Color.FromRgb(24,103,207) : Color.FromRgb(142,148,154);
+        var accent = !_dom.Disabled(id) ? Color.FromRgb(24,103,207) : Color.FromRgb(142,148,154);
         var track = Color.FromRgb(218,223,230);
         float x=box.Left,y=box.Top,w=box.Width,h=box.Height,cx=x+w/2,cy=y+h/2;
         switch (kind)
@@ -129,16 +218,18 @@ internal sealed partial class LayoutTree
                 int rows=SelectRows(id),chosen=_dom.SelectedOption(id),index=0;
                 bool multiple=_dom.Attribute(id,"multiple")!=null;
                 float line=rows==1?h:Math.Max(16,style.LineHeight);
-                int total=0;
-                foreach (int option in _dom.Options(id))
+                if (!_visibleOptions.TryGetValue(id, out var options)) return true;
+                int total = options.Count;
+                int first = Math.Clamp(_selectStart.GetValueOrDefault(id), 0, Math.Max(0, total - rows));
+                for (int i = first; i < total && index < rows; i++)
                 {
-                    if (_dom.Attribute(option,"hidden")!=null) continue;
-                    total++;
-                    if (index>=rows || rows==1 && option!=chosen) continue;
+                    int option = options[i];
+                    if (rows == 1 && option != chosen) continue;
                     float top=y+line*index++;
                     bool selected=rows>1 && (multiple?_dom.Checked(option):chosen==option);
                     if (selected) dc.FillRect(new Rect(x,top,w,line),accent);
-                    var text=ChoiceLabel(option,OptionLabel(option),style);
+                    var text = _controlText.TryGetValue(option, out var cached) && cached.Style == style
+                        ? cached : ChoiceLabel(option, OptionLabel(option), style);
                     text.Layout.Paint(dc,new Point(x+3,top+(line-text.Layout.Height)/2),
                         new Paint(selected?Color.White:_dom.OptionDisabled(option)?ink.WithAlpha(.5f):ink));
                 }
@@ -149,7 +240,7 @@ internal sealed partial class LayoutTree
                 else if(total>rows)
                 {
                     dc.FillRect(new Rect(box.Right-10,y,10,h),track);
-                    dc.FillRect(new Rect(box.Right-9,y+1,8,Math.Max(4,(h-2)*rows/total)),accent);
+                    dc.FillRect(new Rect(box.Right-9,y+1+(h-2)*first/total,8,Math.Max(4,(h-2)*rows/total)),accent);
                 }
                 return true;
             default: return false;

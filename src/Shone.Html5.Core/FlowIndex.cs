@@ -177,6 +177,7 @@ internal sealed class Paragraph(TextLayout layout, int[] textIds, int[] breaks, 
     internal readonly InlineFragment[] Fragments = fragments;
     internal int SourceStart;
     internal int SourceLength;
+    internal Dictionary<int, (Color Ink, bool Hidden)>? Generated;
     internal TextRun[]? Runs; // null for a direct, single text node
 
     internal readonly record struct TextRun(int Start, int End, int[]? DomOffsets);

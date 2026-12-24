@@ -6,7 +6,7 @@ internal sealed partial class PageScript
           const validationErrors=new WeakMap(), submitting=new WeakSet(), resetting=new WeakSet();
           HTMLInputElement.prototype.showPicker=function(){
             const id=semanticReceiver(this,HTMLInputElement);
-            if(this.disabled||this.readOnly)throw new DOMException('Not mutable','InvalidStateError');
+            if(host.disabled(id)||this.readOnly)throw new DOMException('Not mutable','InvalidStateError');
             if(!trustedActivation)throw new DOMException('Requires user activation','NotAllowedError');
             if(!host.picker(id))throw new DOMException('Picker unavailable','NotSupportedError');
           };
@@ -39,7 +39,54 @@ internal sealed partial class PageScript
           for(const key of ['name','value','type'])semanticStringAttribute(HTMLButtonElement,key);
           semanticBooleanAttribute(HTMLButtonElement,'disabled');
           Object.defineProperty(HTMLButtonElement.prototype,'form',{get(){return ownerForm(this)}});
+          for(const type of [HTMLInputElement,HTMLTextAreaElement]){
+            semanticStringAttribute(type,'placeholder');
+            semanticProperty(type,'readOnly',id=>host.attr(id,'readonly')!==null,
+              (id,value)=>host.setAttr(id,'readonly',value?'':null));
+            for(const key of ['minLength','maxLength'])
+              semanticProperty(type,key,id=>semanticReadLong(host.attr(id,key.toLowerCase()),-1),(id,value)=>{
+                value=value|0;
+                if(value<0)throw new DOMException('Negative limit','IndexSizeError');
+                host.setAttr(id,key.toLowerCase(),String(value));
+              });
+            type.prototype.select=function(){this.setSelectionRange(0,this.value.length)};
+            type.prototype.setRangeText=function(text,start=this.selectionStart,end=this.selectionEnd,mode='preserve'){
+              text=String(text);start=start>>>0;end=end>>>0;
+              if(start>end)throw new DOMException('Inverted range','IndexSizeError');
+              if(!['select','start','end','preserve'].includes(mode))throw new TypeError('Invalid selection mode');
+              const value=this.value,a=this.selectionStart,b=this.selectionEnd;
+              start=Math.min(start,value.length);end=Math.min(end,value.length);
+              this.value=value.slice(0,start)+text+value.slice(end);
+              const finish=start+text.length,delta=finish-end;
+              if(mode==='preserve')this.setSelectionRange(a>end?a+delta:a>start?start:a,b>end?b+delta:b>start?finish:b);
+              else this.setSelectionRange(mode==='end'?finish:start,mode==='start'?start:finish);
+            };
+          }
+          for(const key of ['min','max','step','pattern','accept'])semanticStringAttribute(HTMLInputElement,key);
+          semanticBooleanAttribute(HTMLInputElement,'multiple');
+          semanticLongAttribute(HTMLInputElement,'size',20);
+          semanticLongAttribute(HTMLTextAreaElement,'rows',2);
+          semanticLongAttribute(HTMLTextAreaElement,'cols',20);
+          semanticStringAttribute(HTMLTextAreaElement,'wrap');
           semanticBooleanAttribute(HTMLSelectElement,'multiple');
+          semanticLongAttribute(HTMLSelectElement,'size',0);
+          const allOptions=new WeakMap(),chosenOptions=new WeakMap();
+          function Option(text='',value,defaultSelected=false,selected=false){
+            const option=doc.createElement('option');
+            option.textContent=String(text);
+            if(value!==undefined)option.value=String(value);
+            if(defaultSelected)option.defaultSelected=true;
+            option.selected=!!selected;
+            return option;
+          }
+          Option.prototype=HTMLOptionElement.prototype;
+          globalThis.Option=Option;
+          Object.defineProperties(HTMLOptionElement.prototype,{
+            text:{get(){return this.textContent.trim().replace(/[ \t\r\n\f]+/g,' ')},set(v){this.textContent=String(v)}},
+            label:{get(){return this.getAttribute('label')??this.text},set(v){this.setAttribute('label',v)}},
+            index:{get(){const owner=this.closest('select');return owner?Array.from(owner.options).indexOf(this):0}},
+            form:{get(){return this.closest('select')?.form??null}}
+          });
           semanticBooleanAttribute(HTMLOptionElement,'disabled');
           semanticProperty(HTMLOptionElement,'defaultSelected',id=>host.attr(id,'selected')!==null,
             (id,value)=>host.setAttr(id,'selected',value?'':null));
@@ -57,8 +104,21 @@ internal sealed partial class PageScript
             for(const o of select.options)host.setChecked(idOf(o),o===option);
           }
           Object.defineProperties(HTMLSelectElement.prototype,{
-            options:{get(){return this.querySelectorAll('option')}},
-            selectedOptions:{get(){return selectedOptions(this)}},
+            options:{get(){
+              if(!allOptions.has(this))allOptions.set(this,liveQuery(()=>host.collect(idOf(this),'option',true)));
+              return allOptions.get(this);
+            }},
+            selectedOptions:{get(){
+              if(!chosenOptions.has(this))chosenOptions.set(this,liveQuery(()=>selectedOptions(this).map(idOf)));
+              return chosenOptions.get(this);
+            }},
+            type:{get(){return this.multiple?'select-multiple':'select-one'}},
+            length:{get(){return this.options.length},set(value){
+              const n=value>>>0,list=Array.from(this.options);
+              if(n>65536)throw new DOMException('Option limit','IndexSizeError');
+              for(let i=list.length-1;i>=n;i--)list[i].remove();
+              for(let i=list.length;i<n;i++)this.appendChild(this.ownerDocument.createElement('option'));
+            }},
             selectedIndex:{get(){return Array.from(this.options).indexOf(selectedOptions(this)[0])},
               set(index){selectOne(this,this.options[Number(index)|0])}},
             value:{get(){return selectedOptions(this)[0]?.value??''},
@@ -72,6 +132,18 @@ internal sealed partial class PageScript
               else host.setChecked(idOf(this),!!value);
             }
           });
+          HTMLSelectElement.prototype.item=function(i){return this.options.item(i)};
+          HTMLSelectElement.prototype.namedItem=function(name){return this.options.namedItem(name)};
+          HTMLSelectElement.prototype.add=function(item,before=null){
+            if(!(item instanceof HTMLOptionElement)&&item?.localName!=='optgroup')throw new TypeError('Expected an option');
+            if(typeof before==='number')before=this.options.item(before);
+            if(before!==null&&!this.contains(before))throw new DOMException('Unknown reference','NotFoundError');
+            (before?.parentNode??this).insertBefore(item,before);
+          };
+          HTMLSelectElement.prototype.remove=function(index){
+            if(!arguments.length)Node.prototype.remove.call(this);
+            else this.options.item(index)?.remove();
+          };
           function validity(el){
             const value=el.value,type=controlType(el);
             const customError=!!validationErrors.get(el);
@@ -90,7 +162,7 @@ internal sealed partial class PageScript
             semanticStringAttribute(type,'name');
             Object.defineProperties(type.prototype,{
               form:{get(){return ownerForm(this)}},
-              willValidate:{get(){return !this.disabled&&!this.hasAttribute('readonly')&&
+              willValidate:{get(){return !host.disabled(idOf(this))&&!this.hasAttribute('readonly')&&
                 !['hidden','reset','button','submit'].includes(controlType(this))}},
               validity:{get(){return validity(this)}},
               validationMessage:{get(){return !this.willValidate||this.validity.valid?'':validationErrors.get(this)||'Invalid value'}}
@@ -110,7 +182,7 @@ internal sealed partial class PageScript
           function* formEntries(form,button){
             for(const el of formControls(form)){
               const name=el.getAttribute('name'),type=controlType(el);
-              if(!name||el.hasAttribute('disabled')||['reset','button','file','image'].includes(type))continue;
+              if(!name||host.disabled(idOf(el))||['reset','button','file','image'].includes(type))continue;
               if(componentInfo.get(el)?.definition.form){
                 const entry=componentInfo.get(el).value;
                 if(entry instanceof FormData)yield* entry;
@@ -187,7 +259,7 @@ internal sealed partial class PageScript
             for(let el=target;el;el=el.parentElement){
               if(el.localName!=='button'&&el.localName!=='input')continue;
               const form=ownerForm(el);
-              if(el.hasAttribute('disabled'))return true;
+              if(host.disabled(idOf(el)))return true;
               if(el.localName==='input'&&['checkbox','radio'].includes(controlType(el))){
                 if(controlType(el)==='radio'&&el.checked)return true;
                 el.checked=!el.checked;

@@ -172,7 +172,7 @@ internal sealed partial class LayoutTree
 
     private int _focus = -1;
     internal event Action? FocusChanged;
-    private bool Focusable(int id) => _dom.Attribute(id,"disabled") == null &&
+    private bool Focusable(int id) => (!_dom.CanDisable(id) || !_dom.Disabled(id)) &&
         (_dom.Tag(id) is "input" or "textarea" or "button" or "select" || _dom.Tag(id) == "a" && _dom.Attribute(id, "href") != null ||
          _dom.Attribute(id, "tabindex") != null);
     internal int Focused => _focus > 0 && HasBox(_focus) && Focusable(_focus) ? _focus : -1;
@@ -194,7 +194,23 @@ internal sealed partial class LayoutTree
         if (_focus != id)
         {
             if (_focus > 0) ChangedPixels(_focus);
-            _focus = id;
+            int previous = _focus;
+            _dom.FocusTarget = _focus = id;
+            if (_css.UsesFocus || _css.UsesFocusWithin || _dom.HasShadow)
+            {
+                StateChanged(previous);
+                StateChanged(id);
+                if (_css.UsesFocusWithin)
+                {
+                    for (int p = previous; p > 0; p = _dom.FlatParent(p))
+                        if (!_dom.HasFocusWithin(p)) StateChanged(p);
+                    for (int p = id; p > 0; p = _dom.FlatParent(p))
+                    {
+                        if (previous > 0 && _dom.FlatContains(p, previous)) break;
+                        StateChanged(p);
+                    }
+                }
+            }
             if (id > 0) ChangedPixels(id);
             FocusChanged?.Invoke();
         }

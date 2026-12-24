@@ -42,8 +42,45 @@ internal sealed partial class PageScript
             }
           }
           class HTMLAnchorElement extends HTMLElement {}
-          class SVGElement extends Element {}
-          class SVGSVGElement extends SVGElement {}
+          class SVGElement extends Element {
+            constructor(){throw new TypeError('Illegal constructor')}
+            get ownerSVGElement(){
+              for(let p=this.parentElement;p;p=p.parentElement)if(p instanceof SVGSVGElement)return p;
+              return null;
+            }
+          }
+          class SVGGraphicsElement extends SVGElement {
+            getBBox(){
+              const [x,y,width,height]=host.svgMetrics(idOf(this),0);
+              return new DOMRect(x,y,width,height);
+            }
+          }
+          class SVGGeometryElement extends SVGGraphicsElement {
+            getTotalLength(){return host.svgMetrics(idOf(this),0)[4]}
+            getPointAtLength(distance){
+              distance=Number(distance);
+              if(!Number.isFinite(distance))throw new TypeError('Invalid distance');
+              const metrics=host.svgMetrics(idOf(this),Math.max(0,distance));
+              return {x:metrics[5],y:metrics[6]};
+            }
+          }
+          class SVGSVGElement extends SVGGraphicsElement {}
+          class SVGImageElement extends SVGGraphicsElement {}
+          class SVGGElement extends SVGGraphicsElement {}
+          class SVGPathElement extends SVGGeometryElement {}
+          class SVGRectElement extends SVGGeometryElement {}
+          class SVGLineElement extends SVGGeometryElement {}
+          class SVGEllipseElement extends SVGGeometryElement {}
+          class SVGCircleElement extends SVGGeometryElement {}
+          class SVGPolylineElement extends SVGGeometryElement {}
+          class SVGPolygonElement extends SVGGeometryElement {}
+          const svgTypes=Object.assign(Object.create(null),{
+            svg:SVGSVGElement,image:SVGImageElement,g:SVGGElement,path:SVGPathElement,rect:SVGRectElement,
+            line:SVGLineElement,ellipse:SVGEllipseElement,circle:SVGCircleElement,polyline:SVGPolylineElement,
+            polygon:SVGPolygonElement,foreignobject:SVGGraphicsElement,a:SVGGraphicsElement,use:SVGGraphicsElement
+          });
+          Object.assign(globalThis,{SVGGraphicsElement,SVGGeometryElement,SVGImageElement,SVGGElement,SVGPathElement,
+            SVGRectElement,SVGLineElement,SVGEllipseElement,SVGCircleElement,SVGPolylineElement,SVGPolygonElement});
           class HTMLImageElement extends HTMLElement {
             get currentSrc() { return host.currentSrc(idOf(this)); }
             get complete() { return host.complete(idOf(this)); }
@@ -54,6 +91,14 @@ internal sealed partial class PageScript
             get height() { return this.isConnected ? this.offsetHeight : Number(this.getAttribute('height') ?? this.naturalHeight); }
             set height(value) { this.setAttribute('height',value >>> 0); }
           }
+          function Image(width,height){
+            const element=doc.createElement('img');
+            if(width!==undefined)element.width=width;
+            if(height!==undefined)element.height=height;
+            return element;
+          }
+          Image.prototype=HTMLImageElement.prototype;
+          globalThis.Image=Image;
           class HTMLMetaElement extends HTMLElement {}
           class HTMLStyleElement extends HTMLElement {}
           class HTMLInputElement extends HTMLElement {}
@@ -77,7 +122,7 @@ internal sealed partial class PageScript
           });
           function elementPrototype(tag, id) {
             if (host.exactCase(id)&&!host.svg(id)&&host.namespaceOf(id)!=='http://www.w3.org/1999/xhtml')return Element.prototype;
-            if (host.svg(id)) return tag === 'svg' ? SVGSVGElement.prototype : SVGElement.prototype;
+            if (host.svg(id)) return (svgTypes[tag]??SVGElement).prototype;
             // Other bootstrap classes may still be in their TDZ when this function is declared.
             if (tag === 'canvas') return HTMLCanvasElement.prototype;
             if (tag === 'template') return HTMLTemplateElement.prototype;
@@ -205,7 +250,7 @@ internal sealed partial class PageScript
           for (const prop of ['name', 'content', 'media']) semanticStringAttribute(HTMLMetaElement, prop);
           semanticStringAttribute(HTMLMetaElement, 'httpEquiv', 'http-equiv');
           semanticStringAttribute(HTMLStyleElement, 'media');
-          semanticProperty(HTMLOptionElement, 'value', id => host.attr(id, 'value') ?? host.text(id),
+          semanticProperty(HTMLOptionElement, 'value', id => host.attr(id, 'value') ?? node(id).text,
             (id, value) => host.setAttr(id, 'value', semanticString(value)));
           for (const type of [HTMLInputElement, HTMLTextAreaElement]) {
             semanticProperty(type, 'value', id => host.formValue(id),

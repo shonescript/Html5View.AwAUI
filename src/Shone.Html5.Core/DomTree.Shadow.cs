@@ -50,10 +50,10 @@ internal sealed partial class DomTree
     {
         var css = new StringBuilder();
         for (int i=FirstChild(root); i>=0; i=NextWithin(root,i))
-            if (Tag(i)=="style")
+            if (Tag(i)=="style" && !IsSvg(i))
             {
+                if (css.Length != 0) css.Append('\n');
                 AppendSheet(css, i, TextContent(i));
-                css.AppendLine();
                 if (css.Length>131072) throw new InvalidOperationException("Shadow stylesheet budget exceeded.");
             }
         AppendAdopted(css, root);

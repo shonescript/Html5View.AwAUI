@@ -148,6 +148,7 @@ internal readonly record struct BoxStyle
     internal bool BorderBox { get; init; }
     internal string? ContainerName { get; init; }
     internal bool Invisible { get; init; }
+    internal bool IgnorePointer { get; init; }
     internal bool ContainerInline { get; init; }
     public BoxStyle() { }
 }

@@ -25,6 +25,7 @@ internal sealed partial class PageScript
           class ShadowRoot extends DocumentFragment {
             constructor(){throw new TypeError('Illegal constructor')}
             get mode(){return shadowInfo.get(this).mode}
+            get activeElement(){return hitTarget(this,host.active())}
             get host(){return shadowInfo.get(this).host}
             get innerHTML(){return host.html(idOf(this))}
             set innerHTML(value){host.setHtml(idOf(this),String(value??''))}

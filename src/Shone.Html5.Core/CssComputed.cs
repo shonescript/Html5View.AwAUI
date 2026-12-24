@@ -172,6 +172,7 @@ internal sealed partial class CssCascade
                 values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
             Overflow = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.Overflow), Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table"),
+            IgnorePointer = Flag(values, Property.PointerEvents, parent.IgnorePointer, parent.IgnorePointer),
             Invisible = Flag(values, Property.Visibility, parent.Invisible, parent.Invisible),
             ContainerName = values[(int)Property.ContainerName].Number is > 0 and var key ? _containerNames![(int)key - 1] : null,
             ContainerInline = Scalar(values, Property.ContainerType, 0, 0) != 0

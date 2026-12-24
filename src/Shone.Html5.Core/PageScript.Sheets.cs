@@ -175,7 +175,6 @@ internal sealed partial class PageScript
             }
             async replace(text){this.replaceSync(text);return this}
           }
-          semanticStringAttribute(HTMLStyleElement,'media');
           semanticStringAttribute(HTMLStyleElement,'type');
           Object.defineProperties(HTMLStyleElement.prototype,{
             sheet:{get(){
