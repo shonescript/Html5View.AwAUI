@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Library</OutputType><AwAUIUseMarkup>false</AwAUIUseMarkup></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Shone.Html5View/Shone.Html5View.csproj" />
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />
+    <PackageReference Include="AwAUI.WebView.Desktop" Version="$(AwAUIVersion)" />
+    <PackageReference Include="AwAUI.WebView.Win32" Version="$(AwAUIVersion)" Condition="'$(OS)' == 'Windows_NT'" />
+  </ItemGroup>
+</Project>

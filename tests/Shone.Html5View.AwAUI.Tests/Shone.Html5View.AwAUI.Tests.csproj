@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" /><PackageReference Include="AwAUI.Headless" Version="$(AwAUIVersion)" /></ItemGroup>
+</Project>

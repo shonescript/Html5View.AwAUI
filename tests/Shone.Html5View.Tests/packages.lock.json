@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net11.0": {
+      "Acornima": {
+        "type": "Transitive",
+        "resolved": "1.9.1",
+        "contentHash": "8dzVWz1AMyCaHq1DRU+qjNGd6jZyc4BgUBhl0qqdG0y+C02f2JASQaobF+O6A9vrW2QZL5Kx2q6V/KP3Q2LU+A=="
+      },
+      "AwAUI.Css": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "I3AlNMsVJO7I/h11rfJka+gSl3hv7lF3JOCi+QxtUBejzZxRqXKO9tJ8SfUVq3tBkLgTSNOD1UUlcTQeuQPJCw==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25"
+        }
+      },
+      "AwAUI.Diagnostics": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "8hKy+seOAiIkxrVaw9+gNncL4lXg9LGqvMJfos3hTcEggwSBbq+VFoiejR66ZKvV4attXFxPVAjz4QcEYJ1Osg==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25"
+        }
+      },
+      "AwAUI.Foundation": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "mCfHFeFfUO+qlUffAb1zRUtiEhmGJwXA2+qYsZr2ccgg2LGk8QRjk3hhLgglfa2IDyqoqGBUMxa7d64cg82tEQ=="
+      },
+      "AwAUI.Graphics": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "zGs6lm/z+T82UaP8JKo1keh/p99vCl1CiNS3Jmx3z9khdmrRmyw7WO+rptil38SWOH3ahtgcWN2Fy+5UZ9YkjQ==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25"
+        }
+      },
+      "AwAUI.Imaging": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "LqPC+Mi+AWiJdGa60w6oe+wsZhF8lAj0OtfudhvqJ4TFO+Fln/LzEt+aImzy0qYzt0BC9axdMpYNs/OSpFrlxw==",
+        "dependencies": {
+          "AwAUI.Graphics": "0.2.25"
+        }
+      },
+      "AwAUI.Layout": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "K1abNXCuZV/826jm6fYPXkwy8uK6PWeOAJEza29h5dQcF0SnjzfBUFT5wRJ8fYR59RXeEZTcmIQxfy43MmA1fg==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25"
+        }
+      },
+      "AwAUI.Platform": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "956Sg3N8P/UZxECZNbWk367/VWzp6sdF1X5BY4gu8vPRGDEIRXeZZJ9xTxPlsC+yKsfEsCnee4LzxxGoFQYesQ==",
+        "dependencies": {
+          "AwAUI.Graphics": "0.2.25"
+        }
+      },
+      "AwAUI.Scene": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "2EwgYQ7Z/zHNB59RZlvT2fkHue0sGVB5pBx7T7RN7W6PnWPvlyunkXzAvjaqulQveFAsT9TWpLcCVPy17ycllw==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Graphics": "0.2.25"
+        }
+      },
+      "AwAUI.Svg": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "Lhvcnial4ooXoBhPM3c3EjOD9CIvouCiug+vGwzCfbnSZTXr+Lc29APkg19eCVCRs630YWc+MDWubDO90HBXww==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Graphics": "0.2.25"
+        }
+      },
+      "AwAUI.Text": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "Uh2FWFAPVV/fRb74J8Fi7Q6NEEPBi43DOmV5Salb5vpDxssIOXsvrD4D/2V3EgacCgkeHpv7oV5aJcvaxnMTYw==",
+        "dependencies": {
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Unicode": "0.2.25"
+        }
+      },
+      "AwAUI.UI": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "cJ7sqZHkTo7LCJjRR5E7ER9lM7ngB0s8+LmqEmSmMKoBawGDJ+7CDf0s7FTSpHJKQHUQpmTfRTV2AExEWrbPKQ==",
+        "dependencies": {
+          "AwAUI.Css": "0.2.25",
+          "AwAUI.Diagnostics": "0.2.25",
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Imaging": "0.2.25",
+          "AwAUI.Layout": "0.2.25",
+          "AwAUI.Platform": "0.2.25",
+          "AwAUI.Scene": "0.2.25",
+          "AwAUI.Svg": "0.2.25",
+          "AwAUI.Text": "0.2.25"
+        }
+      },
+      "AwAUI.Unicode": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "HHtuDym17niDjqhfKxFNz3hqsflUub/FLBoe3csTkXDStxWM4KT8fEiglPyITSgh7nedJW8iRegL3zdoaunVQA=="
+      },
+      "jaunt": {
+        "type": "Project",
+        "dependencies": {
+          "Acornima": "[1.9.1, )"
+        }
+      },
+      "shone.html5.core": {
+        "type": "Project",
+        "dependencies": {
+          "AwAUI.Text": "[0.2.25, )",
+          "Jaunt": "[1.0.6, )"
+        }
+      },
+      "shone.html5view": {
+        "type": "Project",
+        "dependencies": {
+          "AwAUI.UI": "[0.2.25, )",
+          "Shone.Html5.Core": "[1.0.0, )"
+        }
+      }
+    }
+  }
+}

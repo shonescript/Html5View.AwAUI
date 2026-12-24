@@ -1,0 +1,72 @@
+using AwAUI;
+using AwAUI.Platform;
+using AwAUI.UI;
+using Shone.Html5;
+
+namespace Shone;
+
+/// <summary>A compact trusted-document browser surface. Network transport is supplied by the host.</summary>
+public class Html5Viewer : Component
+{
+    private HtmlDocument? _document;
+    private readonly Action<HtmlNavigationRequest> _navigation;
+
+    public Html5Viewer() : this(null) { }
+
+    public Html5Viewer(string? startUrl)
+    {
+        StartUrl = startUrl;
+        _navigation = request => NavigationRequested?.Invoke(request);
+    }
+
+    public string? StartUrl { get; }
+    public HtmlDocument? Document => _document;
+    public Html5View? View { get; private set; }
+    public event Action<HtmlNavigationRequest>? NavigationRequested;
+    public event Action<Uri>? PopupRequested;
+
+    /// <summary>Loads application-supplied trusted HTML and enables its Jaunt scripts.</summary>
+    public void LoadHtml(string html)
+    {
+        ArgumentNullException.ThrowIfNull(html);
+        var next = HtmlDocument.ParseTrusted(html);
+        next.NavigationRequested += _navigation;
+        ReplaceDocument(next);
+    }
+
+    /// <summary>Raises a popup request for a trusted host policy to handle.</summary>
+    public void RequestPopup(Uri address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        PopupRequested?.Invoke(address);
+    }
+
+    protected override Node Build()
+    {
+        View = _document == null ? null : new Html5View { Document = _document };
+        return (Node?)View ?? new Div { Style = "width:100%;height:100%;" };
+    }
+
+    protected override void OnMount()
+    {
+        if (_document != null) return;
+        if (StartUrl is { Length: > 0 }) NavigationRequested?.Invoke(new HtmlNavigationRequest(new Uri(StartUrl), "GET", "", false));
+    }
+
+    protected void ReplaceDocument(HtmlDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        if (View != null) View = null;
+        _document?.Dispose();
+        _document = document;
+        if (IsMounted) Invalidate();
+    }
+
+    protected override void OnUnmount()
+    {
+        if (_document != null) _document.NavigationRequested -= _navigation;
+        _document?.Dispose();
+        _document = null;
+        View = null;
+    }
+}

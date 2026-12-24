@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
+    <ProjectReference Include="../../src/Shone.Html5View.Win/Shone.Html5View.Win.csproj" />
     <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />
   </ItemGroup>
 </Project>

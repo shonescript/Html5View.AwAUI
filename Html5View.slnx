@@ -6,15 +6,20 @@
   <Folder Name="/src/">
     <Project Path="src/Shone.Html5.Core/Shone.Html5.Core.csproj" />
     <Project Path="src/Shone.Html5View/Shone.Html5View.csproj" />
+    <Project Path="src/Shone.Html5View.Win/Shone.Html5View.Win.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/Shone.Html5View.Demo/Shone.Html5View.Demo.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Shone.Html5.Checks/Shone.Html5.Checks.csproj" />
+    <Project Path="tests/Shone.Html5View.Tests/Shone.Html5View.Tests.csproj" />
+    <Project Path="tests/Shone.Html5View.AwAUI.Tests/Shone.Html5View.AwAUI.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Shone.Html5.GpuProbe/Shone.Html5.GpuProbe.csproj" />
     <Project Path="tools/Shone.Html5.WebViewProbe/Shone.Html5.WebViewProbe.csproj" />
+    <Project Path="tools/Shone.Html5View.HtmlDiff/Shone.Html5View.HtmlDiff.csproj" />
+    <Project Path="tools/Shone.Html5View.SiteCompare/Shone.Html5View.SiteCompare.csproj" />
   </Folder>
 </Solution>

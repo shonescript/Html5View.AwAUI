@@ -76,6 +76,16 @@
           "AwAUI.Foundation": "0.2.25"
         }
       },
+      "AwAUI.Linux.Gtk": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "zwHw3Y73Ul+75YMsgyRS+00i/WJvatNcoGJ3eEzvEawXspjR/Kj5MOHHHx8juLstHmj/H3XDrITMWLs/UfnlGg==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Platform": "0.2.25"
+        }
+      },
       "AwAUI.Platform": {
         "type": "Transitive",
         "resolved": "0.2.25",
@@ -150,10 +160,69 @@
         "resolved": "0.2.25",
         "contentHash": "HHtuDym17niDjqhfKxFNz3hqsflUub/FLBoe3csTkXDStxWM4KT8fEiglPyITSgh7nedJW8iRegL3zdoaunVQA=="
       },
+      "AwAUI.WebView": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "OJRbEEChjFXvIZDZRba9u8jR3AXkxj5gaVVj4PMntgeujazoXdOuGs8aayV0h7ZGDzZpmrnAeQTqHDcuR+63gg==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Platform": "0.2.25",
+          "AwAUI.UI": "0.2.25"
+        }
+      },
+      "AwAUI.WebView.Desktop": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "4IusNgiY4fzqxDK1Q8KQqhFEBxp4MnGpcxKDQjaySAwickGGjV9lYt48Tulr6DuvCJYEUsgKDDpfeR/kn0/g6Q==",
+        "dependencies": {
+          "AwAUI.Desktop": "0.2.25",
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Linux.Gtk": "0.2.25",
+          "AwAUI.Platform": "0.2.25",
+          "AwAUI.UI": "0.2.25",
+          "AwAUI.WebView": "0.2.25",
+          "AwAUI.WebView.Linux": "0.2.25"
+        }
+      },
+      "AwAUI.WebView.Linux": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "gFGwsMtfBoHPlCorY5hejpK8V7Irb1MU2XSmItOQwkPGalnS137PraLXIq7NFkycY37GgIMzTnwpaIMRZZEfRg==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Linux.Gtk": "0.2.25",
+          "AwAUI.Platform": "0.2.25",
+          "AwAUI.WebView": "0.2.25",
+          "AwAUI.X11": "0.2.25"
+        }
+      },
+      "AwAUI.WebView.Win32": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "4Owtu8DYyJclVL0w3P3c8ECZQbNZp7lgKNiPj2jpiMblbaM7jXZeGpxBV7BYxIS7Mi1r7AKTrHQQqX+pMeuNvw==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Imaging": "0.2.25",
+          "AwAUI.Platform": "0.2.25",
+          "AwAUI.WebView": "0.2.25",
+          "AwAUI.Win32": "0.2.25"
+        }
+      },
       "AwAUI.Win32": {
         "type": "Transitive",
         "resolved": "0.2.25",
         "contentHash": "JSLdjg9TilW6ONsxxDMlBhwxG6C5q3T7HPGi+W3i9FOlJUX+q4kHVj60h1OlpYXhVy1RUZR8+cTkQsYY2Y+x+Q==",
+        "dependencies": {
+          "AwAUI.Platform": "0.2.25"
+        }
+      },
+      "AwAUI.X11": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "P4M8P5KFY6ooZ/0LhzwemB7l9ZXzeymjK6xGBI4rETnzHXb6XirCxzYp8LOZtqNE72e9Z+4Kcw/NNehtMv7BgA==",
         "dependencies": {
           "AwAUI.Platform": "0.2.25"
         }
@@ -168,7 +237,7 @@
         "type": "Project",
         "dependencies": {
           "AwAUI.Text": "[0.2.25, )",
-          "Jaunt": "[1.0.5, )"
+          "Jaunt": "[1.0.6, )"
         }
       },
       "shone.html5view": {
@@ -176,6 +245,15 @@
         "dependencies": {
           "AwAUI.UI": "[0.2.25, )",
           "Shone.Html5.Core": "[1.0.0, )"
+        }
+      },
+      "shone.html5view.win": {
+        "type": "Project",
+        "dependencies": {
+          "AwAUI.Desktop.Windows": "[0.2.25, )",
+          "AwAUI.WebView.Desktop": "[0.2.25, )",
+          "AwAUI.WebView.Win32": "[0.2.25, )",
+          "Shone.Html5View": "[1.0.0, )"
         }
       }
     }
