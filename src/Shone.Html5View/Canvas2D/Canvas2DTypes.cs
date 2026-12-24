@@ -190,7 +190,7 @@ internal sealed class CanvasPattern : PagePattern
     public CanvasPatternRepetition Repetition { get; }
     public Matrix3x2 Transform { get; private set; }
 
-    public void SetTransform(in Matrix3x2 transform) => Transform = transform;
+    internal override void SetTransform(in Matrix3x2 transform) => Transform = transform;
 }
 
 internal enum CanvasStyleKind : byte

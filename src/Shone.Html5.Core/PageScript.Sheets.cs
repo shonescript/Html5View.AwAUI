@@ -172,7 +172,10 @@ internal sealed partial class PageScript
               if(sheetState.get(this).owner)throw new DOMException('Owned stylesheet','NotAllowedError');
               publishSheet(this,parseSheet(text));
             }
-            async replace(text){this.replaceSync(text);return this}
+            replace(text){
+              text=semanticString(text);
+              return Promise.resolve().then(()=>{this.replaceSync(text);return this});
+            }
           }
           semanticStringAttribute(HTMLStyleElement,'type');
           Object.defineProperties(HTMLStyleElement.prototype,{

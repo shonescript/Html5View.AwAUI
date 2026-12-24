@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using AwAUI;
 using Jaunt;
 
@@ -117,6 +118,21 @@ internal sealed partial class PageScript
             patternWrappers.Add(pattern, c[2]);
             return c[2];
         });
+        engine.SetFunction("__page_patternTransform", (ref JsCallContext c) =>
+        {
+            if (c.ArgumentCount != 6 || !patterns.TryGetValue(c.This, out var pattern))
+                throw c.TypeError("Expected a CanvasPattern transform.");
+            Span<float> values = stackalloc float[6];
+            for (int i = 0; i < values.Length; i++)
+            {
+                double value = c.GetNumber(i);
+                if (!double.IsFinite(value) || !float.IsFinite(values[i] = (float)value))
+                    throw c.TypeError("CanvasPattern transform must be finite.");
+            }
+            var transform = new Matrix3x2(values[0], values[1], values[2], values[3], values[4], values[5]);
+            pattern.SetTransform(in transform);
+            return default;
+        });
         engine.SetFunction("__page_gradient", (ref JsCallContext c) =>
         {
             if (c.ArgumentCount is not (4 or 5 or 7)) throw c.TypeError("Invalid gradient arguments.");
@@ -208,7 +224,20 @@ internal sealed partial class PageScript
             }
           }
           class CanvasPattern {
-            setTransform() { throw new TypeError('CanvasPattern transform is unsupported in this slice'); }
+            setTransform(transform={}) {
+              if(transform===null||typeof transform!=='object')throw new TypeError('Expected a transform matrix');
+              const number=(key,alias,fallback)=>{
+                let value=transform[key];
+                if(value===undefined)value=transform[alias];
+                if(value===undefined)return fallback;
+                const result=Number(value);
+                if(!Number.isFinite(result))throw new TypeError('CanvasPattern transform must be finite');
+                return result;
+              };
+              host.patternTransform.call(this,
+                number('a','m11',1),number('b','m12',0),number('c','m21',0),
+                number('d','m22',1),number('e','m41',0),number('f','m42',0));
+            }
           }
           function pixelSize(w,h) {
             if (!w || !h) throw new DOMException('Empty image','IndexSizeError');

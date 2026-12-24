@@ -288,6 +288,11 @@ internal sealed partial class PageScript
             dataset:{get(){if(!dataMaps.has(this))dataMaps.set(this,dataAttributes(this));return dataMaps.get(this)}}
           });
           const childLists = new WeakMap(), elementLists = new WeakMap();
+          function insertionCycle(parent,child){
+            const childId=idOf(child);
+            for(let id=idOf(parent);id>=0;id=host.parent(id))if(id===childId)return true;
+            return false;
+          }
           function collection(parent, elements, selector, snapshot) {
             const root = idOf(parent);
             let version = -1, data = snapshot ?? (selector === null ? null : host.collect(root, selector, true));
@@ -313,17 +318,45 @@ internal sealed partial class PageScript
           function insertSequence(parent, before, values, remove, replace=false) {
             const incoming = values.map(x => x instanceof Node ? x : doc.createTextNode(String(x)));
             for (const child of incoming) {
-              if (child.nodeType === 9 || child.contains(parent)) throw new TypeError('Invalid insertion');
-            }
-            if(parent.nodeType===9){
-              let elements=replace?0:parent.childElementCount;
-              for(const child of new Set(incoming)){
-                if(child.nodeType===3 || (child.nodeType===1 && (replace||child.parentNode!==parent) && ++elements>1))
-                  throw new DOMException('Invalid document children','HierarchyRequestError');
-              }
+              if (child.nodeType === 9 || insertionCycle(parent,child))
+                throw new DOMException('Invalid insertion','HierarchyRequestError');
             }
             const moving = new Set(incoming);
             while (before && moving.has(before)) before = before.nextSibling;
+            if(parent.nodeType===9){
+              const expanded=[];
+              for(const child of incoming){
+                if(child.nodeType===11){
+                  for(const nested of child.childNodes)expanded.push(nested);
+                } else expanded.push(child);
+              }
+              const finalIncoming=[],seen=new Set();
+              for(let i=expanded.length-1;i>=0;i--){
+                if(!seen.has(expanded[i])){seen.add(expanded[i]);finalIncoming.push(expanded[i])}
+              }
+              finalIncoming.reverse();
+              const moving=new Set(finalIncoming);
+              const remaining=replace?[]:Array.from(parent.childNodes).filter(child=>
+                child!==remove&&!moving.has(child));
+              let index=before?remaining.indexOf(before):remaining.length;
+              if(index<0)index=remaining.length;
+              const prospective=[];
+              for(let i=0;i<index;i++)prospective.push(remaining[i]);
+              for(const child of finalIncoming)prospective.push(child);
+              for(let i=index;i<remaining.length;i++)prospective.push(remaining[i]);
+              let elements=0, doctypes=0, seenElement=false;
+              for(const child of prospective){
+                if(child.nodeType===3 || child.nodeType===4 || child.nodeType===11)
+                  throw new DOMException('Invalid document children','HierarchyRequestError');
+                if(child.nodeType===10){
+                  if(++doctypes>1||seenElement)
+                    throw new DOMException('Invalid document children','HierarchyRequestError');
+                } else if(child.nodeType===1){
+                  if(++elements>1)throw new DOMException('Invalid document children','HierarchyRequestError');
+                  seenElement=true;
+                }
+              }
+            }
             const fragment = doc.createDocumentFragment();
             for (const child of incoming) fragment.appendChild(child);
             if(replace)while(parent.firstChild)parent.removeChild(parent.firstChild);

@@ -167,7 +167,10 @@ internal abstract class PageGradient
     internal abstract bool AddStop(float offset, string color);
 }
 
-internal abstract class PagePattern { }
+internal abstract class PagePattern
+{
+    internal abstract void SetTransform(in System.Numerics.Matrix3x2 transform);
+}
 
 internal readonly record struct PageTextMetrics(float Width, float Left, float Right, float Ascent, float Descent);
 

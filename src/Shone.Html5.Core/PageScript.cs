@@ -730,15 +730,31 @@ internal sealed partial class PageScript : IDisposable
             get isConnected() { return host.connected(idOf(this)); }
             get textContent() { return host.text(idOf(this)); }
             set textContent(value) { host.setText(idOf(this), String(value ?? '')); }
-            appendChild(child) { host.append(idOf(this), idOf(child)); return child; }
+            appendChild(child) {
+              if(!(child instanceof Node))throw new TypeError('Expected a node');
+              if(insertionCycle(this,child))throw new DOMException('Cannot insert an ancestor','HierarchyRequestError');
+              if(this.nodeType===9)insertSequence(this,null,[child]);
+              else host.append(idOf(this),idOf(child));
+              return child;
+            }
             insertBefore(child, reference) {
               if (arguments.length < 2) throw new TypeError('Expected a reference node');
-              const parent = idOf(this), id = idOf(child), before = reference == null ? -1 : idOf(reference);
-              for (let i = parent; i >= 0; i = host.parent(i))
-                if (id === i) throw new DOMException('Cannot insert an ancestor', 'HierarchyRequestError');
-              if (before >= 0 && host.parent(before) !== parent) throw new DOMException('Not a child', 'NotFoundError');
-              host.insert(parent, id, before);
+              if(!(child instanceof Node))throw new TypeError('Expected a node');
+              if(reference!==null&&!(reference instanceof Node))throw new TypeError('Expected a reference node');
+              if(reference!==null&&reference.parentNode!==this)throw new DOMException('Not a child','NotFoundError');
+              if(insertionCycle(this,child))throw new DOMException('Cannot insert an ancestor','HierarchyRequestError');
+              if(this.nodeType===9)insertSequence(this,reference,[child]);
+              else host.insert(idOf(this),idOf(child),reference===null?-1:idOf(reference));
               return child;
+            }
+            replaceChild(child, oldChild) {
+              if (!(child instanceof Node) || !(oldChild instanceof Node))
+                throw new TypeError('Expected nodes');
+              if (oldChild.parentNode !== this)
+                throw new DOMException('Not a child','NotFoundError');
+              if (child === oldChild) return oldChild;
+              insertSequence(this,oldChild.nextSibling,[child],oldChild);
+              return oldChild;
             }
             removeChild(child) {
               const id = idOf(child);
