@@ -22,6 +22,21 @@ internal sealed partial class CssCascade
     private const string Whitespace = " \t\r\n\f";
     private const int MaxInlineLength = 65_536;
     private const ulong Important = 1UL << 63, Inline = 1UL << 62;
+    // Reserve a bit above specificity for encapsulation. A host declaration
+    // loses to outer author declarations, except when both are important.
+    private const ulong Inner = 1UL << 61;
+    private static ulong Priority(ulong declaration, ulong rank)
+    {
+        ulong important = declaration & Important;
+        if (important != 0) return important | ((rank & Inner) != 0 ? Inline | rank : rank);
+        return (rank & Inner) == 0 ? rank | Inner : rank & ~Inner;
+    }
+
+    private sealed record HostRule(Part[] Parts, ulong Rank, VariableBlock Block);
+    private List<HostRule>? _hostRules;
+    private readonly int _host;
+    internal CssCascade? HostScope { get; set; }
+    internal CssVariableEnvironment? HostVariables { get; set; }
 
     private enum PseudoTarget : byte { None, Before, After, Invalid }
     private sealed record Rule(Part[] Parts, ulong Rank, Declaration[] Values, VariableBlock? Variables,
@@ -38,9 +53,10 @@ internal sealed partial class CssCascade
 
     internal CssCascade(DomTree dom) : this(dom, static _ => default) { }
 
-    internal CssCascade(DomTree dom, Func<int, BoxStyle> containerStyleAt, string? scopedSheet = null)
+    internal CssCascade(DomTree dom, Func<int, BoxStyle> containerStyleAt, string? scopedSheet = null, int host = -1)
     {
         _dom = dom;
+        _host = host;
         _containerStyleAt = containerStyleAt;
         string sheet = scopedSheet ?? dom.StyleText;
         Require(sheet.Length <= 2_097_152);
@@ -136,7 +152,7 @@ internal sealed partial class CssCascade
     private static ulong AddSpecificity(ulong value, ulong extra) =>
         (value & 65535) | (Math.Min(65535UL, ((value >> 16) & 65535) + ((extra >> 16) & 65535)) << 16) |
         (Math.Min(65535UL, ((value >> 32) & 65535) + ((extra >> 32) & 65535)) << 32) |
-        (Math.Min(16383UL, (value >> 48) + (extra >> 48)) << 48);
+        (Math.Min(8191UL, (value >> 48) + (extra >> 48)) << 48);
 
     private void Emit(ReadOnlySpan<char> selectors, ReadOnlySpan<char> declarations,
         Span<Declaration> buffer, ref int order, Group? parent)
@@ -145,6 +161,7 @@ internal sealed partial class CssCascade
         ReadContent(declarations, out bool hasContent, out string? content, out bool contentImportant);
         if (count == 0 && variables == null && !hasContent) return;
         var values = buffer[..count].ToArray();
+        VariableBlock? hostBlock = null;
         while (!selectors.IsEmpty)
         {
             int comma = FindTopLevel(selectors, ",");
@@ -153,7 +170,25 @@ internal sealed partial class CssCascade
             PseudoTarget target = StripPseudoTarget(ref selector);
             if (target == PseudoTarget.Invalid || target == PseudoTarget.None && count == 0 && variables == null) continue;
             Require(++order <= 32_768);
+            if (_readingStart && target == PseudoTarget.None) (_startRules ??= []).Add(order);
+            else if (_readingStart) continue;
             if (_guard != null) (_guards ??= []).Add(order, _guard);
+            if (selector.StartsWith(":host", StringComparison.Ordinal))
+            {
+                if (_host < 0) continue;
+                ulong rank = (ulong)order;
+                var parts = ParseSelector(selector, ref rank, out _, out _, out _, parent);
+                if (parts == null) continue;
+                if (parts.Length == 1)
+                {
+                    if (target != PseudoTarget.None || !IsHostPart(parts[0])) continue;
+                    // Compile into the outer cascade at substitution time. Handles
+                    // for fonts, gradients, grid tracks, etc. are snapshot-local.
+                    hostBlock ??= new(variables?.Custom ?? [], variables?.Deferred ?? declarations.ToString());
+                    (_hostRules ??= []).Add(new(parts, rank, hostBlock));
+                    continue;
+                }
+            }
             Index(selector, (ulong)order, values, variables, target,
                 target == PseudoTarget.None ? null : content, target != PseudoTarget.None && hasContent, contentImportant, parent);
         }
@@ -234,36 +269,46 @@ internal sealed partial class CssCascade
     internal BoxStyle Compute(int id, BoxStyle inherited, out bool variablesChanged) =>
         Compute(id, inherited, out variablesChanged, out _);
 
-    private BoxStyle Compute(int id, BoxStyle inherited, out bool variablesChanged, out SvgPaint paint)
+    internal BoxStyle StartingStyle(int id, BoxStyle inherited) =>
+        Compute(id, inherited, out _, out _, starting: true);
+
+    private BoxStyle Compute(int id, BoxStyle inherited, out bool variablesChanged, out SvgPaint paint, bool starting = false)
     {
         paint = default;
         variablesChanged = false;
-        if (id == 0) return new() { Display = BoxDisplay.Block };
+        if (id == 0 || _dom.Tag(id) == "#document") return new() { Display = BoxDisplay.Block };
         string tag = _dom.Tag(id);
         if (tag is "#comment" or "#doctype") return new() { Display = BoxDisplay.None };
         if (tag == "#text") return new()
         {
             Display = BoxDisplay.Inline, Invisible = inherited.Invisible, IgnorePointer = inherited.IgnorePointer, Foreground = inherited.Foreground,
-            FontSize = inherited.FontSize, LineHeight = inherited.LineHeight, LineScale = inherited.LineScale,
+            FontSize = inherited.FontSize, LineHeight = inherited.LineHeight, LineScale = inherited.LineScale, TextShadow = inherited.TextShadow,
             FontWeight = inherited.FontWeight, FontList = inherited.FontList, FontStyle = inherited.FontStyle, Family = inherited.Family, WhiteSpace = inherited.WhiteSpace
         };
         Span<Declaration> winners = stackalloc Declaration[(int)Property.Count];
         winners.Clear();
         VariableWork work = default;
         int budget = 131_072;
-        Match(_universal, id, winners, ref work, ref budget);
-        if (_tags.TryGetValue(tag, out var rules)) Match(rules, id, winners, ref work, ref budget);
+        if (HostScope is { _hostRules: { } hosts } inner && inner._host == id)
+            foreach (var rule in hosts)
+            {
+                if (!starting && inner._startRules?.Contains((ushort)rule.Rank) == true ||
+                    !inner.ConditionsMatch(rule.Rank, id) || !Matches(_dom, rule.Parts, id, ref budget, host: id)) continue;
+                work.Add(rule.Block, rule.Rank | Inner);
+            }
+        Match(_universal, id, winners, ref work, ref budget, starting);
+        if (_tags.TryGetValue(tag, out var rules)) Match(rules, id, winners, ref work, ref budget, starting);
         if (_ids.Count != 0 && _dom.Attribute(id, "id") is { } key && _ids.TryGetValue(key, out rules))
-            Match(rules, id, winners, ref work, ref budget);
+            Match(rules, id, winners, ref work, ref budget, starting);
         if (_classes.Count != 0 && _dom.Attribute(id, "class") is { } names)
         {
             var lookup = _classes.GetAlternateLookup<ReadOnlySpan<char>>();
             var classes = names.AsSpan();
             foreach (var range in classes.SplitAny(Whitespace))
-                if (lookup.TryGetValue(classes[range], out rules)) Match(rules, id, winners, ref work, ref budget);
+                if (lookup.TryGetValue(classes[range], out rules)) Match(rules, id, winners, ref work, ref budget, starting);
         }
         foreach (var (name, bucket) in _attributes)
-            if (_dom.Attribute(id, name) != null) Match(bucket, id, winners, ref work, ref budget);
+            if (_dom.Attribute(id, name) != null) Match(bucket, id, winners, ref work, ref budget, starting);
         if (_dom.Attribute(id, "style") is { Length: > 0 } inline)
         {
             Require(inline.Length <= MaxInlineLength);
@@ -275,7 +320,14 @@ internal sealed partial class CssCascade
             Apply(_inlineBuffer.AsSpan(0, _inlineCount), Inline, winners);
             if (_inlineVariables != null) work.Add(_inlineVariables, Inline);
         }
-        if (_environments != null || work.Defines || work.Deferred != null)
+        if (starting)
+        {
+            var variables = work.Compute(EnvironmentAt(_dom.Parent(id)));
+            if (work.Deferred != null) ApplyDeferred(work.Deferred, work.Rank, variables, winners);
+            if (work.Extra != null)
+                foreach (var (css, rank) in work.Extra) ApplyDeferred(css, rank, variables, winners);
+        }
+        else if (_environments != null || work.Defines || work.Deferred != null)
             variablesChanged = ResolveVariables(id, ref work, winners);
         if (tag is "table" or "td" or "th" or "tr" or "col" or "colgroup" or "thead" or "tbody" or "tfoot") TableHints(id, tag, winners);
         if (_svgPaints != null && _dom.IsSvg(id))
@@ -289,7 +341,7 @@ internal sealed partial class CssCascade
             tag == "input" && string.Equals(_dom.Attribute(id, "type"), "hidden", StringComparison.OrdinalIgnoreCase);
         return Resolve(tag, hidden, inherited, winners,
             tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null,
-            tag == "a" && _dom.Attribute(id, "href") != null, tag == "html" && _dom.Parent(id) == 0);
+            tag == "a" && _dom.Attribute(id, "href") != null, tag == "html" && _dom.Tag(_dom.Parent(id)) == "#document");
     }
 
     // HTML presentational hints have lower priority than any author declaration, including auto.
@@ -335,7 +387,7 @@ internal sealed partial class CssCascade
             if (ancestor > 0 && int.TryParse(_dom.Attribute(ancestor, "border"), out int border) && border > 0)
             {
                 _mayHaveEdges = true;
-                Hint(winners, Property.BorderStyle, "1", false);
+                for (int side = 0; side < 4; side++) Hint(winners, SideStyle(side), "1", false);
                 for (var p = Property.BorderTop; p <= Property.BorderLeft; p++) Hint(winners, p, "1", false);
             }
             if (ancestor > 0 && _dom.Attribute(ancestor, "cellpadding") is { } padding)
@@ -358,12 +410,12 @@ internal sealed partial class CssCascade
     private int _inlineCount;
     private string? _lastInline;
 
-    private void Match(List<Rule> rules, int id, Span<Declaration> winners, ref VariableWork work, ref int budget)
+    private void Match(List<Rule> rules, int id, Span<Declaration> winners, ref VariableWork work, ref int budget, bool starting)
     {
         foreach (var rule in rules)
         {
-            if (rule.Target != PseudoTarget.None || !ConditionsMatch(rule.Rank, id)) continue;
-            if (!Matches(_dom, rule.Parts, id, ref budget)) continue;
+            if (rule.Target != PseudoTarget.None || !starting && _startRules?.Contains((ushort)rule.Rank) == true || !ConditionsMatch(rule.Rank, id)) continue;
+            if (!Matches(_dom, rule.Parts, id, ref budget, host: _host)) continue;
             Apply(rule.Values, rule.Rank, winners);
             if (rule.Variables != null) work.Add(rule.Variables, rule.Rank);
         }
@@ -380,7 +432,7 @@ internal sealed partial class CssCascade
                 winner = value;
                 continue;
             }
-            ulong priority = (value.Rank & Important) | rank;
+            ulong priority = Priority(value.Rank, rank);
             if (priority >= winner.Rank)
             {
                 winner = value;
@@ -391,7 +443,9 @@ internal sealed partial class CssCascade
 
     // One bit per pending compound, rightmost first. Keep descendant alternatives
     // alive when a nearer ancestor matches but its own parent later fails a '>' test.
-    private static bool Matches(DomTree dom, Part[] parts, int id, ref int budget, int start = 0, int anchor = -1)
+    private static bool IsHostPart(Part part) => part.Tests.Length > 0 && part.Tests[0].Op == '@';
+
+    private static bool Matches(DomTree dom, Part[] parts, int id, ref int budget, int start = 0, int anchor = -1, int host = -1)
     {
         uint active = 1u << start;
         while (active != 0 && dom.IsElement(id))
@@ -402,8 +456,10 @@ internal sealed partial class CssCascade
                 Require(--budget >= 0);
                 int index = BitOperations.TrailingZeroCount(active);
                 var part = parts[index];
+                if (id == host && !IsHostPart(part)) continue;
                 if (!part.Direct) next |= 1u << index;
-                if (part.Tag != null && dom.Tag(id) != part.Tag) continue;
+                if (IsHostPart(part) && id != host) continue;
+                if (part.Tag != null && !dom.MatchesType(id, part.Tag)) continue;
                 if (!TestAttributes(dom, part.Tests, id, ref budget, anchor)) continue;
                 if (index + 1 == parts.Length) return true;
                 if (parts[index + 1].Adjacent)
@@ -411,7 +467,7 @@ internal sealed partial class CssCascade
                     int previous = ElementSibling(dom, id, true, ref budget);
                     while (previous >= 0)
                     {
-                        if (Matches(dom, parts, previous, ref budget, index + 1, anchor)) return true;
+                        if (Matches(dom, parts, previous, ref budget, index + 1, anchor, host)) return true;
                         if (!parts[index + 1].General) break;
                         previous = ElementSibling(dom, previous, true, ref budget);
                     }
@@ -419,7 +475,12 @@ internal sealed partial class CssCascade
                 else next |= 1u << (index + 1);
             }
             active = next;
-            if (active != 0) id = dom.Parent(id);
+            if (id == host) break;
+            if (active != 0)
+            {
+                id = dom.Parent(id);
+                if (host >= 0 && dom.ShadowHost(id) == host) id = host;
+            }
         }
         return false;
     }
@@ -455,6 +516,7 @@ internal sealed partial class CssCascade
     {
         foreach (var test in tests)
         {
+            if (test.Op == '@' && test.Options == null) continue;
             if (test.Options is { } group)
             {
                 if (ReferenceEquals(group, Anchor))
@@ -521,7 +583,7 @@ internal sealed partial class CssCascade
         bool pseudo = target != PseudoTarget.None;
         if (id != null) Add(pseudo ? _pseudoIds : _ids, id, rule);
         else if (cls != null) Add(pseudo ? _pseudoClasses : _classes, cls, rule);
-        else if (parts[0].Tag is { } tagKey) Add(pseudo ? _pseudoTags : _tags, tagKey, rule);
+        else if (parts[0].Tag is { } tagKey) Add(pseudo ? _pseudoTags : _tags, tagKey.ToLowerInvariant(), rule);
         else if (attribute != null)
         {
             var index = pseudo ? _pseudoAttributes : _attributes;
@@ -582,7 +644,7 @@ internal sealed partial class CssCascade
             string? tag = null;
             if (!Take(ref selector, '*') && Identifier(ref selector) is { } type)
             {
-                tag = type.ToLowerInvariant();
+                tag = type;
                 rank += 1UL << 16;
             }
             var tests = new List<Test>();
@@ -617,6 +679,22 @@ internal sealed partial class CssCascade
                 rank = AddSpecificity(rank, kind == '#' ? 1UL << 48 : 1UL << 32);
                 if (kind == ':')
                 {
+                    if (name == "host")
+                    {
+                        if (parts.Count != 0 || tests.Count != 0 || tag != null) return null;
+                        Group? condition = null;
+                        if (Take(ref selector, '('))
+                        {
+                            int end = FindTopLevel(selector, ")");
+                            if (end == selector.Length) return null;
+                            condition = CompileGroup(selector[..end], null, depth + 1);
+                            if (condition.Alternatives is not [{ Length: 1 }]) return null;
+                            selector = selector[(end + 1)..];
+                            rank = AddSpecificity(rank, condition.Specificity);
+                        }
+                        tests.Add(new("", '@', "", Options: condition));
+                        continue;
+                    }
                     if (name == "state" && Take(ref selector, '('))
                     {
                         selector = selector.TrimStart();
@@ -633,7 +711,7 @@ internal sealed partial class CssCascade
                 else if (kind == '.') tests.Add(new("class", '~', cls = name));
                 else
                 {
-                    attribute = name.ToLowerInvariant();
+                    attribute = name;
                     if (!ReadAttribute(ref selector, attribute, out var test)) return null;
                     tests.Add(test);
                 }

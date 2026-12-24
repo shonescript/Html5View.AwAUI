@@ -89,7 +89,36 @@ internal sealed partial class CssCascade
         }
     }
 
-    private static bool MixColors(ReadOnlySpan<char> text, int depth, out Color result)
+    private List<string>? _currentColors;
+    private static bool ParseInk(ReadOnlySpan<char> text, CssCascade? owner, out Declaration result)
+    {
+        result = default;
+        if (text is "currentcolor") { result.Unit = Unit.CurrentColor; return true; }
+        if (!TryColor(text, out result.Color, current: Color.Black)) return false;
+        if (owner != null && text.Contains("currentcolor", StringComparison.Ordinal))
+        {
+            var expressions = owner._currentColors ??= [];
+            string key = text.ToString();
+            int slot = expressions.IndexOf(key);
+            if (slot < 0)
+            {
+                if (expressions.Count >= 1024) return false;
+                slot = expressions.Count;
+                expressions.Add(key);
+            }
+            result.FractionX = slot + 1;
+        }
+        return true;
+    }
+
+    private Color Ink(Declaration value, Color foreground)
+    {
+        if (value.Unit == Unit.CurrentColor) return foreground;
+        return value.FractionX > 0 && TryColor(_currentColors![(int)value.FractionX - 1], out var color, current: foreground)
+            ? color : value.Color;
+    }
+
+    private static bool MixColors(ReadOnlySpan<char> text, int depth, out Color result, Color? current)
     {
         result = default;
         if (text[^1] != ')') return false;
@@ -118,7 +147,7 @@ internal sealed partial class CssCascade
         result = Srgb(mixed, (x + y) / Math.Max(1, total));
         return true;
 
-        static bool Stop(ReadOnlySpan<char> text, int depth, out Color color, out float weight)
+        bool Stop(ReadOnlySpan<char> text, int depth, out Color color, out float weight)
         {
             color = default;
             weight = -1;
@@ -131,7 +160,7 @@ internal sealed partial class CssCascade
                 weight /= 100;
                 text = text[..at];
             }
-            return TryColor(text, out color, depth + 1);
+            return TryColor(text, out color, depth + 1, current);
         }
     }
 }

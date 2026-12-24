@@ -2,12 +2,13 @@ using System.Globalization;
 
 namespace Shone.Html5;
 
-internal readonly record struct MediaViewport(float Width, float Height, float Dpr);
+internal readonly record struct MediaViewport(float Width, float Height, float Dpr,
+    bool ReducedMotion = false, bool Dark = false);
 
 // Shared immutable query plan. Unsupported or malformed branches never become true under `not`.
 internal sealed class MediaQuery
 {
-    private enum Axis { Width, Height, Dpr, Orientation, Print }
+    private enum Axis { Width, Height, Dpr, Orientation, Print, ReducedMotion, Dark, Browser, Srgb, AspectRatio }
     private enum Comparison { Equal, Min, Max, Above, Below }
     private readonly record struct Feature(Axis Axis, Comparison Comparison, float Value);
     private readonly record struct Clause(Feature[] Features, bool Negate);
@@ -75,6 +76,10 @@ internal sealed class MediaQuery
                     Axis.Width => viewport.Width,
                     Axis.Height => viewport.Height,
                     Axis.Dpr => viewport.Dpr,
+                    Axis.ReducedMotion => viewport.ReducedMotion ? 1 : 0,
+                    Axis.Dark => viewport.Dark ? 1 : 0,
+                    Axis.Browser or Axis.Srgb => 1,
+                    Axis.AspectRatio => viewport.Height > 0 ? viewport.Width / viewport.Height : 0,
                     Axis.Orientation => viewport.Width > viewport.Height ? 1 : 0,
                     _ => 0 // print
                 };
@@ -114,6 +119,29 @@ internal sealed class MediaQuery
             comparison = text[op] == '>' ? inclusive ? Comparison.Min : Comparison.Above : inclusive ? Comparison.Max : Comparison.Below;
         }
         value = value.TrimStart();
+        if (text[op] == ':' && comparison == Comparison.Equal)
+        {
+            if (name is "prefers-reduced-motion" && value is "reduce" or "no-preference")
+                feature = new(Axis.ReducedMotion, comparison, value is "reduce" ? 1 : 0);
+            else if (name is "prefers-color-scheme" && value is "dark" or "light")
+                feature = new(Axis.Dark, comparison, value is "dark" ? 1 : 0);
+            else if (name is "display-mode" && value is "browser" or "fullscreen" or "standalone" or "minimal-ui")
+                feature = new(Axis.Browser, comparison, value is "browser" ? 1 : 0);
+            else if (name is "color-gamut" && value is "srgb" or "p3" or "rec2020")
+                feature = new(Axis.Srgb, comparison, value is "srgb" ? 1 : 0);
+            if (feature.Axis is Axis.ReducedMotion or Axis.Dark or Axis.Browser or Axis.Srgb) return true;
+        }
+        if (name is "aspect-ratio")
+        {
+            int slash = value.IndexOf('/');
+            if (!float.TryParse(slash < 0 ? value : value[..slash].Trim(), NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var numerator) || !float.IsFinite(numerator)) return false;
+            float denominator = 1;
+            if (slash >= 0 && (!float.TryParse(value[(slash + 1)..].Trim(), NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out denominator) || denominator <= 0 || !float.IsFinite(denominator))) return false;
+            feature = new(Axis.AspectRatio, comparison, numerator / denominator);
+            return float.IsFinite(feature.Value);
+        }
         if (name is "orientation")
         {
             if (text[op] != ':' || comparison != Comparison.Equal || value is not ("portrait" or "landscape")) return false;

@@ -35,7 +35,8 @@ internal sealed partial class PageScript
           }
           function refreshSheet(sheet){
             const state=sheetState.get(sheet);
-            if(state.owner){
+            if(state.opaque)throw new DOMException('Cross-origin stylesheet','SecurityError');
+            if(state.owner&&(!state.generation||state.generation===host.sheetGeneration(idOf(state.owner)))){
               const text=host.sheetText(idOf(state.owner));
               if(text!==state.text)attachRules(sheet,parseSheet(text),text);
             }
@@ -58,7 +59,11 @@ internal sealed partial class PageScript
             if(rules.length>16384)throw new RangeError('Rule limit exceeded');
             const text=rules.map(rule=>rule===edited?replacement.css:ruleState.get(rule).css).join('\n');
             if(text.length>2097152)throw new RangeError('Stylesheet limit exceeded');
-            if(state.owner)host.publishSheet(idOf(state.owner),text,disabled);
+            if(state.owner){
+              if(state.generation&&state.generation!==host.sheetGeneration(idOf(state.owner)))
+                throw new DOMException('Retired stylesheet','InvalidStateError');
+              host.publishSheet(idOf(state.owner),text,disabled);
+            }
             else{
               const updates=[];
               for(const root of state.roots){
@@ -143,11 +148,12 @@ internal sealed partial class PageScript
                 list:indexedList(CSSRuleList,()=>refreshSheet(this).rules)});
             }
             get ownerNode(){return sheetState.get(this).owner}
-            get href(){return null}
+            get href(){return sheetState.get(this).address??null}
             get type(){return 'text/css'}
             get disabled(){return sheetState.get(this).disabled}
             set disabled(value){
-              const state=refreshSheet(this);
+              const state=sheetState.get(this);
+              if(!state.opaque)refreshSheet(this);
               if(!!value!==state.disabled)publishSheet(this,state.rules,!!value);
             }
             get cssRules(){return refreshSheet(this).list}
@@ -178,6 +184,23 @@ internal sealed partial class PageScript
             }
           }
           semanticStringAttribute(HTMLStyleElement,'type');
+          Object.defineProperties(HTMLLinkElement.prototype,{
+            sheet:{get(){
+              const id=idOf(this),generation=host.sheetGeneration(id);
+              if(!generation)return null;
+              let sheet=sheetOwners.get(this);
+              if(!sheet||sheetState.get(sheet).generation!==generation){
+                sheet=new CSSStyleSheet();
+                Object.assign(sheetState.get(sheet),{owner:this,generation,address:host.sheetAddress(id),opaque:host.sheetOpaque(id)});
+                sheetOwners.set(this,sheet);
+              }
+              return sheet;
+            }},
+            disabled:{get(){return this.hasAttribute('disabled')||!!this.sheet?.disabled},set(value){
+              if(value)this.setAttribute('disabled','');
+              else {this.removeAttribute('disabled');if(this.sheet)this.sheet.disabled=false}
+            }}
+          });
           Object.defineProperties(HTMLStyleElement.prototype,{
             sheet:{get(){
               if(!this.isConnected||this.type.trim()&&this.type.trim().toLowerCase()!=='text/css')return null;
@@ -192,7 +215,7 @@ internal sealed partial class PageScript
           function sheetsFor(root){
             if(rootSheets.has(root))return rootSheets.get(root);
             const items=[];
-            const list=indexedList(StyleSheetList,()=>Array.from(root.querySelectorAll('style'),el=>el.sheet).filter(Boolean));
+            const list=indexedList(StyleSheetList,()=>Array.from(root.querySelectorAll('style,link'),el=>el.sheet).filter(Boolean));
             function adopt(input){
               const next=Array.from(input);
               if(next.length>256)throw new RangeError('Adoption limit exceeded');

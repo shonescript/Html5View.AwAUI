@@ -15,7 +15,7 @@ internal sealed class FragmentFlow : IndexedFlow, IComparer<int>
     }
 
     internal readonly List<Offset> Offsets = [];
-    internal float ContentHeight, ScrollBottom;
+    internal float ContentHeight, ContentWidth, ScrollBottom;
     internal bool AtomicColumns;
     private Dictionary<int, Rect[]>? _slices;
     internal Rect[]? Slices(int slot) => _slices?.GetValueOrDefault(slot);

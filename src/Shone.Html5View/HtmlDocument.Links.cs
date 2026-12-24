@@ -13,7 +13,7 @@ public sealed partial class HtmlDocument
     /// Return approved HTML using CompleteNavigation on the document thread.</summary>
     public event Action<HtmlNavigationRequest>? NavigationRequested;
     private HtmlNavigationRequest? _navigation;
-    private string? _nextHtml;
+    private (string Source, Uri Address)? _nextHtml;
 
     /// <summary>Queue inert HTML for the next viewport commit. Stale requests return false.</summary>
     public bool CompleteNavigation(HtmlNavigationRequest request, string html)
@@ -25,7 +25,7 @@ public sealed partial class HtmlDocument
         if (!ReferenceEquals(request, _navigation)) return false;
         if (html.Length > 8_000_000) throw new ArgumentOutOfRangeException(nameof(html));
         _navigation = null;
-        _nextHtml = html;
+        _nextHtml = (html, request.Address);
         Request();
         return true;
     }
@@ -33,23 +33,48 @@ public sealed partial class HtmlDocument
     internal HtmlDocument? TakeNavigation()
     {
         Check();
-        if (_nextHtml is not { } html) return null;
+        if (_nextHtml is not { } pending) return null;
         _nextHtml = null;
-        var next = Parse(html);
+        var next = Parse(pending.Source);
+        next.Address = pending.Address;
+        next.UserAgent = UserAgent;
+        next.AvailableScreen = AvailableScreen;
+        next.SetMediaPreferences(_reducedMotion, _darkScheme);
         next.Zoom = Zoom;
         return next;
     }
 
     private void RequestNavigation(string target, string method, string data, bool replace)
     {
-        if (replace && target.StartsWith('#')) { SetFragment(target, true); return; }
-        if (NavigationRequested == null || method is not ("GET" or "POST") ||
+        if (method == "GET" && target.StartsWith('#')) { SetFragment(target, replace); return; }
+        if (method is not ("GET" or "POST") ||
             target.Length is 0 or > 8192 || target.Any(char.IsControl) || data.Length > 1_048_576 ||
-            !Uri.TryCreate(target, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
-            uri.Host.Length == 0 || uri.UserInfo.Length != 0) return;
+            !TryNavigationAddress(target, out var uri)) return;
+        if (method == "GET" && uri.Fragment.Length != 0 && _address == uri)
+        {
+            SetFragment(uri.Fragment, replace);
+            return;
+        }
+        if (NavigationRequested == null) return;
         _nextHtml = null;
-        _navigation = new(uri, method, data, replace);
-        NavigationRequested(_navigation);
+        var request = _navigation = new HtmlNavigationRequest(uri, method, data, replace);
+        try { NavigationRequested(request); }
+        catch
+        {
+            if (ReferenceEquals(_navigation, request)) _navigation = null;
+            throw;
+        }
+    }
+
+    private bool TryNavigationAddress(string target, out Uri address)
+    {
+        address = null!;
+        bool valid = _address == null ? Uri.TryCreate(target, UriKind.Absolute, out var uri) : Uri.TryCreate(_address, target, out uri);
+        if (!valid || uri == null || uri.Scheme is not ("http" or "https") ||
+            uri.Host.Length == 0 || uri.UserInfo.Length != 0 || uri.AbsoluteUri.Length > 8192 ||
+            uri.Fragment.Length > MaxFragmentChars || Uri.UnescapeDataString(uri.Fragment).Any(char.IsControl)) return false;
+        address = uri;
+        return true;
     }
     public string SelectedText { get { Check(); return Initialized ? Tree.SelectedText() : ""; } }
 
@@ -76,9 +101,10 @@ public sealed partial class HtmlDocument
             NavigateFragment(href);
             return;
         }
-        if (NavigationRequested != null) { RequestNavigation(href, "GET", "", false); return; }
-        if (Uri.TryCreate(href, UriKind.Absolute, out var address) && address.Scheme is "http" or "https" &&
-            address.Host.Length != 0 && address.UserInfo.Length == 0) LinkRequested?.Invoke(address.AbsoluteUri);
+        if (!TryNavigationAddress(href, out var address)) return;
+        if (address.Fragment.Length != 0 && _address == address) NavigateFragment(address.Fragment);
+        else if (NavigationRequested != null) RequestNavigation(address.AbsoluteUri, "GET", "", false);
+        else LinkRequested?.Invoke(address.AbsoluteUri);
     }
 
     private void SelectionChanged()

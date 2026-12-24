@@ -83,7 +83,7 @@ internal sealed partial class PageScript
           function releaseMessage(size){queuedCount--;queuedBytes-=size}
           function postTask(size,deliver){
             reserveMessage(size);
-            try{timer(host.timeout,()=>{releaseMessage(size);deliver()},0,[])}
+            try{timer(host.internalTask,()=>{releaseMessage(size);deliver()},0,[])}
             catch(error){releaseMessage(size);throw error}
           }
           function windowMessage(target,data,origin,transfer,valid){
@@ -109,8 +109,8 @@ internal sealed partial class PageScript
             if(!state.active||state.pending||!state.queue.length)return;
             state.pending=true;
             try{
-              timer(host.timeout,()=>{
-                state.pending=false;
+              state.task=timer(host.internalTask,()=>{
+                state.task=0;state.pending=false;
                 if(!state.active)return;
                 const packet=state.queue.shift();
                 releaseMessage(packet.size);
@@ -130,6 +130,10 @@ internal sealed partial class PageScript
             close(){
               const state=portStates.get(this);
               state.closed=true;state.active=false;
+              if(state.pending){
+                host.clearInternalTask(state.task);
+                state.task=0;state.pending=false;
+              }
               if(state.peer)portStates.get(state.peer).peer=null;
               state.peer=null;
               for(const item of state.queue)releaseMessage(item.size);

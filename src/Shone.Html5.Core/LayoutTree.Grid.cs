@@ -165,7 +165,7 @@ internal sealed partial class LayoutTree
         long Level(GridItem item)
         {
             int z = item.Style.ZIndex ?? 0;
-            return z != 0 ? 2L * z : Position(_boxes[item.Id].Style) == BoxPosition.Sticky ? 1 : 0;
+            return z != 0 ? 2L * z : Layer(_boxes[item.Id].Style) == 3 ? 1 : 0;
         }
         // The common case is document order with a single foreground or background
         // overlay. Rotate just that run instead of sorting the entire grid.
@@ -198,6 +198,28 @@ internal sealed partial class LayoutTree
         }
     }
 
+    // A shadow slot normally has no principal box. Preserve its place in
+    // composed order while passing the assigned boxes to the flex/grid owner.
+    private int NextFormattingItem(int owner, int previous)
+    {
+        int next = previous < 0 ? _dom.FlatFirst(owner) : _dom.FlatNext(previous);
+        if (!_dom.HasShadow) return next;
+        for (;;)
+        {
+            if (next < 0)
+            {
+                if (previous < 0 || (previous = _dom.FlatParent(previous)) == owner || previous < 0) return -1;
+                next = _dom.FlatNext(previous);
+                continue;
+            }
+            if (_dom.Tag(next) != "slot" || _dom.ShadowScope(next) < 0 || _boxes[next].Style.Display == BoxDisplay.None ||
+                _dom.Attribute(next, "style") is { } inline && CssCascade.GetProperty(inline, "display") != null) return next;
+            previous = next;
+            next = _dom.FlatFirst(previous);
+            if (next < 0) next = _dom.FlatNext(previous);
+        }
+    }
+
     private void CollectGridItems(int id, List<GridItem> list, List<GridItem> positioned, bool intrinsic = false)
     {
         bool ordered = _dom.Tag(id) == "ol";
@@ -205,7 +227,7 @@ internal sealed partial class LayoutTree
         int ordinal = ordered ? FirstOrdinal(id, reversed) : 1;
         bool sortOrder = false;
         int lastOrder = 0;
-        for (int n = _dom.FlatFirst(id); n >= 0; n = _dom.FlatNext(n))
+        for (int n = NextFormattingItem(id, -1); n >= 0; n = NextFormattingItem(id, n))
         {
             ref var b = ref _boxes[n];
             if (b.Style.Display == BoxDisplay.None) continue;
@@ -219,7 +241,7 @@ internal sealed partial class LayoutTree
             }
             if (Position(b.Style) == BoxPosition.Absolute)
             {
-                if (Position(_boxes[id].Style) != BoxPosition.Static)
+                if (PositionedContainer(_boxes[id].Style))
                     positioned.Add(new() { Id = n, Sequence = list.Count + positioned.Count, Style = b.Style.Grid ?? GridStyle.Default });
                 continue;
             }
@@ -326,6 +348,16 @@ internal sealed partial class LayoutTree
             if (item.Text != null) { min = item.Text.MinIntrinsicWidth; max = item.Text.MaxIntrinsicWidth; }
         }
         else if (leaf >= 0) (min, max) = IntrinsicChildren(n);
+        if (s.WidthSize.Unit == SizeUnit.MinContent) max = min;
+        if (s.WidthSize.Unit == SizeUnit.MaxContent) min = max;
+        float inset = s.BorderBox ? s.PaddingLeft + s.PaddingRight : 0;
+        if (s.MaxWidthSize.Unit == SizeUnit.Pixels)
+        {
+            float limit = Math.Max(0, s.MaxWidthSize.Value - inset);
+            min = Math.Min(min, limit);
+            max = Math.Min(max, limit);
+        }
+        if (s.MinWidthSize.Unit == SizeUnit.Pixels) min = Math.Max(min, s.MinWidthSize.Value - inset);
         item.MinContent = Math.Max(0, min + edges);
         item.MaxContent = Math.Max(item.MinContent, max + edges);
     }
@@ -417,7 +449,7 @@ internal sealed partial class LayoutTree
         b.Owner = owner;
         b.Inline = false;
         b.Slot = flow.Rows.Count;
-        var range = GridRange(b);
+        var range = FlexRange(b, y.Extent);
         flow.AddItem(item.Id, range.Top, range.Bottom);
         return range.Bottom;
     }
@@ -471,7 +503,7 @@ internal sealed partial class LayoutTree
         for (int i = grid.RunStart(slot); i < grid.RunEnd(slot); i++)
         {
             var range = fragments != null ? FragmentRange(fragments, fragments.PaintSlot(i)) :
-                grid is FlexFlow ? FlexRange(_boxes[grid.Rows[i].Node], grid.Total) : GridRange(_boxes[grid.Rows[i].Node]);
+                FlexRange(_boxes[grid.Rows[i].Node], grid.Total);
             top = Math.Min(top, range.Top);
             bottom = Math.Max(bottom, range.Bottom);
         }

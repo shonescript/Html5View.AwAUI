@@ -33,6 +33,9 @@ internal sealed partial class RetainedCanvas
             "globalAlpha" => ctx.GlobalAlpha, "globalCompositeOperation" => Composites[(int)ctx.GlobalCompositeOperation],
             "font" => ctx.Font, "textAlign" => Alignments[(int)ctx.TextAlign], "textBaseline" => Baselines[(int)ctx.TextBaseline],
             "imageSmoothingEnabled" => ctx.ImageSmoothingEnabled,
+            "filter" => ctx.FilterText,
+            "shadowColor" => Style(new CanvasStyle(ctx.ShadowColor)),
+            "shadowBlur" => ctx.ShadowBlur, "shadowOffsetX" => ctx.ShadowOffsetX, "shadowOffsetY" => ctx.ShadowOffsetY,
             _ => throw new ArgumentOutOfRangeException(nameof(name))
         };
     }
@@ -58,6 +61,11 @@ internal sealed partial class RetainedCanvas
             case "textBaseline" when Array.IndexOf(Baselines, (string)value) is >= 0 and var baseline:
                 ctx.TextBaseline = (CanvasTextBaseline)baseline; break;
             case "imageSmoothingEnabled": ctx.ImageSmoothingEnabled = (bool)value; break;
+            case "filter": ctx.FilterText=(string)value;break;
+            case "shadowColor" when Canvas2DStyleParser.TryParseColor((string)value,out var color): ctx.ShadowColor=color; break;
+            case "shadowBlur" when value is float blur and <=256: ctx.ShadowBlur=blur; break;
+            case "shadowOffsetX":ctx.ShadowOffsetX=(float)value;break;
+            case "shadowOffsetY":ctx.ShadowOffsetY=(float)value;break;
         }
     }
 
@@ -69,11 +77,45 @@ internal sealed partial class RetainedCanvas
         _ => throw new ArgumentException("Invalid canvas gradient coordinates.", nameof(a))
     };
 
-    internal override PagePattern? Pattern(int id, int source, int repetition)
+    internal override PagePattern? Pattern(int id, int source, int repetition, bool fromCanvas=false)
     {
         if ((uint)repetition > (uint)CanvasPatternRepetition.NoRepeat) throw new ArgumentOutOfRangeException(nameof(repetition));
-        if (!_images.TryGetValue(source, out var image)) return null;
+        Bitmap? image;
+        if(fromCanvas)
+        {
+            var size=Get(source).Size;
+            if (size.Width<=0 || size.Height<=0 || (long)size.Width*size.Height>MaxPixelsPerCall ||
+                Read(source,0,0,size.Width,size.Height) is not { } pixels) return null;
+            image=Bitmap.FromRgbaUnpremultiplied(pixels,size);
+        }
+        else if (!_images.TryGetValue(source, out image)) return null;
+        _patternImages.Add(image);
         return Get(id).Context.CreatePattern(image, (CanvasPatternRepetition)repetition);
+    }
+
+    internal override PagePath NewPath() => new Canvas2DPath();
+    internal override bool UsePath(int id,PagePath path,CanvasAction action,bool evenOdd,float x,float y)
+    {
+        var surface=Get(id);
+        var context=surface.Context;
+        var geometry=(Canvas2DPath)path;
+        var rule=Rule(evenOdd);
+        switch(action)
+        {
+            case CanvasAction.HitFill:return context.IsPointInPath(geometry,x,y,rule);
+            case CanvasAction.HitStroke:return context.IsPointInStroke(geometry,x,y);
+            case CanvasAction.Clip:context.Clip(geometry,rule);return false;
+        }
+        if(!context.CanDraw || geometry.IsEmpty || surface.Size.Width==0 || surface.Size.Height==0) return false;
+        surface.Begin(1+path.Cost,fill:action==CanvasAction.Fill);
+        try
+        {
+            if(action==CanvasAction.Stroke)context.Stroke(geometry);
+            else context.Fill(geometry,rule);
+        }
+        finally { context.EndDraw(); }
+        Changed(surface);
+        return false;
     }
 
     internal override Matrix3x2 Transform(int id) => Get(id).Context.GetTransform();
@@ -118,7 +160,7 @@ internal sealed partial class RetainedCanvas
             case CanvasAction.BeginPath: c.BeginPath(); s.PathCost = 0; return;
             case CanvasAction.ClosePath: c.ClosePath(); return;
             case CanvasAction.Rect: c.Rect(a[0], a[1], a[2], a[3]); return;
-            case CanvasAction.RoundRect: c.RoundRect(a[0], a[1], a[2], a[3], a[4]); return;
+            case CanvasAction.RoundRect: c.RoundRect(a[0], a[1], a[2], a[3], a[4..]); return;
             case CanvasAction.MoveTo: c.MoveTo(a[0], a[1]); return;
             case CanvasAction.LineTo: c.LineTo(a[0], a[1]); return;
             case CanvasAction.QuadraticCurveTo: c.QuadraticCurveTo(a[0], a[1], a[2], a[3]); return;
@@ -131,7 +173,7 @@ internal sealed partial class RetainedCanvas
         if (!c.CanDraw || s.Size.Width == 0 || s.Size.Height == 0) return;
         if (text != null) text = Text(text);
         int cost = action is CanvasAction.Fill or CanvasAction.Stroke ? s.PathCost : text?.Length ?? 0;
-        s.Begin(1 + cost);
+        s.Begin(1 + cost,fill:action is CanvasAction.Fill or CanvasAction.FillText);
         try
         {
             switch (action)

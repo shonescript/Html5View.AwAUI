@@ -214,7 +214,8 @@ internal sealed partial class DomTree
         if(Attribute(form,"id") is {Length:>0})
             while(Parent(root)>=0) root=Parent(root);
         for(int id=FirstChild(root); id>=0; id=NextWithin(root,id))
-            if((Tag(id) is "input" or "textarea" or "button" or "select" || _customControls.Contains(id)) && !IsSvg(id) && FormOwner(id)==form)
+            if((Tag(id) is "input" or "textarea" or "button" or "select" or "fieldset" or "output" or "object" || _customControls.Contains(id)) &&
+                !IsSvg(id) && !(Tag(id) == "input" && string.Equals(Attribute(id,"type"),"image",StringComparison.OrdinalIgnoreCase)) && FormOwner(id)==form)
                 yield return id;
     }
 

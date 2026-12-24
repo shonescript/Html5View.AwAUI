@@ -101,6 +101,7 @@ internal sealed partial class LayoutTree
         ref var box = ref _boxes[owner];
         if (box.Flow is not { } flow) return null;
         var bounds = Bounds(owner);
+        if (!InversePoint(VisualMatrix(owner), ref point)) return null;
         float y = point.Y - bounds.Y - box.Style.PaddingTop - flow.ContentOffset + ScrollOffset(owner);
         float nearest = float.PositiveInfinity;
         Boundary? best = null;
@@ -224,6 +225,7 @@ internal sealed partial class LayoutTree
     internal event Action<int, int>? FocusChanged;
     private bool Focusable(int id) => (ActiveModal < 0 || _dom.FlatContains(ActiveModal, id)) && !(_dom.Tag(id) == "input" && InputType(id) == "hidden") && (!_dom.CanDisable(id) || !_dom.Disabled(id)) &&
         (_dom.Tag(id) is "input" or "textarea" or "button" or "select" or "dialog" || _dom.Tag(id) == "a" && _dom.Attribute(id, "href") != null ||
+         _dom.Tag(id) is "video" or "audio" && _dom.Attribute(id,"controls")!=null ||
          _dom.Attribute(id, "tabindex") != null);
     internal int Focused => _focus > 0 && HasBox(_focus) && Focusable(_focus) ? _focus : -1;
 

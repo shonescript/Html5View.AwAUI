@@ -49,7 +49,7 @@ internal sealed partial class CssCascade
         if (_environments != null)
             for (int node = id; node > 0; node = _dom.Parent(node))
                 if (_environments.TryGetValue(node, out var environment)) return environment;
-        return null;
+        return HostVariables;
     }
 
     private bool ResolveVariables(int id, ref VariableWork work, Span<Declaration> winners)
@@ -108,7 +108,7 @@ internal sealed partial class CssCascade
             foreach (var item in block.Custom)
             {
                 var winners = _winners ??= new(StringComparer.Ordinal);
-                ulong priority = item.Rank | rank;
+                ulong priority = Priority(item.Rank, rank);
                 if (!winners.TryGetValue(item.Name, out var old) || old.Rank <= priority)
                     winners[item.Name] = item with { Rank = priority };
                 Require(winners.Count <= 512);

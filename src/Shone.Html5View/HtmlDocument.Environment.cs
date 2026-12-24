@@ -25,6 +25,23 @@ public sealed partial class HtmlDocument
     private Uri? _address;
     private Size _screen;
     private int _maximumTimers = PageTasks.Capacity;
+    private bool _reducedMotion, _darkScheme;
+
+    /// <summary>Updates CSS and matchMedia on the next layout or owner frame.</summary>
+    public void SetMediaPreferences(bool reducedMotion, bool darkColorScheme)
+    {
+        Check();
+        if ((_reducedMotion, _darkScheme) == (reducedMotion, darkColorScheme)) return;
+        (_reducedMotion, _darkScheme) = (reducedMotion, darkColorScheme);
+        Request();
+    }
+
+    private void ApplyMediaPreferences()
+    {
+        if (!Tree.SetMediaPreferences(_reducedMotion, _darkScheme)) return;
+        ResizeImages();
+        _script?.UpdateMedia(Tree.Media);
+    }
 
     /// <summary>Host-supplied document identity. Changes neither access policy nor network permissions.</summary>
     public Uri? Address
@@ -45,13 +62,19 @@ public sealed partial class HtmlDocument
             if (fragment.Any(char.IsControl) || fragment.Length > MaxFragmentChars)
                 throw new ArgumentException("Invalid address fragment.", nameof(value));
             _address = value == null ? null : new Uri(value.GetLeftPart(UriPartial.Query));
+            _styleBaseRevision=-1;
+            if(_allowStyleResources && _layout is {BackgroundOwners.Count:>0})
+            {
+                _layout.BackgroundsChanged=true;
+                Request();
+            }
             _fragmentHistory.Clear();
-            _fragmentHistory.Add(fragment);
+            _fragmentHistory.Add(new(fragment));
             _historyIndex = 0;
         }
     }
 
-    /// <summary>Available display area in CSS pixels. Defaults to unknown (zero).</summary>
+    /// <summary>Available display area in CSS pixels. With zero dimensions the script uses the viewport.</summary>
     public Size AvailableScreen
     {
         get => _screen;
@@ -93,10 +116,11 @@ public sealed partial class HtmlDocument
     {
         "agent" => _userAgent,
         "href" => Address?.AbsoluteUri ?? "about:blank" + LocationHash,
+        "base" => StyleBase()?.AbsoluteUri ?? _address?.AbsoluteUri ?? "about:blank",
         "domain" => _address?.Host ?? "",
         "origin" => _address?.GetLeftPart(UriPartial.Authority) ?? "null",
-        "width" => _screen.Width.ToString(CultureInfo.InvariantCulture),
-        "height" => _screen.Height.ToString(CultureInfo.InvariantCulture),
+        "width" => (_screen.Width > 0 ? _screen.Width : _layout?.Viewport.Width ?? 0).ToString(CultureInfo.InvariantCulture),
+        "height" => (_screen.Height > 0 ? _screen.Height : _layout?.Viewport.Height ?? 0).ToString(CultureInfo.InvariantCulture),
         _ => ""
     };
 }

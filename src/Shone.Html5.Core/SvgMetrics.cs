@@ -7,6 +7,14 @@ namespace Shone.Html5;
 // applied before measuring. No rendering, layout or external resource lookup.
 internal sealed class SvgMetrics(DomTree dom, double distance)
 {
+    private PagePath? _pathOutput;
+    internal static void CopyPathData(DomTree dom,string input,PagePath target)
+    {
+        if (input.Length>131072) throw new InvalidOperationException("Path data budget exceeded.");
+        var parser=new SvgMetrics(dom,0) { _pathOutput=target };
+        parser.Path(input,Matrix3x2.Identity);
+        if(parser._commands<0 || parser._remaining<0) throw new InvalidOperationException("Path complexity budget exceeded.");
+    }
     private const int MaxPoints = 32768;
     private int _nodes = 512, _commands = 4096, _characters = 131072, _remaining = MaxPoints;
     private Vector2 _min = new(float.PositiveInfinity), _max = new(float.NegativeInfinity);
@@ -104,11 +112,21 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
         _max = Vector2.Max(_max, p);
     }
 
-    private void Move(Vector2 p) => _last = p;
+    private void Move(Vector2 p)
+    {
+        _last=p;
+        _pathOutput?.Command(CanvasAction.MoveTo,[p.X,p.Y]);
+    }
 
     private void Line(Vector2 p)
     {
         if (_remaining-- <= 0 || !float.IsFinite(p.X + p.Y) || !float.IsFinite(_last.X + _last.Y)) return;
+        if (_pathOutput!=null)
+        {
+            _pathOutput.Command(CanvasAction.LineTo,[p.X,p.Y]);
+            _last=p;
+            return;
+        }
         Include(_last);
         Include(p);
         double length = double.Hypot((double)p.X - _last.X, (double)p.Y - _last.Y);
@@ -123,6 +141,12 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
 
     private void Cubic(Vector2 a, Vector2 b, Vector2 c, Vector2 d, int depth)
     {
+        if (_pathOutput!=null)
+        {
+            _pathOutput.Command(CanvasAction.BezierCurveTo,[b.X,b.Y,c.X,c.Y,d.X,d.Y]);
+            _last=d;
+            return;
+        }
         if (_remaining <= 0) return;
         float polygon = Vector2.Distance(a,b) + Vector2.Distance(b,c) + Vector2.Distance(c,d);
         if (depth >= 12 || polygon - Vector2.Distance(a,d) <= .0001f)
@@ -168,7 +192,10 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
         double delta = Math.Atan2(-v-y,-u-x) - start;
         if (positive && delta < 0) delta += Math.Tau;
         if (!positive && delta > 0) delta -= Math.Tau;
-        Ellipse(default, (float)rx, (float)ry, start, delta, rotation * Matrix3x2.CreateTranslation(center) * matrix);
+        if (_pathOutput!=null)
+            _pathOutput.Command(CanvasAction.Ellipse,[center.X,center.Y,(float)rx,(float)ry,
+                args[2]*MathF.PI/180,(float)start,(float)(start+delta),positive?0:1]);
+        else Ellipse(default, (float)rx, (float)ry, start, delta, rotation * Matrix3x2.CreateTranslation(center) * matrix);
         _last = Vector2.Transform(to, matrix);
     }
 
@@ -214,7 +241,10 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
                     Move(end); first = next;
                     command = command == 'M' ? 'L' : 'l';
                     break;
-                case 'Z': Line(end); command = ' '; break;
+                case 'Z':
+                    if (_pathOutput==null) Line(end);
+                    else { _pathOutput.Command(CanvasAction.ClosePath,[]);_last=end; }
+                    command = ' '; break;
                 case 'C': case 'S':
                 {
                     var b = code == 'C' ? origin + new Vector2(args[0],args[1]) :

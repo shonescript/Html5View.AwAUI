@@ -8,26 +8,54 @@ internal sealed partial class PageScript
     private sealed record FetchSettlement(JsFunction Resolve, JsFunction Reject, HtmlHostRequestToken Token);
     private readonly Dictionary<long, FetchSettlement> _fetches = [];
     private readonly Queue<(FetchSettlement State, HtmlHostResponse? Response, Exception? Error)> _fetchCompletions = [];
-    private readonly Func<string, string, string, HtmlHostHeader[], Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? _startFetch;
+    private readonly Func<string, string, ReadOnlyMemory<byte>, HtmlHostHeader[], HtmlFetchOptions, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? _startFetch;
+    private readonly Func<HtmlHostRequestToken, bool>? _cancelFetch;
     private HtmlHostHeader[] _responseHeaders = [];
 
-    private long QueueFetchRequest(string method, string target, string body, HtmlHostHeader[] headers, JsFunction resolve, JsFunction reject)
+    private static ReadOnlyMemory<byte> ReadRequestBytes(ref JsCallContext context)
     {
-        if (_fetches.Count >= 64) throw new InvalidOperationException("Fetch request limit exceeded.");
-        FetchSettlement? state = null;
-        HtmlHostRequestToken? token = _startFetch?.Invoke(method, target, body, headers, (response, error) =>
+        const int limit = 2_000_000;
+        var chunks = context[2];
+        var count = context.GetOwnDataProperty(chunks, "length");
+        if (!count.IsNumber || !double.IsInteger(count.AsNumber()) ||
+            count.AsNumber() < 0 || count.AsNumber() > (limit + ChunkSize - 1) / ChunkSize)
+            throw context.TypeError("Invalid request body.");
+        int length = (int)count.AsNumber();
+        if (length == 0) return default;
+        using var buffer = new MemoryStream();
+        for (int i = 0; i < length; i++)
         {
-            if (state == null || _engine == null || !_fetches.ContainsKey(state.Token.Request.Generation)) return;
+            var chunk = context.GetOwnDataProperty(chunks, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (!chunk.IsString || chunk.AsString().Length > ChunkSize * 4 / 3)
+                throw context.TypeError("Invalid request chunk.");
+            var bytes = Convert.FromBase64String(chunk.AsString());
+            if (bytes.Length > limit - buffer.Length) throw context.TypeError("Request body limit exceeded.");
+            buffer.Write(bytes);
+        }
+        return buffer.GetBuffer().AsMemory(0, (int)buffer.Length);
+    }
+
+    private long QueueFetchRequest(string method, string target, ReadOnlyMemory<byte> body, HtmlHostHeader[] headers,
+        HtmlFetchOptions options, JsFunction resolve, JsFunction reject)
+    {
+        if (_fetches.Count >= 64 || _fetchCompletions.Count >= 64)
+            throw new InvalidOperationException("Fetch request limit exceeded.");
+        FetchSettlement? state = null;
+        (HtmlHostResponse? Response, Exception? Error)? early = null;
+        HtmlHostRequestToken? token = _startFetch?.Invoke(method, target, body, headers, options, (response, error) =>
+        {
+            if (state == null) { early = (response, error); return; }
+            if (_engine == null || !_fetches.ContainsKey(state.Token.Request.Generation)) return;
             _fetchCompletions.Enqueue((state, response, error));
             _requestFrame?.Invoke();
         });
         if (token == null) throw new InvalidOperationException("No explicit fetch request handler is configured.");
         state = new(resolve, reject, token);
         _fetches.Add(token.Request.Generation, state);
-        // The provider may cancel synchronously before returning the token.
-        if (token.Cancellation.IsCancellationRequested)
+        // A provider can cancel or detach synchronously before returning a token.
+        if (early is { } reply)
         {
-            _fetchCompletions.Enqueue((state, null, new OperationCanceledException()));
+            _fetchCompletions.Enqueue((state, reply.Response, reply.Error));
             _requestFrame?.Invoke();
         }
         return token.Request.Generation;
@@ -37,26 +65,77 @@ internal sealed partial class PageScript
     {
         if (_fetchCompletions.Count == 0 || _engine == null) return;
         int count = _fetchCompletions.Count;
-        _start = Stopwatch.GetTimestamp();
-        _work = 0;
-        while (count-- > 0 && _fetchCompletions.TryDequeue(out var item))
+        var engine = Enter();
+        try
         {
-            var (state, response, error) = item;
-            var engine = _engine;
-            if (engine == null) return;
-            if (!_fetches.TryGetValue(state.Token.Request.Generation, out var current) || current != state) continue;
-            _fetches.Remove(state.Token.Request.Generation);
-            if (error != null) engine.Invoke(state.Reject, error.Message, error is OperationCanceledException);
-            else
+            while (count-- > 0 && _fetchCompletions.TryDequeue(out var item))
             {
-                _responseBytes = response!.Body;
-                _responseHeaders = response.Headers.ToArray();
-                try { engine.Invoke(state.Resolve, response.StatusCode, _responseBytes.Length); }
+                var (state, response, error) = item;
+                if (!_fetches.Remove(state.Token.Request.Generation)) continue;
+                try
+                {
+                    if (error != null) engine.Invoke(state.Reject, error.Message, error is OperationCanceledException);
+                    else
+                    {
+                        _responseBytes = response!.Body;
+                        var request = state.Token.Request;
+                        var address = response.FinalUrl?.AbsoluteUri ?? request.Target;
+                        bool cors = request.FetchPolicy is { } policy &&
+                            (new Uri(request.Target).GetLeftPart(UriPartial.Authority) != policy.Origin ||
+                             response.FinalUrl is { } final && final.GetLeftPart(UriPartial.Authority) != policy.Origin);
+                        _responseHeaders = ExposedHeaders(response.Headers, cors);
+                        engine.Invoke(state.Resolve, [response.StatusCode, _responseBytes.Length, address, address != request.Target,
+                            response.StatusText, cors]);
+                    }
+                }
+                catch (JsException exception) { _reported ??= exception; }
                 finally { _responseBytes = default; _responseHeaders = []; }
+                Checkpoint(engine);
+                if (Stopwatch.GetElapsedTime(_start) >= TaskSlice) break;
             }
-            Checkpoint(engine);
+            ReportErrors("fetch");
         }
-        ReportErrors();
+        finally
+        {
+            Exit(engine);
+            if (_fetchCompletions.Count != 0) _requestFrame?.Invoke();
+        }
+    }
+
+    // Transport authorization belongs to the host. Limit the script-visible view
+    // independently, including when a previously same-origin fetch is redirected.
+    private static HtmlHostHeader[] ExposedHeaders(IReadOnlyList<HtmlHostHeader> headers, bool cors)
+    {
+        if (headers.Count == 0) return [];
+        HashSet<string>? exposed = null;
+        if (cors)
+        {
+            exposed = new(StringComparer.OrdinalIgnoreCase)
+            {
+                "cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"
+            };
+            foreach (var header in headers)
+                if (header.Name.Equals("access-control-expose-headers", StringComparison.OrdinalIgnoreCase))
+                    foreach (string value in header.Value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                        exposed.Add(value);
+            if (exposed.Contains("*")) exposed = null;
+        }
+        return headers.Where(h =>
+            !h.Name.Equals("set-cookie", StringComparison.OrdinalIgnoreCase) &&
+            !h.Name.Equals("set-cookie2", StringComparison.OrdinalIgnoreCase) &&
+            (exposed == null || exposed.Contains(h.Name))).ToArray();
+    }
+
+    // The host may have published more replies than the current turn can run.
+    // On detach invalidate even those already transferred to the realm queue.
+    internal void RetireFetchReplies()
+    {
+        int count = _fetchCompletions.Count;
+        if (count == 0) return;
+        var cancelled = new OperationCanceledException("Document detached.");
+        while (count-- > 0 && _fetchCompletions.TryDequeue(out var item))
+            if (_fetches.ContainsKey(item.State.Token.Request.Generation))
+                _fetchCompletions.Enqueue((item.State, null, cancelled));
     }
 
     private const string FetchBindings = """
@@ -84,6 +163,7 @@ internal sealed partial class PageScript
                 return controller.signal;
               }
               const hooks=new Map();
+              for(const source of sources)if(source.actions.size>=16384)throw new RangeError('Signal listener limit exceeded');
               for(const source of sources){
                 const abort=()=>{
                   for(const [state,hook] of hooks)state.actions.delete(hook);
@@ -99,7 +179,7 @@ internal sealed partial class PageScript
               const ms=Number(milliseconds);
               if(!Number.isFinite(ms)||ms<0||ms>2147483647)throw new RangeError('Invalid timeout');
               const c=new AbortController();
-              setTimeout(()=>c.abort(new DOMException('Request timed out','TimeoutError')),ms);
+              timer(host.internalTask,()=>c.abort(new DOMException('Request timed out','TimeoutError')),ms,[]);
               return c.signal;
             }
           }
@@ -110,78 +190,292 @@ internal sealed partial class PageScript
               const signal=this.signal,s=signals.get(signal);
               if(s.aborted)return;
               s.aborted=true;s.reason=reason;
-              for(const cancel of s.actions)cancel();
+              for(const cancel of s.actions){
+                try{cancel()}catch(error){host.report(error)}
+              }
               s.actions.clear();
               signal.dispatchEvent(new Event('abort'));
             }
           }
-          class Response {
-            constructor(body=null,init={}){
-              this.status=init.status??200;
-              if(this.status<200||this.status>599)throw new RangeError('Invalid status');
-              if(body!=null&&[204,205,304].includes(this.status))throw new TypeError('Body forbidden');
-              this.ok=this.status>=200&&this.status<300;
-              this.headers=new Headers(init.headers);
-              this.bodyUsed=false;
-              this._bytes=body==null?null:typeof body==='string'?new TextEncoder().encode(body):byteView(body).slice();
-              this.body=this._bytes===null?null:new ReadableStream({
-                pull:controller=>{
-                  if(this.bodyUsed)throw new TypeError('Body already consumed');
-                  this.bodyUsed=true;controller.enqueue(this._bytes.slice());controller.close();
-                }
-              });
+          const bodyStates=new WeakMap(),requestStates=new WeakMap(),responseStates=new WeakMap();
+          function bodyState(self){
+            const state=bodyStates.get(self);
+            if(!state)throw new TypeError('Expected a Request or Response');
+            return state;
+          }
+          function encodeForm(form){
+            const boundary='----ShoneHtml5'+host.blobRealm(),encoder=new TextEncoder(),chunks=[];
+            let size=0,count=0;
+            function append(chunk){
+              const bytes=typeof chunk==='string'?encoder.encode(chunk):chunk;
+              if(bytes.length>2000000-size)throw new RangeError('Body limit exceeded');
+              chunks.push(bytes);size+=bytes.length;
             }
-            async arrayBuffer(){
-              if(this.bodyUsed||this.body?.locked)throw new TypeError('Body already consumed');
-              if(!this._bytes)return new ArrayBuffer(0);
-              this.bodyUsed=true;
-              return this._bytes.slice().buffer;
+            const lines=text=>text.replace(/\r\n|\r|\n/g,'\r\n');
+            for(const [key,value] of FormData.prototype.entries.call(form)){
+              if(++count>128)throw new RangeError('Form entry limit exceeded');
+              const name=lines(key).replace(/\r/g,'%0D').replace(/\n/g,'%0A').replace(/"/g,'%22');
+              append('--'+boundary+'\r\nContent-Disposition: form-data; name="'+name+'"');
+              if(blobData.has(value)){
+                const blob=asBlob(value);
+                append('; filename="blob"\r\nContent-Type: '+(blob.type||'application/octet-stream')+'\r\n\r\n');
+                append(blob.bytes);
+              }else{
+                append('\r\n\r\n');
+                append(lines(value));
+              }
+              append('\r\n');
             }
-            async text(){return new TextDecoder().decode(await this.arrayBuffer())}
+            append('--'+boundary+'--\r\n');
+            return {data:joinBytes(chunks),type:'multipart/form-data; boundary='+boundary};
+          }
+          function initializeBody(self,body,headers){
+            let data=null,type='';
+            if(body!=null){
+              if(blobData.has(body)){
+                const blob=asBlob(body);data=blob.bytes;type=blob.type;
+              }else if(body instanceof FormData){
+                ({data,type}=encodeForm(body));
+              }else if(typeof body==='string'||body instanceof URLSearchParams){
+                type=typeof body==='string'?'text/plain;charset=UTF-8':'application/x-www-form-urlencoded;charset=UTF-8';
+                data=new TextEncoder().encode(String(body));
+              }else{
+                const view=byteView(body);
+                if(view.length>2000000)throw new RangeError('Body limit exceeded');
+                data=view.slice();
+              }
+              if(data.length>2000000)throw new RangeError('Body limit exceeded');
+              if(type&&!headers.has('content-type'))headers.set('content-type',type);
+            }
+            const state={data,headers,stream:null,used:false};
+            bodyStates.set(self,state);
+            if(data!==null)state.stream=new ReadableStream({
+              pull(controller){
+                if(state.signal?.aborted)throw state.signal.reason;
+                if(state.used)throw new TypeError('Body already consumed');
+                state.used=true;
+                if(data.length)controller.enqueue(data.slice());
+                controller.close();
+              }
+            });
+          }
+          function bodyContent(self,consume){
+            const state=bodyState(self);
+            if(state.signal?.aborted)throw state.signal.reason;
+            if(state.used||state.stream?._disturbed||state.stream?.locked)throw new TypeError('Body already consumed');
+            if(consume&&state.stream){
+              state.used=true;
+              state.stream._controller.close();
+            }
+            return state.data;
+          }
+          class FetchBody {
+            get headers(){return bodyState(this).headers}
+            get body(){return bodyState(this).stream}
+            get bodyUsed(){const state=bodyState(this);return state.used||!!(state.stream?._disturbed)}
+            async arrayBuffer(){return bodyContent(this,true)?.slice().buffer??new ArrayBuffer(0)}
+            async bytes(){return bodyContent(this,true)?.slice()??new Uint8Array()}
+            async text(){return new TextDecoder().decode(bodyContent(this,true)??new Uint8Array())}
             async json(){return JSON.parse(await this.text())}
-            clone(){
-              if(this.bodyUsed||this.body?.locked)throw new TypeError('Body already consumed');
-              return new Response(this._bytes,this);
+            async blob(){
+              const bytes=bodyContent(this,true);
+              return new Blob(bytes?[bytes]:[],{type:this.headers.get('content-type')??''});
+            }
+            async formData(){
+              const content=await this.text();
+              if(this.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/x-www-form-urlencoded')
+                throw new TypeError('Expected URL-encoded body');
+              const form=new FormData();
+              for(const [name,value] of new URLSearchParams(content))form.append(name,value);
+              return form;
             }
           }
-          function fetch(input, init={}) {
-            let url;
-            try { url=input instanceof URL?input.href:new URL(String(input),host.environment('href')).href; }
-            catch(error) { return Promise.reject(error); }
-            const method=String(init.method??'GET').toUpperCase();
-            if(!/^[A-Z][A-Z0-9!#$%&'*+.^_`|~-]{0,31}$/.test(method))return Promise.reject(new TypeError('Invalid fetch method'));
-            const signal=init.signal,s=signal==null?null:signals.get(signal);
-            if(signal!=null&&!s)return Promise.reject(new TypeError('Expected AbortSignal'));
-            if(s?.aborted)return Promise.reject(s.reason);
-            let body='';
-            if(init.body!==undefined&&init.body!==null){if(typeof init.body==='string')body=init.body;else if(blobData.has(init.body))body=asBlob(init.body).text;else return Promise.reject(new TypeError('Fetch body supports strings and same-realm Blob only'));}
-            let headers;
-            try{headers=Array.from(new Headers(init.headers))}catch(error){return Promise.reject(error)}
-            if((method==='GET'||method==='HEAD')&&body.length)return Promise.reject(new TypeError('GET and HEAD requests cannot have a body'));
+          function requestMethod(value){
+            const method=semanticString(value).toUpperCase();
+            if(method.length>32||!method||/[^A-Z0-9!#$%&'*+.^_`|~-]/.test(method))
+              throw new TypeError('Invalid request method');
+            if(['CONNECT','TRACE','TRACK'].includes(method))throw new DOMException('Forbidden method','SecurityError');
+            return method;
+          }
+          function requestHeaders(headers,ignoreForbidden=false){
+            const result=[];
+            for(const pair of headers){
+              const key=pair[0];
+              if(/^(proxy-|sec-)/.test(key)||['accept-charset','accept-encoding','access-control-request-headers',
+                'access-control-request-method','connection','content-length','cookie','cookie2','date','dnt','expect',
+                'host','keep-alive','origin','referer','set-cookie','te','trailer','transfer-encoding','upgrade','via',
+                'proxy-authorization','authorization','user-agent','x-http-method','x-http-method-override','x-method-override'].includes(key)){
+                if(ignoreForbidden)continue;
+                throw new TypeError('Host-managed header: '+key);
+              }
+              result.push(pair);
+            }
+            return result;
+          }
+          class Request extends FetchBody {
+            constructor(input,init={}){
+              super();
+              if(!arguments.length)throw new TypeError('Missing request URL');
+              init??={};
+              const prior=requestStates.get(input);
+              const target=requestUrl(prior?.url??semanticString(input));
+              const method=requestMethod(init.method??prior?.method??'GET');
+              const mode=semanticString(init.mode??prior?.mode??'cors');
+              const credentials=semanticString(init.credentials??prior?.credentials??'omit');
+              const redirect=semanticString(init.redirect??prior?.redirect??'follow');
+              const referrerPolicy=semanticString(init.referrerPolicy??prior?.referrerPolicy??'');
+              if(!['cors','same-origin'].includes(mode)||!['omit','same-origin'].includes(credentials)||
+                 !['follow','error'].includes(redirect))throw new TypeError('Unsupported request policy');
+              if(!['','no-referrer','no-referrer-when-downgrade','same-origin','origin','strict-origin',
+                'origin-when-cross-origin','strict-origin-when-cross-origin','unsafe-url'].includes(referrerPolicy))
+                throw new TypeError('Invalid referrer policy');
+              const signal=init.signal===undefined?prior?.signal:init.signal;
+              if(signal!=null&&!signals.has(signal))throw new TypeError('Expected AbortSignal');
+              const headers=new Headers(init.headers===undefined&&prior?input.headers:init.headers);
+              const supplied=init.body,inherit=supplied==null&&prior;
+              const body=inherit?bodyContent(input,false):supplied;
+              if((method==='GET'||method==='HEAD')&&body!=null)throw new TypeError('GET and HEAD requests cannot have a body');
+              initializeBody(this,body,headers);
+              requestStates.set(this,{url:target,method,mode,credentials,redirect,referrerPolicy,
+                signal:signal??new AbortController().signal});
+              if(inherit&&body!=null)bodyContent(input,true);
+            }
+            get url(){return requestStates.get(this).url}
+            get method(){return requestStates.get(this).method}
+            get mode(){return requestStates.get(this).mode}
+            get credentials(){return requestStates.get(this).credentials}
+            get redirect(){return requestStates.get(this).redirect}
+            get referrerPolicy(){return requestStates.get(this).referrerPolicy}
+            get signal(){return requestStates.get(this).signal}
+            clone(){return new Request(this.url,{...requestStates.get(this),headers:this.headers,body:bodyContent(this,false)})}
+          }
+          class Response extends FetchBody {
+            constructor(body=null,init={}){
+              super();init??={};
+              const status=Number(init.status??200),statusText=semanticString(init.statusText??'');
+              if(!Number.isInteger(status)||status<200||status>599)throw new RangeError('Invalid status');
+              if(/[^\t\x20-\x7e\x80-\xff]/.test(statusText))throw new TypeError('Invalid status text');
+              if(body!=null&&[204,205,304].includes(status))throw new TypeError('Body forbidden');
+              initializeBody(this,body,new Headers(init.headers));
+              responseStates.set(this,{status,statusText,url:'',redirected:false,type:'default'});
+            }
+            get status(){return responseStates.get(this).status}
+            get statusText(){return responseStates.get(this).statusText}
+            get url(){return responseStates.get(this).url}
+            get redirected(){return responseStates.get(this).redirected}
+            get type(){return responseStates.get(this).type}
+            get ok(){return this.status>=200&&this.status<300}
+            clone(){
+              if(this.type==='error')return Response.error();
+              const copy=new Response(bodyContent(this,false),this);
+              responseStates.set(copy,{...responseStates.get(this)});
+              bodyState(copy).signal=bodyState(this).signal;
+              if(frozenHeaders.has(this.headers))frozenHeaders.add(copy.headers);
+              return copy;
+            }
+            static error(){
+              const response=new Response();
+              Object.assign(responseStates.get(response),{status:0,type:'error'});
+              frozenHeaders.add(response.headers);
+              return response;
+            }
+            static json(data,init={}){
+              const body=JSON.stringify(data);
+              if(body===undefined)throw new TypeError('Not JSON serializable');
+              const headers=new Headers(init?.headers);
+              if(!headers.has('content-type'))headers.set('content-type','application/json');
+              return new Response(body,{...init,headers});
+            }
+            static redirect(url,status=302){
+              status=Number(status);
+              if(![301,302,303,307,308].includes(status))throw new RangeError('Invalid redirect status');
+              const location=new URL(semanticString(url),host.environment('href')).href;
+              const response=new Response(null,{status,headers:{location}});
+              frozenHeaders.add(response.headers);
+              return response;
+            }
+          }
+          function requestUrl(value){
+            if(value.startsWith(blobPrefix))return value;
+            return new URL(value,host.environment('href')).href;
+          }
+          function fetch(input,init={}){
             return new Promise((resolve,reject)=>{
+              if(!arguments.length)throw new TypeError('Missing request URL');
+              const request=new Request(input,init),s=signals.get(request.signal);
+              if(s.aborted){reject(s.reason);return}
+              const url=request.url.split('#')[0],method=request.method;
+              const headers=requestHeaders(request.headers);
+              if(url.startsWith(blobPrefix)){
+                const blob=blobUrls.get(url);
+                if(!blob||method!=='GET')throw new TypeError('Blob URL unavailable');
+                const response=new Response(blob.bytes,{headers:{'content-type':blob.type,'content-length':String(blob.size)}});
+                bodyState(response).signal=s;
+                frozenHeaders.add(response.headers);
+                Object.assign(responseStates.get(response),{url,type:'basic'});
+                resolve(response);
+                return;
+              }
+              if(request.mode==='same-origin'&&new URL(url).origin!==host.environment('origin'))
+                throw new TypeError('Cross-origin request denied');
+              const data=bodyContent(request,true),chunks=data?binaryChunks(data):[];
               let generation;
-              const cancel=()=>{host.abortFetch(generation);reject(s.reason)};
-              const ok=(status,size)=>{
-                s?.actions.delete(cancel);
+              const cancel=()=>{try{host.abortFetch(generation)}finally{reject(s.reason)}};
+              const ok=(status,size,finalUrl,redirected,statusText,cors)=>{
+                s.actions.delete(cancel);
                 try{
                   const bytes=method==='HEAD'||[204,205,304].includes(status)?null:new Uint8Array(size);
                   if(bytes)for(let i=0;i<size;i+=196608)bytes.set(Uint8Array.fromBase64(host.bodyChunk(i)),i);
-                  resolve(new Response(bytes,{status,headers:host.responseHeaders()}));
+                  const response=new Response(bytes,{status,statusText,headers:host.responseHeaders()});
+                  bodyState(response).signal=s;
+                  frozenHeaders.add(response.headers);
+                  const address=finalUrl||url;
+                  Object.assign(responseStates.get(response),{url:address,redirected,type:cors?'cors':'basic'});
+                  resolve(response);
                 }catch(error){reject(error)}
               };
               const fail=(message,aborted)=>{
-                s?.actions.delete(cancel);
+                s.actions.delete(cancel);
                 reject(aborted?new DOMException(message,'AbortError'):new TypeError(String(message)));
               };
-              if(s?.aborted){reject(s.reason);return}
-              try { generation=host.fetch(method,url,body,headers,ok,fail);s?.actions.add(cancel); }
-              catch(error) { fail(error?.message??error); }
+              if(s.aborted){reject(s.reason);return}
+              try{
+                generation=host.fetch(method,url,chunks,headers,ok,fail,request.mode,request.redirect,request.referrerPolicy);
+                if(s.aborted)cancel();else s.actions.add(cancel);
+              }catch(error){fail(error?.message??error)}
             });
           }
+          class ProgressEvent extends Event {
+            constructor(type,options={}){
+              super(type,options);
+              this.lengthComputable=!!options.lengthComputable;
+              this.loaded=Number(options.loaded??0);
+              this.total=Number(options.total??0);
+            }
+          }
           class XMLHttpRequest extends EventTarget {
-            constructor(){super();this.readyState=0;this.status=0;this.responseText='';this.response=null;this._responseType='';this._method='';this._url='';this._sent=false;}
+            constructor(){
+              super();
+              this._state=0;this._responseType='';this._sent=false;this._clearResponse();
+            }
+            get readyState(){return this._state}
+            get status(){return this._status}
+            get statusText(){return this._statusText}
+            get responseURL(){return this._responseURL}
+            get response(){
+              if(!this.responseType||this.responseType==='text')return this._text;
+              return this.readyState===4?this._value:null;
+            }
+            get responseText(){
+              if(this.responseType&&this.responseType!=='text')throw new DOMException('Non-text response','InvalidStateError');
+              return this._text;
+            }
             get responseType(){return this._responseType}
-            set responseType(value){value=String(value);if(value!==''&&value!=='text')throw new TypeError('Only text XHR responses are supported');this._responseType=value}
+            set responseType(value){
+              if(this.readyState>=3)throw new DOMException('Response already loading','InvalidStateError');
+              value=semanticString(value);
+              if(['','text','json','arraybuffer','blob'].includes(value))this._responseType=value;
+            }
             get timeout(){return this._timeout??0}
             set timeout(value){
               const ms=Number(value);
@@ -190,51 +484,104 @@ internal sealed partial class PageScript
               if(this._sent)this._armTimeout();
             }
             _armTimeout(){
-              clearTimeout(this._timer);
+              host.clearInternalTask(this._timer|0);
               const c=this._controller;
-              if(this.timeout)this._timer=setTimeout(()=>{
-                if(c!==this._controller||!this._sent)return;
+              if(this.timeout)this._timer=timer(host.internalTask,()=>{
+                if(!this._active(c))return;
                 c.abort();this._finish(c,'timeout');
-              },Math.max(0,this.timeout-(host.now()-this._started)));
+              },Math.max(0,this.timeout-(host.now()-this._started)),[]);
             }
             get withCredentials(){return false}
-            set withCredentials(value){if(Boolean(value))throw new TypeError('XHR credentials are unsupported')}
-            open(method,url,async=true){
-              if(async===false)throw new TypeError('Synchronous XHR is unsupported');
-              const target=new URL(String(url),host.environment('href')).href;
-              clearTimeout(this._timer);
-              if(this._sent)this._controller.abort();
-              this._controller=null;this._sent=false;this.status=0;this.responseText='';this.response=null;this._headers=new Headers();this._responseHeaders=new Headers();
-              this._method=String(method).toUpperCase();this._url=target;this.readyState=1;
+            set withCredentials(value){
+              if(this.readyState>1||this._sent)throw new DOMException('Request already started','InvalidStateError');
+              if(value)throw new TypeError('XHR credentials are unsupported');
+            }
+            _clearResponse(){
+              this._status=0;this._statusText='';this._responseURL='';
+              this._text='';this._value=null;this._responseHeaders=null;
+            }
+            _change(value){
+              this._state=value;
               this.dispatchEvent(new Event('readystatechange'));
             }
-            setRequestHeader(name,value){if(this.readyState!==1||this._sent)throw new DOMException('XHR is not opened','InvalidStateError');this._headers.append(name,value)}
+            _active(c){return this._controller===c&&this._sent}
+            open(method,url,async=true){
+              if(!async)throw new TypeError('Synchronous XHR is unsupported');
+              if(arguments.length<2)throw new TypeError('Expected method and URL');
+              method=requestMethod(method);
+              const target=requestUrl(semanticString(url));
+              host.clearInternalTask(this._timer|0);
+              if(this._sent)this._controller.abort();
+              this._controller=null;this._sent=false;this._clearResponse();
+              this._headers=new Headers();this._method=method;this._url=target;
+              if(this.readyState!==1)this._change(1);
+            }
+            _unsent(){
+              if(this.readyState!==1||this._sent)throw new DOMException('XHR is not opened or already sent','InvalidStateError');
+            }
+            setRequestHeader(name,value){
+              this._unsent();
+              if(arguments.length<2)throw new TypeError('Expected header name and value');
+              const pairs=requestHeaders(new Headers([[name,value]]),true);
+              for(const [key,text] of pairs)this._headers.append(key,text);
+            }
             getResponseHeader(name){return this._responseHeaders?.get(name)??null}
             getAllResponseHeaders(){return Array.from(this._responseHeaders??[],([name,value])=>name+': '+value+'\r\n').join('')}
-            send(body){if(this.readyState!==1||this._sent)throw new TypeError('XHR is not opened or already sent');this._sent=true;
+            send(body=null){
+              this._unsent();
               const c=this._controller=new AbortController();
-              this._started=host.now();this._armTimeout();
-              fetch(this._url,{method:this._method,body,headers:this._headers,signal:c.signal}).then(
-                response=>response.text().then(text=>this._finish(c,'load',{status:response.status,text,headers:response.headers})),
-                error=>this._finish(c,error?.name==='AbortError'?'abort':'error'));
+              if(this._method==='GET'||this._method==='HEAD')body=null;
+              this._started=host.now();this._armTimeout();this._sent=true;
+              this.dispatchEvent(new ProgressEvent('loadstart'));
+              if(!this._active(c))return;
+              fetch(this._url,{method:this._method,body,headers:this._headers,signal:c.signal})
+                .then(response=>this._receive(c,response))
+                .catch(error=>this._finish(c,error?.name==='AbortError'?'abort':'error'));
             }
-            _finish(c,type,response){
-              if(this._controller!==c||!this._sent)return;
-              clearTimeout(this._timer);
-              this._sent=false;this.status=response?.status??0;
-              this.responseText=response?.text??'';this.response=this.responseText;this._responseHeaders=response?.headers??new Headers();
-              this.readyState=4;
-              for(const name of ['readystatechange',type,'loadend']){
-                if(this._controller!==c)return;
-                this.dispatchEvent(new Event(name));
+            _receive(c,response){
+              if(!this._active(c))return;
+              this._status=response.status;this._statusText=response.statusText;this._responseURL=response.url;
+              this._responseHeaders=response.headers;
+              this._change(2);
+              if(!this._active(c))return;
+              const bytes=bodyContent(response,true)??new Uint8Array();
+              const progress={lengthComputable:true,loaded:bytes.length,total:bytes.length};
+              if(this.responseType==='arraybuffer')this._value=bytes.slice().buffer;
+              else if(this.responseType==='blob')this._value=new Blob([bytes],{type:response.headers.get('content-type')??''});
+              else {
+                const text=new TextDecoder().decode(bytes);
+                if(this.responseType==='json'){
+                  try{this._value=JSON.parse(text)}catch{this._value=null}
+                }else this._text=text;
+              }
+              if(bytes.length){
+                this._change(3);
+                if(!this._active(c))return;
+                this.dispatchEvent(new ProgressEvent('progress',progress));
+              }
+              this._finish(c,'load',progress);
+            }
+            _finish(c,type,progress={}){
+              if(!this._active(c))return;
+              host.clearInternalTask(this._timer|0);
+              this._sent=false;
+              if(type!=='load')this._clearResponse();
+              this._change(4);
+              for(const name of [type,'loadend']){
+                if(this._controller!==c||this.readyState!==4)return;
+                this.dispatchEvent(new ProgressEvent(name,progress));
               }
             }
             abort(){
               const c=this._controller;
               if(this._sent){c.abort();this._finish(c,'abort')}
-              if(this._controller===c){this.readyState=0;this.status=0;this.responseText='';this.response=null}
+              if(this._controller===c&&this.readyState===4){this._state=0;this._clearResponse()}
             }
           }
-          Object.assign(globalThis,{fetch,Response,XMLHttpRequest,AbortController,AbortSignal});
+          for(const [name,value] of Object.entries({UNSENT:0,OPENED:1,HEADERS_RECEIVED:2,LOADING:3,DONE:4})){
+            Object.defineProperty(XMLHttpRequest,name,{value,enumerable:true});
+            Object.defineProperty(XMLHttpRequest.prototype,name,{value,enumerable:true});
+          }
+          Object.assign(globalThis,{fetch,Request,Response,XMLHttpRequest,ProgressEvent,AbortController,AbortSignal});
         """;
 }

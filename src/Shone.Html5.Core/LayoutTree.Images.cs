@@ -21,6 +21,61 @@ internal sealed partial class LayoutTree
     internal Action<int,DrawingContext,Rect>? PaintEmbedded { get; init; }
     internal Action<Bitmap>? Published { get; init; }
     private readonly Dictionary<int, PageSvg?> _vectors = [];
+    private readonly Dictionary<int, PageSvg> _imageVectors = [];
+    internal void ImageVector(int id,PageSvg? vector)
+    {
+        if (vector == null) _imageVectors.Remove(id);
+        else _imageVectors[id]=vector;
+        Image(id,null);
+    }
+
+    internal void AnimateImage(int id,Bitmap picture)
+    {
+        _images[id]=picture;
+        ChangedPixels(id);
+    }
+    private readonly Dictionary<int, Size> _videoSizes = [];
+    internal void MediaBounds(int id,out Rect bounds,out Rect visible)
+    {
+        ReadOnlySpan<float> zero = [0,0,0,0,0,0,0,0];
+        if (!Intersection(id,0,zero,out bounds,out _,out visible)) return;
+        var style = _boxes[id].Style;
+        bounds = new Rect(bounds.X+style.PaddingLeft,bounds.Y+style.PaddingTop,
+            Math.Max(0,bounds.Width-style.PaddingLeft-style.PaddingRight),
+            Math.Max(0,bounds.Height-style.PaddingTop-style.PaddingBottom));
+        visible = style.Invisible ? default : visible.Intersect(bounds);
+        for (int i=id;i>0 && !visible.IsEmpty;i=_dom.FlatParent(i))
+            if (_boxes[i].Style.Opacity<=0) visible=default;
+    }
+
+    internal void VideoSize(int id, Size size)
+    {
+        if (size.IsEmpty) _videoSizes.Remove(id);
+        else _videoSizes[id] = size;
+        if (_dom.Connected(id)) Invalidate(id);
+    }
+
+    internal void PaintVideo(int id, DrawingContext dc, Rect bounds, Bitmap? frame)
+    {
+        if (frame == null && !_images.ContainsKey(id) && !_imageVectors.ContainsKey(id)) return;
+        var style = _boxes[id].Style;
+        var size = frame != null ? new Size(frame.Width,frame.Height) : _dom.ImageInfo(id)?.Natural ?? default;
+        if (size.IsEmpty) return;
+        var target = style.Placement.Fit(bounds, size, style.Fit);
+        dc.Save();
+        try
+        {
+            dc.ClipRect(bounds);
+            if (frame != null) dc.DrawImage(frame,target);
+            else if (_images.TryGetValue(id,out var poster))
+            {
+                Published?.Invoke(poster);
+                dc.DrawImage(poster,target);
+            }
+            else _imageVectors[id].Draw(dc,target,Color.Black);
+        }
+        finally { dc.Restore(); }
+    }
     internal PageSvg? CachedVector(int id) => _vectors.GetValueOrDefault(id);
     private readonly Dictionary<int, (string Value, BoxStyle Style, TextLayout Layout)> _alt = [];
 
@@ -39,10 +94,15 @@ internal sealed partial class LayoutTree
         _images.Clear();
         _alt.Clear();
         _vectors.Clear();
+        _imageVectors.Clear();
+        _videoSizes.Clear();
+        BackgroundOwners.Clear();
+        BackgroundImages.Clear();
     }
 
     internal void ForgetImage(int id)
     {
+        _imageVectors.Remove(id);
         _images.Remove(id);
         _alt.Remove(id);
         _vectors.Remove(id);
@@ -98,7 +158,10 @@ internal sealed partial class LayoutTree
     private Size Natural(int id) => _dom.Tag(id) switch
     {
         "svg" => Vector(id)?.IntrinsicSize ?? new Size(300, 150),
-        "canvas" or "iframe" or "video" => new Size(300, 150),
+        "video" => _videoSizes.TryGetValue(id,out var size) ? size :
+            _dom.ImageInfo(id)?.Natural is { IsEmpty:false } poster ? poster : new Size(300,150),
+        "canvas" or "iframe" => new Size(300, 150),
+        "audio" => new Size(300,54),
         _ => _dom.ImageInfo(id)?.Natural ?? default
     };
 
@@ -116,7 +179,8 @@ internal sealed partial class LayoutTree
     private void MeasureImage(int id, ref float? width, ref float? height)
     {
         var size = Natural(id);
-        if (_dom.Tag(id) is "canvas" or "iframe" or "video") { width ??= 300; height ??= 150; }
+        if (_dom.Tag(id) is "canvas" or "iframe") { width ??= 300; height ??= 150; }
+        else if (_dom.Tag(id)=="audio") { width ??= 300; height ??= 54; }
         else if (!size.IsEmpty)
         {
             width ??= height * size.Width / size.Height ?? size.Width;
@@ -142,6 +206,18 @@ internal sealed partial class LayoutTree
                 SvgMissing += vector.MissingReferences;
                 if (vector.Draw(dc, inner, ink)) SvgPainted++;
             }
+        }
+        else if (_imageVectors.TryGetValue(id,out var resource))
+        {
+            var style = _boxes[id].Style;
+            var dest = style.Placement.Fit(inner, Natural(id), style.Fit);
+            dc.Save();
+            try
+            {
+                dc.ClipRect(inner);
+                resource.Draw(dc,dest,Color.Black);
+            }
+            finally { dc.Restore(); }
         }
         else if (_images.TryGetValue(id, out var image))
         {

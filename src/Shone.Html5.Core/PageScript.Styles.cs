@@ -35,19 +35,22 @@ internal sealed partial class PageScript
 {
     private void BindStyles(JsEngine engine, DomTree dom, LayoutTree layout)
     {
-        engine.SetFunction<int, string, int, string>("__page_computed", layout.ComputedValue);
-        engine.SetFunction<int, int, int>("__page_offset", layout.OffsetMetric);
-        engine.SetFunction<float, float, int>("__page_hit", (x, y) =>
+        engine.SetFunction<int, string, int, string>("__page_computed", (id,key,pseudo) => layout.ViewFor(id).ComputedValue(id,key,pseudo));
+        engine.SetFunction<int, int, int>("__page_offset", (id,key) => layout.ViewFor(id).OffsetMetric(id,key));
+        LayoutTree? View(int root) => root == 0 ? layout : layout.FrameLayout?.Invoke(root);
+        engine.SetFunction<int, float, float, int>("__page_hit", (root, x, y) =>
         {
-            if (!float.IsFinite(x) || !float.IsFinite(y)) return -1;
-            int id = layout.HitTest(new Point(x, y));
-            return id == 0 ? dom.DocumentElement : id;
+            if (!float.IsFinite(x) || !float.IsFinite(y) || View(root) is not { } view) return -1;
+            int id = view.HitTest(new Point(x, y));
+            return id == root ? dom.ChildWithTag(root, "html") : id;
         });
         engine.SetFunction("__page_hits", (ref JsCallContext c) =>
         {
-            float x = (float)c.GetNumber(0), y = (float)c.GetNumber(1);
-            if (!float.IsFinite(x) || !float.IsFinite(y)) return c.CreateArray([]);
-            var hits = layout.ElementsAt(new Point(x, y));
+            int root = c.GetInt32(0);
+            float x = (float)c.GetNumber(1), y = (float)c.GetNumber(2);
+            if (!float.IsFinite(x) || !float.IsFinite(y) || View(root) is not { } view) return c.CreateArray([]);
+            var hits = view.ElementsAt(new Point(x, y));
+            hits.Remove(root);
             return c.CreateArray(hits.ConvertAll(static id => (JsValue)id).ToArray());
         });
         engine.SetFunction("__page_rects", (ref JsCallContext c) =>
@@ -74,10 +77,14 @@ internal sealed partial class PageScript
             _requestFrame?.Invoke();
             return true;
         });
-        engine.SetFunction<int, string>("__page_sheetText", dom.SheetText);
+        engine.SetFunction<int, bool>("__page_sheetOpaque", dom.SheetOpaque);
+        engine.SetFunction<int, string>("__page_sheetText", id => dom.SheetOpaque(id) ? "" : dom.SheetText(id));
+        engine.SetFunction<int, int>("__page_sheetGeneration", dom.SheetGeneration);
+        engine.SetFunction<int, string>("__page_sheetAddress", id => dom.SheetAddress(id) ?? "");
         engine.SetFunction("__page_publishSheet", (ref JsCallContext c) =>
         {
-            dom.PublishSheet(c.GetInt32(0), c.GetString(1)!, c.GetBoolean(2));
+            int owner = c.GetInt32(0);
+            dom.PublishSheet(owner, dom.SheetOpaque(owner) ? dom.SheetText(owner) : c.GetString(1)!, c.GetBoolean(2));
             _requestFrame?.Invoke();
             return default;
         });
@@ -166,13 +173,13 @@ internal sealed partial class PageScript
           }
           for(const type of [Document,ShadowRoot]){
             type.prototype.elementFromPoint=function(x,y){
-              if(this instanceof Document&&this!==doc)return null;
-              return hitTarget(this,host.hit(+x,+y));
+              const root=this instanceof Document?this:this.ownerDocument;
+              return hitTarget(this,host.hit(idOf(root),+x,+y));
             };
             type.prototype.elementsFromPoint=function(x,y){
-              if(this instanceof Document&&this!==doc)return [];
+              const root=this instanceof Document?this:this.ownerDocument;
               const list=new Set();
-              for(const id of host.hits(+x,+y)){
+              for(const id of host.hits(idOf(root),+x,+y)){
                 const element=hitTarget(this,id);
                 if(element)list.add(element);
               }

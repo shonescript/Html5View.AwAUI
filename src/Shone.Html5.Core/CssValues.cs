@@ -18,10 +18,14 @@ internal sealed partial class CssCascade
         BreakBefore, BreakAfter, BreakInside, MinWidth, MinHeight, MaxWidth, MaxHeight,
         TransitionProperty, TransitionDuration, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, BoxShadow,
         Image, AnimationName, AnimationDuration, AnimationIterations, AnimationFill,
-        AnimationDelay, AnimationDirection, AnimationTiming, AnimationPlay, Filter, Mask, Fit, ObjectPosition, Count
+        AnimationDelay, AnimationDirection, AnimationTiming, AnimationPlay, Filter, Mask, Fit, ObjectPosition,
+        TransformOrigin, Translate, Rotate, Scale, TransitionDelay, TransitionTiming, TextShadow, DecorationColor,
+        OutlineColor, OutlineWidth, OutlineStyle, BorderRightColor, BorderBottomColor, BorderLeftColor, ClipPath,
+        BackgroundX, BackgroundY, BackgroundRepeat, BackgroundSize, BorderRightStyle, BorderBottomStyle, BorderLeftStyle,
+        OffsetPath, OffsetDistance, OffsetRotate, OffsetAnchor, BorderRadius, Count
     }
 
-    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression }
+    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, FitContent, MinContent, MaxContent, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression }
 
     private struct Declaration
     {
@@ -52,6 +56,11 @@ internal sealed partial class CssCascade
                 "text-align" or "caption-side" ? Unit.Inherit : Unit.Initial,
             _ => Unit.Px
         };
+        if (name is "transition")
+        {
+            ParseTransition(s, rank, wide, block, owner);
+            return;
+        }
         if (name is "border-spacing")
         {
             Declaration x = new() { Unit = wide }, y = x;
@@ -66,15 +75,43 @@ internal sealed partial class CssCascade
             Put(block, Property.SpacingY, rank, y);
             return;
         }
-        if (name is "border-top" or "border-right" or "border-bottom" or "border-left" && s is "none" or "hidden")
+        if (name is "border-top" or "border-right" or "border-bottom" or "border-left" or
+            "border-top-style" or "border-right-style" or "border-bottom-style" or "border-left-style")
         {
-            Put(block, name switch { "border-top" => Property.BorderTop, "border-right" => Property.BorderRight,
-                "border-bottom" => Property.BorderBottom, _ => Property.BorderLeft }, rank, default);
+            int index = name switch { "border-top" or "border-top-style" => 0, "border-right" or "border-right-style" => 1,
+                "border-bottom" or "border-bottom-style" => 2, _ => 3 };
+            ParseBorder(name.EndsWith("-style") ? "border-style" : "border", s, wide, rank, block, owner, index);
             return;
         }
-        if (name is "border" or "border-style" or "border-color")
+        if (name is "border" or "border-style" or "border-color" or "outline" or "outline-style" or "outline-width")
         {
-            ParseBorder(name, s, wide, rank, block);
+            ParseBorder(name, s, wide, rank, block, owner);
+            return;
+        }
+        if (name is "text-decoration")
+        {
+            Declaration line = new() { Unit = wide }, ink = new() { Unit = wide == Unit.Px ? Unit.CurrentColor : wide };
+            if (wide == Unit.Px)
+            {
+                bool hasColor = false, none = false;
+                while (!s.IsEmpty)
+                {
+                    int end = FindTopLevel(s, Whitespace);
+                    var token = s[..end];
+                    s = s[end..].TrimStart();
+                    if (token is "solid") continue;
+                    if (Decoration(token, out var bit))
+                    {
+                        if (none || bit == 0 && line.Number != 0 || ((int)line.Number & (int)bit) != 0) return;
+                        none = bit == 0;
+                        line.Number += bit;
+                    }
+                    else if (!hasColor && ParseInk(token, owner, out ink)) hasColor = true;
+                    else return;
+                }
+            }
+            Put(block, Property.Decoration, rank, line);
+            Put(block, Property.DecorationColor, rank, ink);
             return;
         }
         if (name is "margin-block" or "margin-inline" or "padding-block" or "padding-inline")
@@ -204,11 +241,26 @@ internal sealed partial class CssCascade
             "color" => Property.Foreground,
             "background" or "background-color" => Property.Background,
             "box-shadow" => Property.BoxShadow,
+            "text-shadow" => Property.TextShadow,
+            "text-decoration-color" => Property.DecorationColor,
+            "outline-color" => Property.OutlineColor,
+            "border-top-color" => Property.BorderColor,
+            "border-right-color" => Property.BorderRightColor,
+            "border-bottom-color" => Property.BorderBottomColor,
+            "border-left-color" => Property.BorderLeftColor,
             "transition-property" => Property.TransitionProperty,
             "transition-duration" => Property.TransitionDuration,
+            "transition-delay" => Property.TransitionDelay,
+            "transition-timing-function" => Property.TransitionTiming,
             "opacity" => Property.Opacity,
             "transform" or "-webkit-transform" or "-moz-transform" or "-ms-transform" or "-o-transform" => Property.Transform,
-            "overflow" or "overflow-y" => Property.Clip,
+            "transform-origin" or "-webkit-transform-origin" or "-moz-transform-origin" or "-ms-transform-origin" or "-o-transform-origin" => Property.TransformOrigin,
+            "rotate" => Property.Rotate, "scale" => Property.Scale, "translate" => Property.Translate,
+            "overflow" or "overflow-y" or "overflow-x" => Property.Clip,
+            "clip-path" => Property.ClipPath,
+            "offset-path" => Property.OffsetPath, "offset-distance" => Property.OffsetDistance,
+            "offset-rotate" => Property.OffsetRotate, "offset-anchor" => Property.OffsetAnchor,
+            "border-radius" => Property.BorderRadius,
             "float" => Property.Float,
             "clear" => Property.Clear,
             "position" => Property.Position,
@@ -239,9 +291,9 @@ internal sealed partial class CssCascade
         {
             switch (key)
             {
-                case Property.Foreground or Property.Background:
-                    if (s is "currentcolor") value.Unit = Unit.CurrentColor;
-                    else if (!TryColor(s, out value.Color)) return;
+                case Property.Foreground or Property.Background or Property.DecorationColor or Property.OutlineColor
+                    or Property.BorderColor or Property.BorderRightColor or Property.BorderBottomColor or Property.BorderLeftColor:
+                    if (!ParseInk(s, owner, out value)) return;
                     break;
                 case Property.Fit:
                     value.Number = s switch
@@ -251,21 +303,53 @@ internal sealed partial class CssCascade
                     };
                     if (value.Number < 0) return;
                     break;
-                case Property.ObjectPosition:
+                case Property.ObjectPosition or Property.TransformOrigin:
                     if (!ParseObjectPosition(s, ref value)) return;
                     break;
-                case Property.BoxShadow:
-                    if (!Shadow(s, out value)) return;
+                case Property.OffsetPath:
+                    if (!MotionPath(s, owner, ref value)) return;
                     break;
-                case Property.TransitionProperty:
-                    if (!TransitionProperties(s, out value.Number)) return;
+                case Property.OffsetDistance:
+                    if (!Length(s, Property.Left, out value, owner) || value.Unit == Unit.Auto) return;
                     break;
-                case Property.TransitionDuration:
-                    if (!TransitionDuration(s, out value.Number)) return;
+                case Property.OffsetRotate:
+                    if (!MotionRotation(s, ref value)) return;
+                    break;
+                case Property.OffsetAnchor:
+                    if (s is "auto") value.Unit = Unit.Initial;
+                    else if (!ParseObjectPosition(s, ref value)) return;
+                    break;
+                case Property.BorderRadius:
+                    if (!Length(s, Property.PaddingTop, out value, owner)) return;
+                    break;
+                case Property.BoxShadow or Property.TextShadow:
+                    if (!Shadow(s, owner, key == Property.BoxShadow, out value)) return;
+                    break;
+                case Property.TransitionProperty or Property.TransitionDuration or Property.TransitionDelay or Property.TransitionTiming:
+                    if (!TransitionList(key, s, owner, out value)) return;
+                    break;
+                case Property.ClipPath:
+                    if (s is "none") { value.Unit = Unit.Initial; break; }
+                    if (!ClipShape(s, out var shape)) return;
+                    if (owner != null)
+                    {
+                        int index = owner._clips.IndexOf(shape);
+                        if (index < 0)
+                        {
+                            if (owner._clips.Count >= 512) return;
+                            index = owner._clips.Count;
+                            owner._clips.Add(shape);
+                        }
+                        value.Number = index + 1;
+                    }
                     break;
                 case Property.Transform:
                     if (s is "none") { value.Unit = Unit.Initial; break; }
-                    if (!Translate(s, out value.Number, out value.Y, out value.FractionX, out value.FractionY)) return;
+                    if (!ParseTransform(s, out var matrix) || owner != null && !owner.RememberTransform(matrix, ref value)) return;
+                    break;
+                case Property.Rotate or Property.Scale or Property.Translate:
+                    if (s is "none") { value.Unit = Unit.Initial; break; }
+                    if (!IndividualTransform(key, s, out var individual) || owner != null && !owner.RememberTransform(individual, ref value)) return;
                     break;
                 case Property.Opacity:
                     if (!Channel(s, 1, out value.Number)) return;
@@ -546,7 +630,7 @@ internal sealed partial class CssCascade
             foreach (ref readonly var source in values)
             {
                 ref var current = ref _winners[(int)source.Value.Key];
-                ulong priority = (source.Rank & Important) | rank;
+                ulong priority = Priority(source.Rank, rank);
                 if (priority >= current.Rank) current = new(source.Value, priority);
             }
         }
@@ -913,26 +997,31 @@ internal sealed partial class CssCascade
     private static bool Integer(ReadOnlySpan<char> s, out int value) =>
         int.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
 
-    private static bool Shadow(ReadOnlySpan<char> s, out Declaration result)
+    private static bool Shadow(ReadOnlySpan<char> s, CssCascade? owner, bool box, out Declaration result)
     {
-        result = default;
+        result = new() { Unit = Unit.CurrentColor };
         if (s is "none") { result.Unit = Unit.Initial; return true; }
-        Span<Range> parts = stackalloc Range[4];
+        Span<float> offsets = stackalloc float[4];
+        bool colored = false;
         int count = 0;
-        foreach (var range in s.SplitAny(Whitespace))
+        while (!s.IsEmpty)
         {
-            if (s[range].IsEmpty) continue;
-            if (count == parts.Length) return false;
-            parts[count++] = range;
+            int end = FindTopLevel(s, Whitespace);
+            var token = s[..end];
+            s = s[end..].TrimStart();
+            if (ShadowOffset(token, out var offset))
+            {
+                if (count == (box ? 4 : 3) || Math.Abs(offset) > 128 || count >= 2 && offset != 0) return false;
+                offsets[count++] = offset;
+            }
+            else if (!colored && ParseInk(token, owner, out result)) colored = true;
+            else return false;
         }
-        // Deliberately accept only two bounded offsets and a single solid color.
-        // Blur, spread, inset, multiple shadows and whitespace-bearing colors are unsupported.
-        if (count != 3 || !ShadowOffset(s[parts[0]], out float x) || !ShadowOffset(s[parts[1]], out float y) ||
-            Math.Abs(x) > 128 || Math.Abs(y) > 128 || !TryColor(s[parts[2]], out var color)) return false;
-        result = new() { Number = x, Y = y, Color = color };
+        if (count < 2) return false;
+        result.Number = offsets[0];
+        result.Y = offsets[1];
         return true;
     }
-
     private static bool ShadowOffset(ReadOnlySpan<char> token, out float value)
     {
         bool pixels = token.EndsWith("px");
@@ -944,6 +1033,11 @@ internal sealed partial class CssCascade
     {
         result = default;
         if (s is "none" && key is Property.MaxWidth or Property.MaxHeight) { result.Unit = Unit.Auto; return true; }
+        if (key == Property.Width && s is "fit-content" or "min-content" or "max-content")
+        {
+            result.Unit = s switch { "fit-content" => Unit.FitContent, "min-content" => Unit.MinContent, _ => Unit.MaxContent };
+            return true;
+        }
         if (s is "auto" && key is Property.MinWidth or Property.MinHeight or Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.ColumnWidth or >= Property.MarginTop and <= Property.MarginLeft)
         {
             result.Unit = Unit.Auto;
@@ -1101,45 +1195,6 @@ internal sealed partial class CssCascade
         }
     }
 
-    private static bool Translate(ReadOnlySpan<char> s, out float x, out float y, out float xFraction, out float yFraction)
-    {
-        x = y = xFraction = yFraction = 0;
-        if (s is "none") return true;
-        while (!s.IsEmpty)
-        {
-            int open = s.IndexOf('('), close = s.IndexOf(')');
-            if (open <= 0 || close <= open) return false;
-            var function = s[..open];
-            var args = s[(open + 1)..close].Trim();
-            s = s[(close + 1)..].TrimStart();
-            if (function is not ("translate" or "translatex" or "translatey")) return false;
-            int comma = args.IndexOf(',');
-            if (!Term(comma < 0 ? args : args[..comma].TrimEnd(), out float a, out float af)) return false;
-            if (function is "translatey") { y += a; yFraction += af; }
-            else { x += a; xFraction += af; }
-            if (comma >= 0)
-            {
-                if (function is not "translate" || !Term(args[(comma + 1)..].TrimStart(), out float b, out float bf)) return false;
-                y += b;
-                yFraction += bf;
-            }
-        }
-        return true;
-
-        static bool Term(ReadOnlySpan<char> value, out float pixels, out float fraction)
-        {
-            pixels = fraction = 0;
-            if (value.EndsWith("%"))
-            {
-                if (!Number(value[..^1], out float percent)) return false;
-                fraction = Math.Clamp(percent / 100, -10000, 10000);
-                return true;
-            }
-            if (value.EndsWith("px")) return Number(value[..^2], out pixels);
-            return Number(value, out pixels) && pixels == 0;
-        }
-    }
-
     private static bool TransitionProperties(ReadOnlySpan<char> s, out float mask)
     {
         mask = 0;
@@ -1148,13 +1203,128 @@ internal sealed partial class CssCascade
         {
             var token = s[range].Trim();
             if (token is "opacity") mask = (int)mask | 1;
-            else if (token is "transform") mask = (int)mask | 2;
+            else if (token is "transform" or "translate" or "scale" or "rotate") mask = (int)mask | 2;
+            else if (token is "all") mask = 3;
             else return false;
         }
         return mask != 0;
     }
 
-    private static bool TransitionDuration(ReadOnlySpan<char> s, out float milliseconds, float maximum = 2000)
+    private static bool TransitionCurve(ReadOnlySpan<char> token, CssCascade? owner, out float index)
+    {
+        index = 0;
+        if (!CssEasing.Parse(token.ToString(), out var easing)) return false;
+        if (owner == null) return true;
+        int i = owner._easings.FindIndex(curve => curve.Text == easing.Text);
+        if (i < 0)
+        {
+            if (owner._easings.Count >= 1024) return false;
+            i = owner._easings.Count;
+            owner._easings.Add(easing);
+        }
+        index = i;
+        return true;
+    }
+
+    private static void ParseTransition(ReadOnlySpan<char> value, ulong rank, Unit wide, Span<Declaration> block, CssCascade? owner)
+    {
+        Span<float> entries = stackalloc float[128];
+        entries.Clear();
+        int length = 1;
+        if (wide == Unit.Px)
+        {
+            for (int count = 0; ; count++)
+            {
+                if (count == 32) return;
+                int comma = FindTopLevel(value, ",");
+                var part = value[..comma].Trim();
+                if (part.IsEmpty) return;
+                int times = 0;
+                bool hasCurve = false, property = false;
+                float d = 0, wait = 0, timing = 0, properties = 3;
+                while (!part.IsEmpty)
+                {
+                    int end = FindTopLevel(part, Whitespace);
+                    var token = part[..end];
+                    part = part[end..].TrimStart();
+                    bool negative = token[0] == '-';
+                    if (TransitionDuration(negative ? token[1..] : token, out float ms))
+                    {
+                        if (++times > 2 || times == 1 && negative) return;
+                        if (times == 1) d = ms;
+                        else wait = negative ? -ms : ms;
+                    }
+                    else if (!property && TransitionProperties(token, out float flags))
+                    {
+                        if (flags == 0 && (count != 0 || comma != value.Length)) return;
+                        properties = flags;
+                        property = true;
+                    }
+                    else if (!hasCurve && TransitionCurve(token, owner, out timing)) hasCurve = true;
+                    else return;
+                }
+                entries[count] = properties;
+                entries[32 + count] = d;
+                entries[64 + count] = wait;
+                entries[96 + count] = timing;
+                length = count + 1;
+                if (comma == value.Length) break;
+                value = value[(comma + 1)..];
+            }
+        }
+        if (owner?._animationLists.Count > 8192) return;
+        Put(block, Property.TransitionProperty, rank, TransitionValue(entries[..length], wide, owner));
+        Put(block, Property.TransitionDuration, rank, TransitionValue(entries.Slice(32, length), wide, owner));
+        Put(block, Property.TransitionDelay, rank, TransitionValue(entries.Slice(64, length), wide, owner));
+        Put(block, Property.TransitionTiming, rank, TransitionValue(entries.Slice(96, length), wide, owner));
+    }
+
+    private static Declaration TransitionValue(ReadOnlySpan<float> entries, Unit unit, CssCascade? owner)
+    {
+        Declaration value = new() { Number = entries[0], Unit = unit };
+        if (entries.Length > 1 && owner != null)
+        {
+            for (int i = 0; i < owner._animationLists.Count; i++)
+                if (entries.SequenceEqual(owner._animationLists[i])) { value.Y = i + 1; return value; }
+            owner._animationLists.Add(entries.ToArray());
+            value.Y = owner._animationLists.Count;
+        }
+        return value;
+    }
+
+    private static bool TransitionList(Property key, ReadOnlySpan<char> value, CssCascade? owner, out Declaration result)
+    {
+        result = default;
+        Span<float> entries = stackalloc float[32];
+        int count = 0;
+        while (true)
+        {
+            if (count == entries.Length || owner?._animationLists.Count > 8192) return false;
+            int end = FindTopLevel(value, ",");
+            var part = value[..end].Trim();
+            if (key == Property.TransitionProperty)
+            {
+                if (!TransitionProperties(part, out entries[count]) || entries[count] == 0 && (end < value.Length || count > 0)) return false;
+            }
+            else if (key == Property.TransitionTiming)
+            {
+                if (!TransitionCurve(part, owner, out entries[count])) return false;
+            }
+            else
+            {
+                bool negative = key == Property.TransitionDelay && part.StartsWith("-");
+                if (!TransitionDuration(negative ? part[1..] : part, out entries[count])) return false;
+                if (negative) entries[count] = -entries[count];
+            }
+            count++;
+            if (end == value.Length) break;
+            value = value[(end + 1)..];
+        }
+        result = TransitionValue(entries[..count], Unit.Px, owner);
+        return true;
+    }
+
+    private static bool TransitionDuration(ReadOnlySpan<char> s, out float milliseconds, float maximum = 86400000)
     {
         milliseconds = 0;
         if (s.EndsWith("ms"))
@@ -1179,12 +1349,13 @@ internal sealed partial class CssCascade
         return true;
     }
 
-    private static bool TryColor(ReadOnlySpan<char> s, out Color color, int depth = 0)
+    private static bool TryColor(ReadOnlySpan<char> s, out Color color, int depth = 0, Color? current = null)
     {
         color = default;
         if (depth > 12) return false;
         if (s.StartsWith("oklab(") || s.StartsWith("oklch(")) return LabColor(s, out color);
-        if (s.StartsWith("color-mix(")) return MixColors(s, depth, out color);
+        if (s is "currentcolor" && current.HasValue) { color = current.Value; return true; }
+        if (s.StartsWith("color-mix(")) return MixColors(s, depth, out color, current);
         if (s is "transparent") return true;
         if (s.StartsWith("#")) return Color.TryParse(s, out color);
         if ((s.StartsWith("rgb(") || s.StartsWith("rgba(")) && s.EndsWith(")"))

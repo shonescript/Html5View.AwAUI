@@ -9,6 +9,38 @@ internal sealed partial class DomTree
     private readonly HashSet<int> _disabledSheets = [];
     private readonly Dictionary<int, int> _scopeBytes = [];
     internal event Action<int>? ScopeSheetsChanged;
+    internal event Action<int>? StyleLinkChanged;
+    private readonly Dictionary<int, (int Generation, Uri Address, bool Opaque)> _linkSheets = [];
+
+    internal int SheetGeneration(int id) => _linkSheets.GetValueOrDefault(id).Generation;
+    internal bool SheetOpaque(int id) => _linkSheets.GetValueOrDefault(id).Opaque;
+    internal string? SheetAddress(int id) => _linkSheets.GetValueOrDefault(id).Address?.AbsoluteUri;
+    private bool SheetOwner(int id) => Tag(id) == "style" && !IsSvg(id) || _linkSheets.ContainsKey(id);
+
+    private void ResetStyleLink(int id)
+    {
+        if (_linkSheets.Remove(id))
+        {
+            if (_ruleText.Remove(id, out var old)) ReserveValues(-old.Length);
+            _disabledSheets.Remove(id);
+            _scopeBytes.Remove(0);
+            ScopeSheetsChanged?.Invoke(0);
+        }
+        StyleLinkChanged?.Invoke(id);
+    }
+
+    internal void InstallStyleLink(int id, int generation, Uri address, string css, bool opaque)
+    {
+        _linkSheets.Add(id, (generation, address, opaque));
+        _scopeBytes.Remove(0);
+        try { PublishSheet(id, css, false); }
+        catch
+        {
+            _linkSheets.Remove(id);
+            _scopeBytes.Remove(0);
+            throw;
+        }
+    }
 
     private static int ByteCount(string text) => Encoding.UTF8.GetByteCount(text);
 
@@ -18,6 +50,7 @@ internal sealed partial class DomTree
     {
         if (disabled || Attribute(id, "type")?.Trim() is { Length: > 0 } type &&
             !type.Equals("text/css", StringComparison.OrdinalIgnoreCase)) return 0;
+        if (_linkSheets.TryGetValue(id, out var link)) text = CssCascade.ResolveSheetUrls(text, link.Address);
         int bytes = ByteCount(text);
         if (Attribute(id, "media")?.Trim() is { Length: > 0 } media)
         {
@@ -33,7 +66,7 @@ internal sealed partial class DomTree
         int count = 0;
         for (int i = FirstChild(root); i >= 0; i = NextWithin(root, i))
         {
-            if (Tag(i) != "style" || IsSvg(i)) continue;
+            if (!SheetOwner(i)) continue;
             if (count++ > 0) bytes++;
             bytes += SheetCost(i, SheetText(i), _disabledSheets.Contains(i));
         }
@@ -44,7 +77,7 @@ internal sealed partial class DomTree
     private int ProjectedSize(int id, string css, bool disabled, out int root)
     {
         bool scope = id == 0 || ShadowHost(id) >= 0;
-        root = scope ? id : Connected(id) ? 0 : ShadowScope(id);
+        root = scope ? id : SheetRoot(id);
         if (root < 0) return ByteCount(css);
         int size = ScopeBytes(root);
         if (scope)
@@ -95,26 +128,43 @@ internal sealed partial class DomTree
     {
         if (kind == DomChange.Children && _scopeBytes.Count != 0) _scopeBytes.Clear();
         int owner = kind == DomChange.Text ? Parent(id) : id;
+        if (kind == DomChange.Attribute && Tag(id) == "link" && Connected(id) && !IsSvg(id))
+        {
+            if (name is "href" or "rel" or "type" or "disabled" or "referrerpolicy") ResetStyleLink(id);
+            else if (name == "media" && _linkSheets.ContainsKey(id))
+            {
+                _scopeBytes.Remove(0);
+                InvalidateSheet(id);
+            }
+            return;
+        }
         if (Tag(owner) != "style") return;
         if (kind == DomChange.Attribute)
         {
             if (name is not ("media" or "type")) return;
         }
         else if (_ruleText.Remove(owner, out var old)) ReserveValues(-old.Length);
-        _scopeBytes.Remove(Connected(owner) ? 0 : ShadowScope(owner));
+        _scopeBytes.Remove(SheetRoot(owner));
         InvalidateSheet(owner);
+    }
+
+    private int SheetRoot(int id)
+    {
+        if (Connected(id)) return 0;
+        if (ShadowScope(id) is >= 0 and var root) return root;
+        return InDocumentTree(id) ? DocumentOwner(id) : -1;
     }
 
     private void InvalidateSheet(int id)
     {
-        if (Connected(id)) ScopeSheetsChanged?.Invoke(0);
-        else if (ShadowScope(id) is >= 0 and var root) ScopeSheetsChanged?.Invoke(root);
+        int root = SheetRoot(id);
+        if (root >= 0) ScopeSheetsChanged?.Invoke(root);
     }
 
     internal void PublishSheet(int id, string css, bool disabled)
     {
         bool scope = id == 0 || ShadowHost(id) >= 0;
-        if (!scope && Tag(id) != "style") throw new ArgumentException("Invalid stylesheet owner.");
+        if (!scope && !SheetOwner(id)) throw new ArgumentException("Invalid stylesheet owner.");
         var table = scope ? _adopted : _ruleText;
         int bytes = ProjectedSize(id, css, disabled, out int root);
         int limit = root > 0 ? 131072 : 2097152;
@@ -135,6 +185,7 @@ internal sealed partial class DomTree
         if (_disabledSheets.Contains(id) || Attribute(id, "type")?.Trim() is { Length: > 0 } type &&
             !type.Equals("text/css", StringComparison.OrdinalIgnoreCase)) return;
         string text = _ruleText.GetValueOrDefault(id, source);
+        if (_linkSheets.TryGetValue(id, out var link)) text = CssCascade.ResolveSheetUrls(text, link.Address);
         if (Attribute(id, "media")?.Trim() is { Length: > 0 } media)
         {
             if (media.AsSpan().ContainsAny("{};")) return;
@@ -143,10 +194,15 @@ internal sealed partial class DomTree
         else target.Append(text);
     }
 
-    private void AppendAdopted(StringBuilder target, int root)
+    private string FinishStyleText(StringBuilder target, int root)
     {
         if (_adopted.TryGetValue(root, out var text)) target.Append('\n').Append(text);
-        if (target.Length > (root == 0 ? 2097152 : 131072))
-            throw new InvalidOperationException("Stylesheet budget exceeded.");
+        // Text and media attribute mutations can rebuild the sheet directly,
+        // without passing through the CSSOM byte projection.
+        int limit=root==0 ? 2097152 : 131072;
+        if(target.Length>limit)throw new InvalidOperationException("Stylesheet budget exceeded.");
+        string result=target.ToString();
+        if(ByteCount(result)>limit)throw new InvalidOperationException("Stylesheet budget exceeded.");
+        return result;
     }
 }

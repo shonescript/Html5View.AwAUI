@@ -7,10 +7,17 @@ internal sealed partial class PageScript
     private readonly DomTree _imageDom;
     private bool _windowLoadPending;
     private Dictionary<int,bool>? _frameEvents;
-    private bool ImagesReady => _frameEvents?.Count>0 || _imageDom.ImageEvents.Count != 0 || _windowLoadPending && _imageDom.PendingImages == 0;
+    private HashSet<int>? _loadingFrames;
+    internal int PendingStyleLinks { get; set; }
+    private bool CanLoadWindow => _windowLoadPending && _imageDom.PendingImages == 0 && PendingStyleLinks == 0 &&
+        _loadingFrames is not { Count: > 0 };
+    private bool ImagesReady => _frameEvents?.Count>0 || _imageDom.ImageEvents.Count != 0 || CanLoadWindow;
+
+    internal void FrameLoading(int id) => (_loadingFrames ??= []).Add(id);
 
     internal void FrameEvent(int id,bool? loaded)
     {
+        _loadingFrames?.Remove(id);
         if (loaded==null) { _frameEvents?.Remove(id); return; }
         (_frameEvents??=[])[id]=loaded.Value;
         _requestFrame?.Invoke();
@@ -50,7 +57,7 @@ internal sealed partial class PageScript
                 if (version == _imageDom.ImageInfo(id))
                     DispatchEvent(engine, version.Natural.IsEmpty ? "error" : "load", id);
         }
-        if (_windowLoadPending && _imageDom.PendingImages == 0 && _imageDom.ImageEvents.Count == 0)
+        if (CanLoadWindow && _frameEvents?.Count is not > 0 && _imageDom.ImageEvents.Count == 0)
         {
             _windowLoadPending = false;
             DispatchEvent(engine, "load", -1);

@@ -13,7 +13,7 @@ internal sealed class DomMutations(DomTree dom, Action wake)
     [Flags]
     internal enum Options { Children = 1, Attributes = 2, Text = 4, Subtree = 8, OldAttribute = 16, OldText = 32 }
     internal readonly record struct Record(string Type, int Target, string? Name = null, string? Old = null,
-        int[]? Added = null, int[]? Removed = null, int Previous = -1, int Next = -1);
+        int[]? Added = null, int[]? Removed = null, int Previous = -1, int Next = -1, string? Namespace = null);
     private sealed record Registration(int Observer, int Origin, Options Flags, HashSet<string>? Filter);
     private readonly Dictionary<int, List<Registration>> _targets = [];
     private readonly Dictionary<int, List<Record>> _queues = [];
@@ -104,8 +104,11 @@ internal sealed class DomMutations(DomTree dom, Action wake)
         return result;
     }
 
-    internal void Attribute(int id, string name, string? old) =>
-        Notify(new("attributes", id, name, old), Options.Attributes, Options.OldAttribute);
+    internal void Attribute(int id, string name, string? old, string? ns = null)
+    {
+        if (ns != null) name = name[(name.IndexOf(':') + 1)..];
+        Notify(new("attributes", id, name, old, Namespace: ns), Options.Attributes, Options.OldAttribute);
+    }
     internal void Character(int id, string old) => Notify(new("characterData", id, Old: old), Options.Text, Options.OldText);
     internal void Children(int id, int[] added, int[] removed, int previous = -1, int next = -1) =>
         Notify(new("childList", id, Added: added, Removed: removed, Previous: previous, Next: next), Options.Children, 0);
@@ -189,7 +192,8 @@ internal sealed class DomMutations(DomTree dom, Action wake)
                     }
                     Schedule(r.Observer);
                 }
-                if ((r.Flags & kind) == 0 || record.Name != null && r.Filter != null && !r.Filter.Contains(record.Name)) continue;
+                if ((r.Flags & kind) == 0 || record.Name != null && r.Filter != null &&
+                    (record.Namespace != null || !r.Filter.Contains(record.Name))) continue;
                 _matched[r.Observer] = (r.Flags & oldFlag) != 0 || _matched.GetValueOrDefault(r.Observer);
             }
         }

@@ -11,23 +11,25 @@ internal sealed partial class PageScript
         _channels=channels;
         engine.SetFunction<JsValue>("__page_channelEvents",value=>_channelEvent=JsFunction.FromValue(engine,value));
         engine.SetFunction<int,string,int>("__page_channelStart",(id,source)=>channels?.Start(id,source)??0);
+        engine.SetFunction<int,bool>("__page_channelActive",id=>channels?.IsActive(id)==true);
+        engine.SetFunction<bool>("__page_mediaBackend",()=>channels?.Media!=null);
         engine.SetFunction("__page_channelCommand",(ref JsCallContext c)=>
             channels?.Command(c.GetInt32(0),c.GetString(1)!,c.GetString(2)!,c.GetNumber(3))==true);
     }
-    private void DeliverChannel(int id,string type,string data,double value)
+    private void DeliverChannel(int id,string type,string data,double value,AwAUI.PixelSize size)
     {
         var engine=_engine!;
-        engine.InvokeWithThis(_channelEvent!,_window,[id,type,data,value]);
+        engine.InvokeWithThis(_channelEvent!,_window,[id,type,data,value,size.Width,size.Height]);
         Checkpoint(engine);
     }
 
     private const string ChannelBindings = """
           const channels=new Map();
-          host.channelEvents((id,type,data,value)=>{
+          host.channelEvents((id,type,data,value,width,height)=>{
             const channel=channels.get(id);
             if(!channel)return;
-            if(type==='close'||type==='error')channels.delete(id);
-            channel._event(type,data,value);
+            if(type==='close'||type==='error'||type==='abort')channels.delete(id);
+            channel._event(type,data,value,width,height);
           });
           function emit(target,type,properties={}){
             target.dispatchEvent(Object.assign(new Event(type),properties));
@@ -72,6 +74,49 @@ internal sealed partial class PageScript
           }
           for(const obj of [WebSocket,WebSocket.prototype])Object.assign(obj,{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3});
           class HTMLMediaElement extends HTMLElement {
+            get volume(){return this._volume??1}
+            set volume(value){
+              value=Number(value);
+              if(!Number.isFinite(value))throw new TypeError('Invalid volume');
+              if(value<0||value>1)throw new DOMException('Volume out of range','IndexSizeError');
+              if(value===this.volume)return;
+              this._volume=value;this._updateVolume();
+            }
+            get muted(){return this._muted??this.defaultMuted}
+            set muted(value){
+              const changed=this.muted!==!!value;
+              this._muted=!!value;
+              if(changed)this._updateVolume();
+            }
+            get defaultMuted(){return this.hasAttribute('muted')}
+            set defaultMuted(value){
+              const muted=this.muted;
+              this.toggleAttribute('muted',!!value);
+              if(muted!==this.muted)this._updateVolume();
+            }
+            _updateVolume(){
+              if(this._id)host.channelCommand(this._id,'volume',this.muted?'muted':'',this.volume);
+              if(this._volumeQueued)return;
+              timer(host.internalTask,()=>{this._volumeQueued=false;emit(this,'volumechange')},0,[]);
+              this._volumeQueued=true;
+            }
+            get playbackRate(){return this._rate??1}
+            set playbackRate(value){
+              value=Number(value);
+              if(!Number.isFinite(value))throw new TypeError('Invalid playback rate');
+              if(value<.0625||value>16)throw new DOMException('Playback rate unavailable','NotSupportedError');
+              if(value===this.playbackRate)return;
+              this._rate=value;
+              if(this._id)host.channelCommand(this._id,'rate','',value);
+              emit(this,'ratechange');
+            }
+            get error(){return this._mediaError??null}
+            get networkState(){return this.error?3:this._id?(this.readyState?1:2):0}
+            canPlayType(type){
+              const mime=String(type).split(';')[0].trim().toLowerCase();
+              if(!host.mediaBackend())return '';
+              return ['audio/wav','audio/x-wav','audio/mpeg','audio/mp4','audio/ogg','audio/webm','video/webm','video/mp4','video/ogg'].includes(mime)?'maybe':'';
+            }
             get src(){return this.getAttribute('src')??''}
             set src(value){this.setAttribute('src',String(value));this.load()}
             get currentSrc(){return this._source??''}
@@ -83,8 +128,8 @@ internal sealed partial class PageScript
             set currentTime(seconds){
               seconds=Number(seconds);
               if(!Number.isFinite(seconds))throw new TypeError('Invalid seek');
-              if(!this._id)this.load();
               seconds=Math.min(Math.max(0,seconds),Number.isFinite(this.duration)?this.duration:Infinity);
+              if(!this._id){this._time=seconds;return}
               if(this._id&&host.channelCommand(this._id,'seek','',seconds)){
                 this._seeking=true;this._time=seconds;this._ended=false;emit(this,'seeking');
               }
@@ -94,21 +139,54 @@ internal sealed partial class PageScript
               if(this._pending){this._pending.reject(error);this._pending=null}
             }
             load(){
+              const nodeId=idOf(this);
+              if(host.svg(nodeId)||!['audio','video'].includes(host.tag(nodeId)))throw new TypeError('Illegal invocation');
               if(this._id){
                 channels.delete(this._id);host.channelCommand(this._id,'release','',0);
                 this._reject(new DOMException('Source changed','AbortError'));
               }
+              const generation=this._loadGeneration=(this._loadGeneration??0)+1;
+              this._width=this._height=0;this._mediaError=null;
               this._paused=true;this._ready=0;this._time=0;this._ended=false;this._seeking=false;this._duration=NaN;
-              this._source=this.src||this.querySelector('source')?.getAttribute('src')||'';
-              this._id=host.channelStart(idOf(this),this._source);
-              if(this._id){channels.set(this._id,this);emit(this,'loadstart')}
-              else emit(this,'error');
+              this._id=0;this._source='';
+              const choices=this.hasAttribute('src')?[this]:this.children;
+              let count=0;
+              for(const child of choices){
+                if(child!==this&&child.localName!=='source')continue;
+                if(++count>32)break;
+                const source=child.getAttribute('src')?.trim();
+                if(!source)continue;
+                const mime=child===this?'':child.getAttribute('type')?.split(';')[0].trim().toLowerCase();
+                if(mime&&['application/vnd.apple.mpegurl','application/x-mpegurl','audio/x-mpegurl','audio/mpegurl','application/dash+xml'].includes(mime))continue;
+                this._id=host.channelStart(nodeId,source);
+                if(!this._id)continue;
+                this._source=source;channels.set(this._id,this);
+                if(this._frameCallbacks?.size)host.channelCommand(this._id,'frames','',this._frameSerial);
+                host.channelCommand(this._id,'volume',this.muted?'muted':'',this.volume);
+                if(this.playbackRate!==1)host.channelCommand(this._id,'rate','',this.playbackRate);
+                emit(this,'loadstart');return;
+              }
+              this._mediaError={code:4,message:'Media source unavailable'};
+              timer(host.internalTask,()=>{if(this._loadGeneration===generation)emit(this,'error')},0,[]);
             }
             play(){
-              if(!this._id||this.src&&this.currentSrc!==this.src)this.load();
+              if(!this._id||!host.channelActive(this._id)||this.src&&this.currentSrc!==this.src.trim()){
+                const generation=(this._loadGeneration??0)+1,seek=this._id?0:this.currentTime;
+                this.load();
+                if(generation!==this._loadGeneration)return Promise.reject(new DOMException('Source changed','AbortError'));
+                if(seek&&this._id)this.currentTime=seek;
+                else if(!this._id)this._time=seek;
+                if(generation!==this._loadGeneration)return Promise.reject(new DOMException('Source changed','AbortError'));
+              }
               if(!this._id)return Promise.reject(new DOMException('Media denied','NotAllowedError'));
               if(this._pending)return this._pending.promise;
               if(!this.paused)return Promise.resolve();
+              if(this.ended){
+                const id=this._id;
+                this.currentTime=0;
+                if(id!==this._id)return Promise.reject(new DOMException('Source changed','AbortError'));
+                if(this._pending)return this._pending.promise;
+              }
               if(!host.channelCommand(this._id,'play','',0))return Promise.reject(new DOMException('Playback unavailable','NotSupportedError'));
               this._ended=false;this._paused=false;
               const pending=this._pending={};
@@ -122,19 +200,65 @@ internal sealed partial class PageScript
               host.channelCommand(this._id,'pause','',0);this._paused=true;
               this._reject(new DOMException('Paused','AbortError'));emit(this,'pause');
             }
-            _event(type,text,n){
-              if(type==='loadedmetadata'){this._duration=n;this._ready=1}
+            _event(type,text,n,width,height){
+              if(type==='videoframe'){
+                const pending=this._frameCallbacks;
+                if(!pending?.size)return;
+                const now=host.now(),id=this._id,[presented,through]=text.split(',');
+                for(const [key,callback] of Array.from(pending)){
+                  if(this._id!==id||key>Number(through))break;
+                  if(!pending.delete(key))continue;
+                  try{callback(now,{width,height,mediaTime:n,presentedFrames:Number(presented),presentationTime:now,expectedDisplayTime:now})}
+                  catch(error){host.report(error)}
+                }
+                return;
+              }
+              const session=this._id,previous=this.readyState;
+              const resized=width>0&&(width!==this._width||height!==this._height);
+              if(resized){this._width=width;this._height=height}
+              if(type==='loadedmetadata'){
+                const changed=this.duration!==n;
+                this._duration=n;this._ready=Math.max(this.readyState,1);
+                if(changed)emit(this,'durationchange');
+                if(this._id!==session)return;
+              }
               if(type==='playing'){
                 if(this.paused)return;
                 this._ready=4;this._pending?.resolve();this._pending=null;
               }
               if(type==='timeupdate'){
                 this._time=n;
-                if(this._seeking){this._seeking=false;emit(this,'seeked')}
+                if(width>0)this._ready=Math.max(this.readyState,2);
+                if(this._seeking){
+                  const id=this._id;
+                  this._seeking=false;emit(this,'seeked');
+                  if(id!==this._id)return;
+                }
+              }
+              if(type==='ended'&&this.loop&&!this.paused){
+                const id=this._id;
+                this.currentTime=0;
+                if(id!==this._id||this.paused)return;
+                if(host.channelCommand(this._id,'play','',0))return;
               }
               if(type==='ended'){this._ended=true;this._paused=true;this._reject(new DOMException('Ended','AbortError'))}
-              if(type==='error'){this._id=0;this._paused=true;this._ready=0;this._reject(new DOMException('Playback failed','NotSupportedError'))}
+              if(previous<2&&this.readyState>=2){
+                emit(this,'loadeddata');
+                if(this._id!==session)return;
+              }
+              if(previous<3&&this.readyState>=3){
+                emit(this,'canplay');
+                if(this._id!==session)return;
+              }
+              if(type==='error'||type==='abort'){
+                this._id=0;this._paused=true;this._ready=0;this._seeking=false;
+                this._width=this._height=0;this._duration=NaN;this._time=0;this._source='';
+                if(type==='error')this._mediaError={code:3,message:'Playback failed'};
+                this._reject(new DOMException('Playback interrupted',type==='abort'?'AbortError':'NotSupportedError'));
+              }
+              const id=this._id;
               emit(this,type);
+              if(resized&&id===this._id)emit(this,'resize');
             }
           }
           class HTMLAudioElement extends HTMLMediaElement {}
@@ -146,7 +270,7 @@ internal sealed partial class PageScript
           }
           Audio.prototype=HTMLAudioElement.prototype;
           globalThis.Audio=Audio;
-          for(const name of ['preload','autoplay','loop','controls','muted']){
+          for(const name of ['preload','autoplay','loop','controls']){
             Object.defineProperty(HTMLMediaElement.prototype,name,{
               configurable:true,enumerable:true,
               get(){return name==='preload'?this.getAttribute(name)??'':this.hasAttribute(name)},
@@ -154,8 +278,30 @@ internal sealed partial class PageScript
             });
           }
           for(const target of [HTMLMediaElement,HTMLMediaElement.prototype])
-            Object.assign(target,{HAVE_NOTHING:0,HAVE_METADATA:1,HAVE_CURRENT_DATA:2,HAVE_FUTURE_DATA:3,HAVE_ENOUGH_DATA:4});
-          class HTMLVideoElement extends HTMLMediaElement {}
+            Object.assign(target,{HAVE_NOTHING:0,HAVE_METADATA:1,HAVE_CURRENT_DATA:2,HAVE_FUTURE_DATA:3,HAVE_ENOUGH_DATA:4,
+              NETWORK_EMPTY:0,NETWORK_IDLE:1,NETWORK_LOADING:2,NETWORK_NO_SOURCE:3});
+          class HTMLVideoElement extends HTMLMediaElement {
+            get width(){return Math.max(0,Number.parseInt(this.getAttribute('width'),10)||0)}
+            set width(value){this.setAttribute('width',value>>>0)}
+            get height(){return Math.max(0,Number.parseInt(this.getAttribute('height'),10)||0)}
+            set height(value){this.setAttribute('height',value>>>0)}
+            get videoWidth(){return this._width??0}
+            get videoHeight(){return this._height??0}
+            requestVideoFrameCallback(callback){
+              if(typeof callback!=='function')throw new TypeError('Expected a callback');
+              const pending=this._frameCallbacks??=new Map();
+              if(pending.size>=256)throw new RangeError('Video callback limit exceeded');
+              const id=this._frameSerial=(this._frameSerial??0)+1;
+              pending.set(id,callback);
+              if(this._id)host.channelCommand(this._id,'frames','',id);
+              return id;
+            }
+            cancelVideoFrameCallback(id){
+              if(this._frameCallbacks?.delete(Number(id))&&!this._frameCallbacks.size&&this._id)
+                host.channelCommand(this._id,'frames','',0);
+            }
+          }
+          semanticStringAttribute(HTMLVideoElement,'poster');
           class HTMLIFrameElement extends HTMLElement {}
           Object.assign(semanticTypes,{audio:HTMLAudioElement,video:HTMLVideoElement,iframe:HTMLIFrameElement});
           for(const key of ['src','srcdoc','name','width','height'])semanticStringAttribute(HTMLIFrameElement,key);

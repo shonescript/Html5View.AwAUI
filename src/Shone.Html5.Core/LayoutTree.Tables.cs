@@ -14,6 +14,7 @@ internal sealed partial class LayoutTree
     {
         internal float CaptionHeight, CaptionAbove;
         internal bool IndependentCells;
+        internal List<BorderSegment>? Borders;
     }
 
     // One slot per track, not per (row,column). Occupancy expires at a row index;
@@ -50,6 +51,7 @@ internal sealed partial class LayoutTree
         internal readonly List<ColumnBox> Columns = [];
         internal readonly List<int> Captions = [];
         internal readonly List<Track> Tracks = [];
+        internal readonly List<BorderCandidate> Edges = [];
         internal int Work;
 
         internal void Reserve(int count)
@@ -61,6 +63,7 @@ internal sealed partial class LayoutTree
         internal void Clear()
         {
             Groups.Clear(); Rows.Clear(); Cells.Clear(); Columns.Clear(); Captions.Clear(); Tracks.Clear();
+            Edges.Clear();
             Work = 0;
         }
     }
@@ -144,6 +147,8 @@ internal sealed partial class LayoutTree
             }
             flow.IncludeOverflow(flow.CaptionHeight + py);
             CommitGrid(id, scratch, inner, gridHeight, dx, dy);
+            flow.Borders?.Clear();
+            if (style.Collapse) CollapseBorders(id, flow, scratch);
             flow.Seal();
             box.Local = new Rect(style.MarginLeft, style.MarginTop + above, inner + px, gridHeight + py);
         }
@@ -151,7 +156,7 @@ internal sealed partial class LayoutTree
         {
             _tableDepth--;
             scratch.Clear();
-            if (scratch.Cells.Capacity <= 65_536 && scratch.Rows.Capacity <= 65_536 &&
+            if (scratch.Cells.Capacity <= 65_536 && scratch.Rows.Capacity <= 65_536 && scratch.Edges.Capacity <= 131_072 &&
                 scratch.Captions.Capacity <= 4096 && scratch.Groups.Capacity <= 4096) _tableScratch = scratch;
         }
     }

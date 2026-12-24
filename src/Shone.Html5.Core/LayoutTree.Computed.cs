@@ -1,5 +1,6 @@
 using System.Globalization;
 using AwAUI;
+using AwAUI.Graphics;
 using AwAUI.Text;
 
 namespace Shone.Html5;
@@ -8,9 +9,54 @@ internal sealed partial class LayoutTree
 {
     private static string NumberText(float value) => value.ToString("0.######", CultureInfo.InvariantCulture);
     private static string Pixels(float value) => NumberText(value) + "px";
+    private static string AnimationValues(CssAnimation? item, Func<CssAnimation, string> value, string initial)
+    {
+        if (item == null) return initial;
+        if (item.Next == null) return value(item);
+        var result = new System.Text.StringBuilder();
+        for (; item != null; item = item.Next)
+        {
+            if (result.Length > 0) result.Append(", ");
+            result.Append(value(item));
+        }
+        return result.ToString();
+    }
+
+    private static string ClipText(CssClip? shape)
+    {
+        if (shape == null) return "none";
+        if (shape.Ellipse)
+        {
+            string radius = Dimension(shape.Right, "closest-side");
+            if (!shape.Circle) radius += " " + Dimension(shape.Bottom, "closest-side");
+            return (shape.Circle ? "circle(" : "ellipse(") + radius + " at " + Dimension(shape.Left) + " " + Dimension(shape.Top) + ")";
+        }
+        string edges = Dimension(shape.Top);
+        if (shape.Right != shape.Left || shape.Top != shape.Bottom || shape.Right != shape.Top) edges += " " + Dimension(shape.Right);
+        if (shape.Right != shape.Left || shape.Top != shape.Bottom) edges += " " + Dimension(shape.Bottom);
+        if (shape.Right != shape.Left) edges += " " + Dimension(shape.Left);
+        if (shape.Radius.Value != 0 || shape.Radius.Offset != 0) edges += " round " + Dimension(shape.Radius);
+        return "inset(" + edges + ")";
+    }
+
+    private string FilterText(int id, Filter? filter)
+    {
+        if (filter == null || filter.IsEmpty) return "none";
+        if (CascadeAt(id).FilterText(filter) is { } text) return text;
+        return string.Join(" ", filter.Operations.Select(op => op switch
+        {
+            BlurFilterOperation blur => "blur(" + Pixels(blur.StdDeviationX) + ")",
+            DropShadowFilterOperation shadow => $"drop-shadow({CssColor(shadow.Color)} {Pixels(shadow.OffsetX)} {Pixels(shadow.OffsetY)} {Pixels(shadow.StdDeviationX)})",
+            ColorMatrixFilterOperation matrix when matrix.Matrix[18] != 1 => "opacity(" + NumberText(matrix.Matrix[18]) + ")",
+            ColorMatrixFilterOperation matrix when matrix.Matrix[0] == matrix.Matrix[6] && matrix.Matrix[6] == matrix.Matrix[12] &&
+                matrix.Matrix[1] == 0 && matrix.Matrix[4] == 0 => "brightness(" + NumberText(matrix.Matrix[0]) + ")",
+            _ => "none"
+        }));
+    }
     private static string Dimension(BoxSize size, string fallback = "auto") => size.Unit switch
     {
         SizeUnit.Pixels => Pixels(size.Value),
+        SizeUnit.MaxContent => "max-content", SizeUnit.MinContent => "min-content", SizeUnit.FitContent => "fit-content",
         SizeUnit.Fraction when size.Offset == 0 => NumberText(size.Value * 100) + "%",
         SizeUnit.Fraction => $"calc({NumberText(size.Value * 100)}% {(size.Offset < 0 ? "-" : "+")} {Pixels(Math.Abs(size.Offset))})",
         _ => fallback
@@ -41,18 +87,40 @@ internal sealed partial class LayoutTree
 
     internal string ComputedValue(int id, string name) => ComputedValue(id, name, 0);
 
+    private static string BackgroundOffset(CssBackdrop? image,bool x)
+    {
+        var p=image?.Position??default;
+        float n=x?p.X:p.Y;
+        return n==0 ? NumberText(100*(x?p.Fx:p.Fy))+"%" : Pixels(n);
+    }
+    private static string BackgroundExtent(BackgroundSize size)
+    {
+        return size.Fit switch
+        {
+            ObjectFit.Cover=>"cover",
+            ObjectFit.Contain=>"contain",
+            ObjectFit.None=>Part(size.Width,size.RelativeX)+(size.Height<0?"":" "+Part(size.Height,size.RelativeY)),
+            _=>"auto"
+        };
+        static string Part(float value,bool percent)=>value<0?"auto":percent?NumberText(value)+"%":Pixels(value);
+    }
+
     internal string ComputedValue(int id, string name, int pseudo)
     {
         if (!_dom.IsElement(id)) return "";
         Ensure(true);
-        if (id >= _boxes.Length || !_dom.InComposition(id))
+        if (id >= _boxes.Length || !InViewportTree(id))
             return CssCascade.GetProperty(_dom.Attribute(id, "style"), name) ?? "";
         ref readonly var box = ref _boxes[id];
         var s = box.Style;
         string? content = null;
         CssVariableEnvironment? env = null;
+        bool pseudoBox = false;
         if (pseudo != 0)
+        {
             s = CascadeAt(id).PseudoStyle(id, pseudo == 1, s, out content, out env);
+            if (_generatedBoxes.TryGetValue((id, pseudo == 1), out var generated)) { s = generated.Style; pseudoBox = true; }
+        }
         if (name == "content") return content == null ? "normal" :
             "\"" + content.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         if (name.StartsWith("--", StringComparison.Ordinal))
@@ -62,9 +130,9 @@ internal sealed partial class LayoutTree
         }
         var edges = s.Flow?.Edges;
         float t = edges?.Top ?? 0, r = edges?.Right ?? 0, b = edges?.Bottom ?? 0, l = edges?.Left ?? 0;
-        bool measured = pseudo == 0 && box.Measured && s.Display != BoxDisplay.None;
-        var rect = pseudo == 0 ? box.Local : default;
-        float dx = s.TranslateX + rect.Width * s.TranslateXFraction, dy = s.TranslateY + rect.Height * s.TranslateYFraction;
+        bool measured = (pseudo == 0 || pseudoBox) && box.Measured && s.Display != BoxDisplay.None;
+        var rect = pseudo == 0 ? box.Local : pseudoBox ? PseudoRect(s, box.Local) : default;
+        var matrix = s.Transform.Resolve(rect);
         return name switch
         {
             "display" => DisplayName(s.Display),
@@ -81,17 +149,55 @@ internal sealed partial class LayoutTree
             "min-height" => Dimension(s.MinHeightSize), "max-height" => Dimension(s.MaxHeightSize, "none"),
             "top" => Dimension(s.Flow?.Top ?? default), "left" => Dimension(s.Flow?.Left ?? default),
             "right" => Dimension(s.Flow?.Right ?? default), "bottom" => Dimension(s.Flow?.Bottom ?? default),
-            "padding-top" => Pixels(s.PaddingTop - t), "padding-right" => Pixels(s.PaddingRight - r),
-            "padding-bottom" => Pixels(s.PaddingBottom - b), "padding-left" => Pixels(s.PaddingLeft - l),
+            "padding-top" => Pixels(s.PaddingTop - t * (edges?.InsetScale ?? 1)), "padding-right" => Pixels(s.PaddingRight - r * (edges?.InsetScale ?? 1)),
+            "padding-bottom" => Pixels(s.PaddingBottom - b * (edges?.InsetScale ?? 1)), "padding-left" => Pixels(s.PaddingLeft - l * (edges?.InsetScale ?? 1)),
             "margin-top" => Pixels(s.MarginTop), "margin-right" => Pixels(s.MarginRight),
             "margin-bottom" => Pixels(s.MarginBottom), "margin-left" => Pixels(s.MarginLeft),
             "border-top-width" => Pixels(t), "border-right-width" => Pixels(r),
             "border-bottom-width" => Pixels(b), "border-left-width" => Pixels(l),
-            "border-color" or "border-top-color" or "border-right-color" or "border-bottom-color" or "border-left-color" => CssColor(edges?.Ink ?? s.Foreground),
+            "border-color" or "border-top-color" => CssColor(edges?.Ink ?? s.Foreground),
+            "border-right-color" => CssColor(edges?.RightInk ?? s.Foreground),
+            "border-bottom-color" => CssColor(edges?.BottomInk ?? s.Foreground),
+            "border-left-color" => CssColor(edges?.LeftInk ?? s.Foreground),
+            "outline-color" => CssColor(s.OutlineColor), "outline-width" => Pixels(s.OutlineWidth),
+            "outline-style" => s.OutlineWidth > 0 ? "solid" : "none",
+            "text-decoration-color" => CssColor(s.DecorationColor),
+            "box-shadow" => s.Shadow.Enabled ? $"{CssColor(s.Shadow.Color)} {Pixels(s.Shadow.X)} {Pixels(s.Shadow.Y)} 0px 0px" : "none",
+            "text-shadow" => s.TextShadow.Enabled ? $"{CssColor(s.TextShadow.Color)} {Pixels(s.TextShadow.X)} {Pixels(s.TextShadow.Y)} 0px" : "none",
             "color" => CssColor(s.Foreground), "background-color" => CssColor(s.Background),
+            "background-image" when s.Backdrop is {} picture => "url(\""+picture.Candidate.Source.Replace("\"","\\\"")+"\")",
+            "background-image" when s.Image==null => "none",
+            "background-position-x"=>BackgroundOffset(s.Backdrop,true),
+            "background-position-y"=>BackgroundOffset(s.Backdrop,false),
+            "background-position"=>BackgroundOffset(s.Backdrop,true)+" "+BackgroundOffset(s.Backdrop,false),
+            "background-repeat"=>s.Backdrop?.Repeat switch
+            {
+                BackgroundRepeat.None=>"no-repeat",BackgroundRepeat.StopX=>"repeat-y",
+                BackgroundRepeat.StopY=>"repeat-x",_=>"repeat"
+            },
+            "background-size"=>BackgroundExtent(s.Backdrop?.Size??default),
             "opacity" => NumberText(s.Opacity),
-            "transform" => !s.HasTransform && dx == 0 && dy == 0 ? "none" : $"matrix(1, 0, 0, 1, {NumberText(dx)}, {NumberText(dy)})",
-            "transform-origin" => Pixels(rect.Width / 2) + " " + Pixels(rect.Height / 2),
+            "clip-path" => ClipText(s.ClipPath),
+            "offset-path" => s.Motion?.Path is not { } path ? "none" : path.Shape == null ? "border-box" : ClipText(path.Shape),
+            "offset-distance" => Dimension(s.Motion?.Distance ?? default, "0px"),
+            "offset-anchor" => s.Motion is not { } anchored || anchored.Anchor == ObjectPlacement.Center ? "auto" :
+                (anchored.Anchor.X != 0 ? Pixels(anchored.Anchor.X) : NumberText(anchored.Anchor.Fx * 100) + "%") + " " +
+                (anchored.Anchor.Y != 0 ? Pixels(anchored.Anchor.Y) : NumberText(anchored.Anchor.Fy * 100) + "%"),
+            "offset-rotate" => s.Motion is not { } motion ? "auto" :
+                (motion.AutoRotate ? "auto " : "") + NumberText(motion.Angle * (180 / MathF.PI)) + "deg",
+            "border-radius" or "border-top-left-radius" or "border-bottom-left-radius" or "border-top-right-radius" or "border-bottom-right-radius"
+                => Dimension(s.Radius, "0px"),
+            "border-top-style" => edges?.Hidden(0) == true ? "hidden" : t > 0 ? "solid" : "none",
+            "border-right-style" => edges?.Hidden(1) == true ? "hidden" : r > 0 ? "solid" : "none",
+            "border-bottom-style" => edges?.Hidden(2) == true ? "hidden" : b > 0 ? "solid" : "none",
+            "border-left-style" => edges?.Hidden(3) == true ? "hidden" : l > 0 ? "solid" : "none",
+            "filter" => FilterText(id, s.Filter),
+            "z-index" => s.Grid?.ZIndex?.ToString(CultureInfo.InvariantCulture) ?? "auto",
+            "border-collapse" => s.Collapse ? "collapse" : "separate",
+            "border-spacing" => s.SpacingX == s.SpacingY ? Pixels(s.SpacingX) : Pixels(s.SpacingX) + " " + Pixels(s.SpacingY),
+            "transform" => !s.HasTransform ? "none" : $"matrix({NumberText(matrix.M11)}, {NumberText(matrix.M12)}, {NumberText(matrix.M21)}, {NumberText(matrix.M22)}, {NumberText(matrix.M31)}, {NumberText(matrix.M32)})",
+            "transform-origin" => Pixels(s.TransformOrigin.X + rect.Width * s.TransformOrigin.Fx) + " " +
+                Pixels(s.TransformOrigin.Y + rect.Height * s.TransformOrigin.Fy),
             "overflow" or "overflow-x" or "overflow-y" => s.Overflow.ToString().ToLowerInvariant(),
             "grid-template-columns" => pseudo != 0 ? "none" : TrackText((box.Flow as GridFlow)?.ColumnSizes),
             "grid-template-rows" => pseudo != 0 ? "none" : TrackText((box.Flow as GridFlow)?.RowSizes),
@@ -106,9 +212,21 @@ internal sealed partial class LayoutTree
                 WhiteSpace.PreLine => "pre-line", WhiteSpace.PreWrap => "pre-wrap", WhiteSpace.BreakSpaces => "break-spaces",
                 _ => s.WhiteSpace.ToString().ToLowerInvariant()
             },
-            "animation-name" => s.Animation?.Name ?? "none",
-            "animation-duration" => NumberText((s.Animation?.Duration ?? 0) / 1000) + "s",
-            "transition-duration" => NumberText(s.TransitionDuration / 1000) + "s",
+            "animation-name" => AnimationValues(s.Animation, static a => a.Name, "none"),
+            "animation-duration" => AnimationValues(s.Animation, static a => NumberText(a.Duration / 1000) + "s", "0s"),
+            "animation-delay" => AnimationValues(s.Animation, static a => NumberText(a.Delay / 1000) + "s", "0s"),
+            "animation-timing-function" => AnimationValues(s.Animation, static a => a.Curve?.Text ?? "ease", "ease"),
+            "animation-iteration-count" => AnimationValues(s.Animation, static a => float.IsFinite(a.Iterations) ? NumberText(a.Iterations) : "infinite", "1"),
+            "animation-play-state" => AnimationValues(s.Animation, static a => a.Paused ? "paused" : "running", "running"),
+            "animation-direction" => AnimationValues(s.Animation, static a => a.Direction switch
+                { CssDirection.AlternateReverse => "alternate-reverse", _ => a.Direction.ToString().ToLowerInvariant() }, "normal"),
+            "animation-fill-mode" => AnimationValues(s.Animation, static a => a.Fill switch
+                { 1 => "forwards", 2 => "backwards", 3 => "both", _ => "none" }, "none"),
+            "transition-duration" => s.Transitions is not { } d ? "0s" : string.Join(", ", d.Duration.Select(v => NumberText(v / 1000) + "s")),
+            "transition-delay" => s.Transitions is not { } wait ? "0s" : string.Join(", ", wait.Delay.Select(v => NumberText(v / 1000) + "s")),
+            "transition-timing-function" => s.Transitions is not { } timing ? "ease" : string.Join(", ", timing.Curves.Select(v => v.Text)),
+            "transition-property" => s.Transitions is not { } props ? "all" : string.Join(", ", props.Properties.Select(v =>
+                v switch { 0 => "none", 1 => "opacity", 2 => "transform", _ => "all" })),
             _ => pseudo != 0 ? "" : CssCascade.GetProperty(_dom.Attribute(id, "style"), name) ?? ""
         };
     }
@@ -116,7 +234,7 @@ internal sealed partial class LayoutTree
     internal int OffsetMetric(int id, int kind)
     {
         Ensure(true);
-        if (id >= _boxes.Length || !_dom.InComposition(id) || _boxes[id].Style.Display == BoxDisplay.None)
+        if (id >= _boxes.Length || !InViewportTree(id) || _boxes[id].Style.Display == BoxDisplay.None)
             return kind == 0 ? -1 : 0;
         var edge = _boxes[id].Style.Flow?.Edges;
         if (kind >= 3) return (int)MathF.Round((kind == 3 ? edge?.Left : edge?.Top) ?? 0);

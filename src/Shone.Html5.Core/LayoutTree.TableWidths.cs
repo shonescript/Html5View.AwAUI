@@ -109,6 +109,13 @@ internal sealed partial class LayoutTree
         return (cell.Text.MinIntrinsicWidth, cell.Text.MaxIntrinsicWidth);
     }
 
+    private static float IntrinsicWidth(SizeUnit unit, float min, float max, float available) => unit switch
+    {
+        SizeUnit.MinContent => min,
+        SizeUnit.MaxContent => max,
+        _ => Math.Max(min, Math.Min(max, available))
+    };
+
     private (float Min, float Max) IntrinsicChildren(int parent)
     {
         if (IsFlex(_boxes[parent].Style.Display)) return FlexIntrinsicRange(parent);
@@ -133,12 +140,21 @@ internal sealed partial class LayoutTree
                 if (s.Width.HasValue) lo = hi = s.Width.Value;
                 else if (_dom.Tag(n) is "img" or "canvas" or "svg" or "iframe" or "video") lo = hi = ReplacedWidth(n);
                 else (lo, hi) = IntrinsicChildren(n);
-                float edges = s.MarginLeft + s.MarginRight + (s.BorderBox && s.Width.HasValue ? 0 : s.PaddingLeft + s.PaddingRight);
+                if (s.WidthSize.Unit == SizeUnit.MinContent) hi = lo;
+                if (s.WidthSize.Unit == SizeUnit.MaxContent) lo = hi;
+                float padding = s.PaddingLeft + s.PaddingRight;
+                float inset = s.BorderBox ? padding : 0;
+                if (s.Width.HasValue) { lo -= inset; hi -= inset; }
+                float minWidth = s.MinWidthSize.Unit == SizeUnit.Pixels ? Math.Max(0, s.MinWidthSize.Value - inset) : 0;
+                float maxWidth = s.MaxWidthSize.Unit == SizeUnit.Pixels ? Math.Max(minWidth, s.MaxWidthSize.Value - inset) : float.PositiveInfinity;
+                lo = Math.Clamp(lo, minWidth, maxWidth);
+                hi = Math.Clamp(hi, minWidth, maxWidth);
+                float edges = s.MarginLeft + s.MarginRight + padding;
                 lo += edges;
                 hi += edges;
             }
             min = Math.Max(min, lo);
-            if (s.Display >= BoxDisplay.Block)
+            if (s.Display >= BoxDisplay.Block && !Floating(s))
             {
                 max = Math.Max(max, Math.Max(run, hi));
                 run = 0;

@@ -12,7 +12,7 @@ internal sealed partial class PageScript
           for (const type of ['click','load','error','input','beforeinput','compositionstart','compositionupdate','compositionend','scroll','wheel','toggle','keydown','resize','readystatechange','loadend',
             'blur','focus','focusin','focusout','dblclick','mousedown','mouseup','mousemove','mouseenter','mouseleave','mouseover','mouseout',
             'pointerdown','pointermove','pointerup','pointercancel','pointerover','pointerout','pointerenter','pointerleave','keyup','keypress','abort','timeout','submit','invalid','reset','change','hashchange','finish','cancel','slotchange',
-            'open','message','close','loadstart','loadedmetadata','playing','play','pause','timeupdate','seeking','seeked','ended']) {
+            'open','message','close','progress','loadstart','loadedmetadata','loadeddata','durationchange','canplay','playing','play','pause','timeupdate','seeking','seeked','ended','volumechange','ratechange']) {
             const key = 'on' + type;
             Object.defineProperty(EventTarget.prototype, key, {
               configurable: true, enumerable: true,
@@ -25,6 +25,7 @@ internal sealed partial class PageScript
               }
             });
             Object.defineProperty(globalThis, key, Object.getOwnPropertyDescriptor(EventTarget.prototype, key));
+            Object.defineProperty(HTMLElement.prototype, key, Object.getOwnPropertyDescriptor(EventTarget.prototype, key));
           }
           Object.defineProperty(globalThis, 'onClick', Object.getOwnPropertyDescriptor(EventTarget.prototype, 'onClick'));
         """;

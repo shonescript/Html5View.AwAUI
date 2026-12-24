@@ -26,6 +26,10 @@ internal sealed partial class PageScript
             get ownerElement(){return attributeState.get(this).owner}
             get ownerDocument(){return this.ownerElement?.ownerDocument??attributeState.get(this).document??doc}
             get parentNode(){return null}
+            get isConnected(){return false}
+            cloneNode(){return copyAttribute(this,this.ownerDocument)}
+            isEqualNode(other){return other instanceof Attr&&this.namespaceURI===other.namespaceURI&&
+              this.prefix===other.prefix&&this.localName===other.localName&&this.value===other.value}
             get nodeType(){return 2}
             get specified(){return true}
             get name(){return attributeState.get(this).name}
@@ -46,11 +50,17 @@ internal sealed partial class PageScript
             get textContent(){return this.value}
             set textContent(v){this.value=v??''}
           }
+          function copyAttribute(item,owner){
+            const copy=new Attr(attributeToken,{...attributeState.get(item),document:owner});
+            copy.value=item.value;
+            return copy;
+          }
           function detachAttribute(el,name){
+            if(!host.exactCase(idOf(el)))name=name.toLowerCase();
             const map=attributeMaps.get(el), item=map?.cache.get(name);
             if(!item)return;
             const s=attributeState.get(item);
-            s.value=item.value;s.owner=null;
+            s.value=item.value;s.document=el.ownerDocument;s.owner=null;
             map.cache.delete(name);
           }
           class NamedNodeMap {
@@ -92,8 +102,8 @@ internal sealed partial class PageScript
                 detachAttribute(this.owner,old.name);
                 if(old.name!==item.name)this.owner.removeAttribute(old.name);
               }
-              this.owner.setAttribute(item.name,s.value);
-              host.recordNamespace(idOf(this.owner),item.name,s.ns);
+              if(s.ns)host.setAttrNS(idOf(this.owner),item.name,s.value,s.ns);
+              else this.owner.setAttribute(item.name,s.value);
               s.owner=this.owner;this.cache.set(item.name,item);
               return old;
             }
@@ -112,7 +122,10 @@ internal sealed partial class PageScript
           Object.assign(Document.prototype,{
             createAttribute(name){
               if(!arguments.length)throw new TypeError('Missing name');
-              return new Attr(attributeToken,{...attributeName(String(name),null,false),document:this});
+              name=semanticString(name);
+              const info=attributeName(name,null,false);
+              if(this instanceof XMLDocument)info.local=info.name=name;
+              return new Attr(attributeToken,{...info,document:this});
             },
             createAttributeNS(ns,name){
               if(arguments.length<2)throw new TypeError('Missing name');
@@ -148,7 +161,7 @@ internal sealed partial class PageScript
               if(attr)this.removeAttributeNode(attr);
             },
             setAttributeNS(ns,name,value){
-              const item=doc.createAttributeNS(ns,name);
+              const item=this.ownerDocument.createAttributeNS(ns,name);
               const current=this.getAttributeNodeNS(ns,item.localName);
               if(current&&current.name===item.name){current.value=value;return;}
               item.value=value;this.setAttributeNode(item);

@@ -10,6 +10,9 @@ internal sealed partial class CssCascade
     private List<Condition>? _conditions;
     private sealed record Guard(Guard? Outer, Condition? Media, ContainerQuery? Container);
     private Guard? _guard;
+    private bool _readingStart;
+    private HashSet<int>? _startRules;
+    internal bool HasStartingStyle => _startRules != null;
     private Dictionary<int, Guard>? _guards;
     private int _element;
     private List<string>? _containerNames;
@@ -67,6 +70,15 @@ internal sealed partial class CssCascade
         var previous = _guard;
         switch (header[..at].ToString().ToLowerInvariant())
         {
+            case "@font-face":
+                if (scope.IsEmpty && value.IsEmpty && !_readingStart) ReadFontFace(body);
+                return;
+            case "@starting-style":
+                if (_readingStart || !value.IsEmpty) return;
+                _readingStart = true;
+                try { ParseRules(body, block, ref order, depth + 1, scope, parent); }
+                finally { _readingStart = false; }
+                return;
             case "@keyframes":
                 if (scope.IsEmpty && depth == 0 && !value.IsEmpty) ParseKeyframes(header, body);
                 return;
@@ -94,46 +106,101 @@ internal sealed partial class CssCascade
     internal static bool SupportedCondition(string expression)
     {
         if (expression.Length is 0 or > 4096) return false;
-        try
-        {
-            if (expression.StartsWith("selector(", StringComparison.OrdinalIgnoreCase) && expression.EndsWith(')'))
-            {
-                _ = new Selector(expression[9..^1]);
-                return true;
-            }
-            return Supports(expression[0] == '(' ? expression : $"({expression})", false);
-        }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return false; }
+        return Supports(expression.AsSpan().Trim(), false);
     }
 
     private static bool Supports(ReadOnlySpan<char> expression, bool nested)
     {
-        if (expression.Equals("selector(&)", StringComparison.OrdinalIgnoreCase)) return nested;
-        if (expression.Length < 5 || expression[0] != '(' || expression[^1] != ')') return false;
-        var test = expression[1..^1].Trim().ToString().ToLowerInvariant().AsSpan();
-        int colon = test.IndexOf(':');
-        if (colon < 1) return false;
-        if (test.StartsWith("--") && colon > 2 && !test[(colon + 1)..].Trim().IsEmpty) return true;
+        try { return SupportCondition(expression.Trim(), nested, 0) == true; }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return false; }
+    }
+
+    // Preserve invalid syntax through negation. Parenthesized groups may
+    // combine one kind of operator at each level of the expression.
+    private static bool? SupportCondition(ReadOnlySpan<char> text, bool nested, int depth)
+    {
+        if (depth > 16 || text.IsEmpty) return null;
+        bool invert = text.Length > 3 && text[..3].Equals("not", StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(text[3]);
+        if (invert) text = text[3..].TrimStart();
+        bool? conjunction = null;
+        bool result = false;
+        while (!text.IsEmpty)
+        {
+            bool selector = text.StartsWith("selector(", StringComparison.OrdinalIgnoreCase);
+            if (text[0] != '(' && !selector)
+                return !invert && conjunction == null && depth == 0 ? SupportsDeclaration(text) : null;
+            text = text[(selector ? 9 : 1)..];
+            int close = FindTopLevel(text, ")");
+            if (close == text.Length) return null;
+            var test = text[..close].Trim();
+            if (test.IsEmpty) return null;
+            bool? matches;
+            if (selector)
+            {
+                if (test is "&") matches = nested;
+                else
+                {
+                    try { _ = new Selector(test.ToString()); matches = true; }
+                    catch (ArgumentException) { matches = false; }
+                }
+            }
+            else matches = FindTopLevel(test, ":") < test.Length ? SupportsDeclaration(test) :
+                SupportCondition(test, nested, depth + 1);
+            if (!matches.HasValue) return null;
+            result = conjunction == null ? matches.Value : conjunction.Value ? result && matches.Value : result || matches.Value;
+            text = text[(close + 1)..];
+            if (text.Trim().IsEmpty) return invert ? !result : result;
+            if (invert || !char.IsWhiteSpace(text[0])) return null;
+            text = text.TrimStart();
+            int end = text.IndexOfAny(Whitespace);
+            if (end < 0) return null;
+            bool and = text[..end].Equals("and", StringComparison.OrdinalIgnoreCase);
+            if (!and && !text[..end].Equals("or", StringComparison.OrdinalIgnoreCase) ||
+                conjunction != null && conjunction != and) return null;
+            conjunction = and;
+            text = text[end..].TrimStart();
+        }
+        return null;
+    }
+
+    private static bool? SupportsDeclaration(ReadOnlySpan<char> text)
+    {
+        int colon = FindTopLevel(text, ":");
+        if (colon < 1 || colon == text.Length || FindTopLevel(text, ";{}") < text.Length) return null;
+        var key = text[..colon].Trim().ToString().ToLowerInvariant().AsSpan();
+        var value = text[(colon + 1)..].Trim();
+        if (key.IsEmpty || value.IsEmpty) return null;
+        if (VariableName(key)) return true;
+        if (key.ContainsAny(Whitespace)) return null;
+        var grid = GridProperty(key);
+        if (grid != GridKey.None && value.Length <= GridTemplate.MaxLength && ParseGrid(grid, value.ToString()).Length > 0) return true;
+        var lower = value.ToString().ToLowerInvariant().AsSpan();
+        if (key is "filter") return lower is "none" or "initial" or "inherit" or "unset" || ParseDrawingFilter(lower) != null;
+        if (key is "content") return TryContent(value, out _);
         Span<Declaration> buffer = stackalloc Declaration[(int)Property.Count];
         buffer.Clear();
-        ParseDeclaration(test[..colon].Trim(), test[(colon + 1)..].Trim(), 0, buffer);
+        ParseDeclaration(key, lower, 0, buffer);
         foreach (var item in buffer) if (item.Rank != 0) return true;
         return false;
     }
-
     internal bool UpdateMedia(MediaViewport viewport)
     {
-        bool changed = _hasBorder && viewport.Dpr != _dpr ||
+        bool changed = (_hasBorder || _imageSets.Count!=0) && viewport.Dpr != _dpr ||
             _usesViewport && (viewport.Width != _viewport.Width || viewport.Height != _viewport.Height);
         _viewport = viewport;
         _dpr = viewport.Dpr;
-        if (_conditions == null) return changed;
+        if (_conditions == null)
+        {
+            if (ActiveFonts.Count == 0) RefreshFonts();
+            return changed;
+        }
         foreach (var condition in _conditions)
         {
             bool active = condition.Query.Matches(viewport);
             changed |= condition.Active != active;
             condition.Active = active;
         }
+        RefreshFonts();
         return changed;
     }
 

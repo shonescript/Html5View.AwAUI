@@ -8,7 +8,7 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     // Realm-local identities. No script-supplied numeric source handles, callbacks or resource loaders.
-    private static void BindCanvas(JsEngine engine, PageCanvas canvas)
+    private static void BindCanvas(JsEngine engine, PageCanvas canvas, DomTree dom)
     {
         var contexts = new Dictionary<JsValue, int>();
         var images = new Dictionary<JsValue, (int Id, bool Canvas)>();
@@ -16,6 +16,7 @@ internal sealed partial class PageScript
         var wrappers = new Dictionary<PageGradient, JsValue>();
         var patterns = new Dictionary<JsValue, PagePattern>();
         var patternWrappers = new Dictionary<PagePattern, JsValue>();
+        var paths = new Dictionary<JsValue,PagePath>();
         var number = engine.GetGlobal("Number");
         engine.SetFunction<JsValue, int, JsValue>("__page_context", (context, id) => { contexts.Add(context, id); return default; });
         engine.SetFunction("__page_source", (ref JsCallContext c) =>
@@ -24,6 +25,43 @@ internal sealed partial class PageScript
             return default;
         });
         int Id(ref JsCallContext c) => contexts.TryGetValue(c.This, out int id) ? id : throw c.TypeError("Expected a canvas context.");
+
+        engine.SetFunction("__page_canvasPng",(ref JsCallContext c)=>
+        {
+            if(!images.TryGetValue(c.This,out var source) || !source.Canvas) throw c.TypeError("Expected a canvas.");
+            var png=canvas.ExportPng(source.Id);
+            if (png==null) return default;
+            if (!c.GetBoolean(0)) return png.Length==0 ? "data:," : "data:image/png;base64,"+Convert.ToBase64String(png);
+            return png.Length==0 ? default : (JsValue)Convert.ToBase64String(png);
+        });
+        engine.SetFunction("__page_pathNew",(ref JsCallContext c)=>
+        {
+            if(paths.Count>=256) throw c.TypeError("Page path budget exceeded.");
+            var geometry=canvas.NewPath();
+            if(paths.TryGetValue(c[1],out var source)) geometry.Add(source,Matrix3x2.Identity);
+            else SvgMetrics.CopyPathData(dom,c.GetString(1)!,geometry);
+            paths.Add(c[0],geometry);
+            return default;
+        });
+        engine.SetFunction("__page_pathAdd",(ref JsCallContext c)=>
+        {
+            if(!paths.TryGetValue(c.This,out var target) || !paths.TryGetValue(c[0],out var source))
+                throw c.TypeError("Expected Path2D objects.");
+            Span<float> v=stackalloc float[6];
+            for(int i=0;i<6;i++) if(!float.IsFinite(v[i]=(float)c.GetNumber(i+1)))return default;
+            target.Add(source,new Matrix3x2(v[0],v[1],v[2],v[3],v[4],v[5]));
+            return default;
+        });
+        engine.SetFunction("__page_usePath",(ref JsCallContext c)=>
+        {
+            if(!paths.TryGetValue(c[0],out var path))throw c.TypeError("Expected a Path2D.");
+            CanvasAction action=c.GetString(1) switch
+            {
+                "fill"=>CanvasAction.Fill,"stroke"=>CanvasAction.Stroke,"clip"=>CanvasAction.Clip,
+                "hit"=>CanvasAction.HitFill,"edge"=>CanvasAction.HitStroke,_=>throw c.TypeError("Invalid path operation.")
+            };
+            return canvas.UsePath(Id(ref c),path,action,c.GetBoolean(2),(float)c.GetNumber(3),(float)c.GetNumber(4));
+        });
 
         // Keep the high frequency calls directly on the shared prototype, with no JS rest array.
         engine.SetFunction("__page_fillRect", (ref JsCallContext c) => Rectangle(ref c, false), 4);
@@ -52,6 +90,15 @@ internal sealed partial class PageScript
         }, 3);
         void Bind(string name, CanvasAction action, int count)
         {
+            if(action is >=CanvasAction.ClosePath and <=CanvasAction.Ellipse)
+                engine.SetFunction("__page_path_"+name,(ref JsCallContext c)=>
+                {
+                    if(!paths.TryGetValue(c.This,out var path) || c.ArgumentCount<count)throw c.TypeError("Invalid Path2D call.");
+                    Span<float> args=stackalloc float[count];
+                    for(int i=0;i<count;i++)if(!float.IsFinite(args[i]=Coordinate(ref c,i,number)))return default;
+                    path.Command(action,args);
+                    return default;
+                },count);
             engine.SetFunction("__page_canvas_" + name, (ref JsCallContext c) =>
             {
                 int id = Id(ref c);
@@ -70,7 +117,7 @@ internal sealed partial class PageScript
         Bind("beginPath", CanvasAction.BeginPath, 0); Bind("closePath", CanvasAction.ClosePath, 0);
         Bind("moveTo", CanvasAction.MoveTo, 2); Bind("lineTo", CanvasAction.LineTo, 2);
         Bind("quadraticCurveTo", CanvasAction.QuadraticCurveTo, 4); Bind("bezierCurveTo", CanvasAction.BezierCurveTo, 6);
-        Bind("rect", CanvasAction.Rect, 4); Bind("roundRect", CanvasAction.RoundRect, 5);
+        Bind("rect", CanvasAction.Rect, 4); Bind("roundRect", CanvasAction.RoundRect, 8);
         Bind("arc", CanvasAction.Arc, 6); Bind("arcTo", CanvasAction.ArcTo, 5); Bind("ellipse", CanvasAction.Ellipse, 8);
         Bind("fill", CanvasAction.Fill, 1); Bind("clip", CanvasAction.Clip, 1); Bind("stroke", CanvasAction.Stroke, 0);
         Bind("strokeRect", CanvasAction.StrokeRect, 4);
@@ -109,10 +156,9 @@ internal sealed partial class PageScript
         {
             if (c.ArgumentCount != 3 || !images.TryGetValue(c[0], out var source))
                 throw c.TypeError("Expected a same-realm image or canvas source.");
-            if (source.Canvas) throw c.TypeError("Canvas pattern sources are unsupported in this slice.");
             if (patterns.Count >= 256) throw c.TypeError("Canvas pattern budget exceeded.");
             int repetition = c.GetInt32(1);
-            var pattern = canvas.Pattern(Id(ref c), source.Id, repetition);
+            var pattern = canvas.Pattern(Id(ref c), source.Id, repetition,source.Canvas);
             if (pattern == null) return default;
             patterns.Add(c[2], pattern);
             patternWrappers.Add(pattern, c[2]);
@@ -154,6 +200,7 @@ internal sealed partial class PageScript
             c.SetProperty(result, "width", m.Width);
             c.SetProperty(result, "actualBoundingBoxLeft", m.Left); c.SetProperty(result, "actualBoundingBoxRight", m.Right);
             c.SetProperty(result, "actualBoundingBoxAscent", m.Ascent); c.SetProperty(result, "actualBoundingBoxDescent", m.Descent);
+            c.SetProperty(result, "fontBoundingBoxAscent", m.Ascent); c.SetProperty(result, "fontBoundingBoxDescent", m.Descent);
             return result;
         });
         engine.SetFunction("__page_paintText", (ref JsCallContext c) =>
@@ -216,6 +263,31 @@ internal sealed partial class PageScript
             if (rule==='evenodd') return true;
             throw new TypeError('Expected a winding rule');
           }
+          function cornerRadii(r){
+            const values=Array.isArray(r)?r:[r];
+            if(values.length<1||values.length>4)throw new RangeError('Expected one to four radii');
+            const a=+values[0],b=values.length>=2?+values[1]:a;
+            const c=values.length>=3?+values[2]:a,d=values.length>=4?+values[3]:b;
+            if(a<0||b<0||c<0||d<0)throw new RangeError('Negative radius');
+            return [a,b,c,d];
+          }
+          class Path2D {
+            constructor(path=''){
+              host.pathNew(this,path instanceof Path2D?path:String(path));
+            }
+            addPath(path,m={}){
+              if(m!=null&&typeof m!=='object')throw new TypeError('Expected a transform matrix');
+              m=m??{};
+              host.pathAdd.call(this,path,+(m.a??m.m11??1),+(m.b??m.m12??0),+(m.c??m.m21??0),
+                +(m.d??m.m22??1),+(m.e??m.m41??0),+(m.f??m.m42??0));
+            }
+            arc(x,y,r,start,end,ccw){host.path_arc.call(this,x,y,radius(r),start,end,+!!ccw)}
+            arcTo(x1,y1,x2,y2,r){host.path_arcTo.call(this,x1,y1,x2,y2,radius(r))}
+            ellipse(x,y,rx,ry,a,start,end,ccw){host.path_ellipse.call(this,x,y,radius(rx),radius(ry),a,start,end,+!!ccw)}
+            roundRect(x,y,w,h,r=0){host.path_roundRect.call(this,x,y,w,h,...cornerRadii(r))}
+          }
+          for(const method of ['closePath','moveTo','lineTo','quadraticCurveTo','bezierCurveTo','rect'])
+            Path2D.prototype[method]=host['path_'+method];
           class CanvasGradient {
             addColorStop(offset,color) {
               offset=+offset;
@@ -243,6 +315,24 @@ internal sealed partial class PageScript
             if (!w || !h) throw new DOMException('Empty image','IndexSizeError');
             if (w*h>4096) throw new RangeError('Canvas pixel budget exceeded');
           }
+          const pixelBuffers=new WeakSet(),livePixels=[];
+          let pixelBytes=0;
+          function chargePixels(data){
+            const buffer=data.buffer;
+            if(pixelBuffers.has(buffer))return;
+            const size=buffer.byteLength;
+            if(livePixels.length>=4096||pixelBytes+size>33554432){
+              let keep=0;
+              for(const entry of livePixels){
+                if(entry.ref.deref()===undefined)pixelBytes-=entry.size;
+                else livePixels[keep++]=entry;
+              }
+              livePixels.length=keep;
+              if(keep>=4096||pixelBytes+size>33554432)throw new RangeError('Page pixel budget exceeded');
+            }
+            livePixels.push({ref:new WeakRef(buffer),size});
+            pixelBuffers.add(buffer);pixelBytes+=size;
+          }
           class ImageData {
             constructor(w,h,rows) {
               let data;
@@ -253,7 +343,9 @@ internal sealed partial class PageScript
                 if(!Number.isInteger(h) || w*h*4!==data.length) throw new DOMException('Invalid size','IndexSizeError');
               } else { w=w>>>0; h=h>>>0; }
               pixelSize(w,h);
-              Object.defineProperties(this,{width:{value:w},height:{value:h},colorSpace:{value:'srgb'},data:{value:data ?? new Uint8ClampedArray(w*h*4)}});
+              data??=new Uint8ClampedArray(w*h*4);
+              chargePixels(data);
+              Object.defineProperties(this,{width:{value:w},height:{value:h},colorSpace:{value:'srgb'},data:{value:data}});
             }
           }
           const readHints=new WeakMap();
@@ -277,22 +369,39 @@ internal sealed partial class PageScript
                 host.canvas_setTransform.call(this,a,b,c,d,e,f);
               }
             }
-            fill(rule) { host.canvas_fill.call(this,+winding(rule)); }
-            clip(rule) { host.canvas_clip.call(this,+winding(rule)); }
-            isPointInPath(x,y,rule) { return host.contains.call(this,+x,+y,winding(rule)); }
-            isPointInStroke(x,y) { return host.containsStroke.call(this,+x,+y); }
+            fill(path,rule) {
+              if(path instanceof Path2D)host.usePath.call(this,path,'fill',winding(rule),0,0);
+              else host.canvas_fill.call(this,+winding(path));
+            }
+            clip(path,rule) {
+              if(path instanceof Path2D)host.usePath.call(this,path,'clip',winding(rule),0,0);
+              else host.canvas_clip.call(this,+winding(path));
+            }
+            stroke(path) {
+              if(path===undefined)host.canvas_stroke.call(this);
+              else host.usePath.call(this,path,'stroke',false,0,0);
+            }
+            isPointInPath(x,y,rule,fillRule) {
+              if(x instanceof Path2D)return host.usePath.call(this,x,'hit',winding(fillRule),+y,+rule);
+              return host.contains.call(this,+x,+y,winding(rule));
+            }
+            isPointInStroke(x,y,last) {
+              if(x instanceof Path2D)return host.usePath.call(this,x,'edge',false,+y,+last);
+              return host.containsStroke.call(this,+x,+y);
+            }
             arc(x,y,r,start,end,ccw) { host.canvas_arc.call(this,x,y,radius(r),start,end,+!!ccw); }
             arcTo(x1,y1,x2,y2,r) { host.canvas_arcTo.call(this,x1,y1,x2,y2,radius(r)); }
             ellipse(x,y,rx,ry,a,start,end,ccw) { host.canvas_ellipse.call(this,x,y,radius(rx),radius(ry),a,start,end,+!!ccw); }
-            roundRect(x,y,w,h,r=0) { if (+r<0) throw new RangeError('Negative radius'); host.canvas_roundRect.call(this,x,y,w,h,+r); }
+            roundRect(x,y,w,h,r=0) { host.canvas_roundRect.call(this,x,y,w,h,...cornerRadii(r)); }
             createLinearGradient(x,y,x1,y1) { return host.gradient.call(this,new CanvasGradient(),+x,+y,+x1,+y1); }
             createRadialGradient(x,y,r,x1,y1,r1) { return host.gradient.call(this,new CanvasGradient(),+x,+y,radius(r),+x1,+y1,radius(r1)); }
             createPattern(image,repetition='repeat') {
               const modes={repeat:0,'repeat-x':1,'repeat-y':2,'no-repeat':3};
-              if (!(image instanceof HTMLImageElement)) throw new TypeError('Only HTMLImageElement pattern sources are supported');
-              repetition=String(repetition);
-              if (!Object.hasOwn(modes,repetition)) throw new TypeError('Invalid pattern repetition');
-              return host.pattern.call(this,image,modes[repetition],new CanvasPattern());
+              if (!(image instanceof HTMLImageElement||image instanceof HTMLCanvasElement)) throw new TypeError('Expected an image or canvas');
+              repetition=String(repetition??'')||'repeat';
+              if (!Object.hasOwn(modes,repetition)) throw new DOMException('Invalid pattern repetition','SyntaxError');
+              if(image instanceof HTMLCanvasElement)host.prepareCanvas(idOf(image));
+              return host.pattern.call(this,image,modes[repetition],new CanvasPattern())??null;
             }
             createConicGradient(startAngle,x,y) { return host.gradient.call(this,new CanvasGradient(),+startAngle,+x,+y); }
             measureText(text) { return host.measure.call(this,String(text)); }
@@ -310,7 +419,7 @@ internal sealed partial class PageScript
               if(w<0){x+=w;w=-w;} if(h<0){y+=h;h=-h;}
               const result=new ImageData(w,h);
               const values=host.readPixels.call(this,x,y,w,h);
-              if (!values) throw new DOMException('Only integral solid rectangle content can be read','NotSupportedError');
+              if (!values) throw new DOMException('Unsupported canvas readback operation or budget exceeded','NotSupportedError');
               result.data.set(values); return result;
             }
             putImageData(image,x,y,sx,sy,w,h) {
@@ -325,19 +434,20 @@ internal sealed partial class PageScript
             }
           }
           for (const method of ['save','restore','reset','translate','scale','rotate','transform','resetTransform','beginPath',
-            'closePath','moveTo','lineTo','quadraticCurveTo','bezierCurveTo','rect','stroke','strokeRect'])
+            'closePath','moveTo','lineTo','quadraticCurveTo','bezierCurveTo','rect','strokeRect'])
             CanvasRenderingContext2D.prototype[method]=host['canvas_'+method];
           Object.assign(CanvasRenderingContext2D.prototype, {
             fillRect:host.fillRect, clearRect:host.clearRect, drawImage:host.image,
             getTransform:host.getTransform, getLineDash:host.getLineDash
           });
           for (const key of ['fillStyle','strokeStyle','lineWidth','lineCap','lineJoin','miterLimit','lineDashOffset','globalAlpha',
-            'globalCompositeOperation','font','textAlign','textBaseline','imageSmoothingEnabled']) {
+            'globalCompositeOperation','font','textAlign','textBaseline','imageSmoothingEnabled','filter','shadowBlur','shadowColor','shadowOffsetX','shadowOffsetY']) {
             Object.defineProperty(CanvasRenderingContext2D.prototype,key,{
               enumerable:true,configurable:true,
               get(){return host.canvasStyle.call(this,key);},
               set(value){
-                if (key==='lineWidth'||key==='miterLimit'||key==='lineDashOffset'||key==='globalAlpha') value=+value;
+                if (key==='lineWidth'||key==='miterLimit'||key==='lineDashOffset'||key==='globalAlpha'||
+                    key==='shadowBlur'||key==='shadowOffsetX'||key==='shadowOffsetY') value=+value;
                 else if (key==='imageSmoothingEnabled') value=!!value;
                 else if (!((key==='fillStyle'||key==='strokeStyle') && (value instanceof CanvasGradient || value instanceof CanvasPattern))) value=String(value);
                 host.canvasStyle.call(this,key,value);

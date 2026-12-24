@@ -1,0 +1,197 @@
+using System.Buffers.Binary;
+using AwAUI.Graphics;
+using AwAUI.Imaging;
+
+namespace Shone.Html5;
+
+public sealed partial class HtmlDocument
+{
+    // Frozen frames can be referenced by canvas and in-flight display lists. Charge every
+    // version once per document, including the versions which are not currently visible.
+    private sealed class Playback(string key, Bitmap[] frames, int[] ends, int plays, double start)
+    {
+        internal readonly string Key = key;
+        internal readonly Bitmap[] Frames = frames;
+        internal readonly int[] Ends = ends;
+        internal readonly int Plays = plays;
+        internal readonly double Start = start;
+        internal readonly HashSet<int> Consumers = [];
+        internal int Index;
+        internal bool Finished;
+    }
+
+    private readonly HashSet<Playback> _playbacks = [];
+    private readonly Dictionary<int, Playback> _animatedSources = [];
+    private int _animationFrames, _playingImages;
+
+    private static bool MatchesMedia(byte[] bytes,string media) => ImageDecoder.DetectFormat(bytes) switch
+    {
+        ImageFormat.Png => media=="image/png",
+        ImageFormat.Gif => media=="image/gif",
+        ImageFormat.Jpeg => media=="image/jpeg",
+        ImageFormat.WebP => media=="image/webp",
+        _ => false
+    };
+
+    private Bitmap? DecodeAsset(int id,byte[] bytes,string source)
+    {
+        if (bytes.Length is < 12 or > MaxBytes) return null;
+        var format = ImageDecoder.DetectFormat(bytes);
+        if (format == ImageFormat.Png) return Decode(bytes);
+        if (format is not (ImageFormat.WebP or ImageFormat.Gif or ImageFormat.Jpeg)) return null;
+        bool share = (id<0 || _dom.Tag(id)=="img") && source.StartsWith("data:",StringComparison.OrdinalIgnoreCase);
+        if (share && format != ImageFormat.Jpeg)
+            foreach (var existing in _playbacks)
+                if (existing.Key == source) return Join(existing);
+
+        try
+        {
+            if (format == ImageFormat.Jpeg)
+            {
+                var header = JpegCodec.ReadInfo(bytes);
+                if (!header.IsDecodable || !CanLoad(header.Width,header.Height)) return null;
+                return ImageDecoder.Decode(bytes,(long)header.Width*header.Height);
+            }
+            if (format == ImageFormat.WebP)
+            {
+                if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)) != bytes.Length-8) return null;
+                var header = WebPCodec.ReadInfo(bytes);
+                if (!CanLoad(header.Width,header.Height) || header.FrameCount>128) return null;
+                if (!header.IsAnimated) return ImageDecoder.Decode(bytes,(long)header.Width*header.Height);
+            }
+            else if (!CheckGif(bytes)) return null;
+
+            var animation = ImageDecoder.DecodeAnimation(bytes);
+            int count = animation.FrameCount;
+            if (count is <1 or >128 || !CanLoad(animation.Width,animation.Height)) return null;
+            if (count==1 || _playingImages>=8 || id>=0 && _dom.Tag(id)=="video") return animation.RenderFrame(0);
+            long pixels = (long)animation.Width*animation.Height*count;
+            if (pixels>4_194_304 || !ReserveVersion((int)pixels,count)) return null;
+            var ends = new int[count];
+            int total = 0;
+            for (int i=0;i<count;i++)
+            {
+                double delay = animation.Frames[i].Duration.TotalMilliseconds;
+                if (delay>600_000) return null;
+                total += delay<20 ? 100 : (int)delay;
+                if (total>600_000) return null;
+                ends[i]=total;
+            }
+            var frames = new Bitmap[count];
+            try
+            {
+                for (int i=0;i<count;i++) frames[i]=animation.RenderFrame(i);
+            }
+            catch
+            {
+                foreach (var frame in frames) frame?.Dispose();
+                throw;
+            }
+            var playback = new Playback(share ? source : "",frames,ends,animation.LoopCount,PageTime);
+            _playbacks.Add(playback);
+            _animationFrames+=count;
+            _pixels+=pixels;
+            _playingImages++;
+            return Join(playback);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or ArgumentException or OverflowException)
+        {
+            return null;
+        }
+
+        bool CanLoad(int width,int height) => width is >0 and <=4096 && height is >0 and <=4096 && ReserveVersion(width*height);
+        Bitmap Join(Playback playback)
+        {
+            _animatedSources.Add(id,playback);
+            playback.Consumers.Add(id);
+            return playback.Frames[playback.Index];
+        }
+    }
+
+    // Reject oversized canvas or local image descriptors before the GIF compositor allocates.
+    private bool CheckGif(ReadOnlySpan<byte> data)
+    {
+        if (data.Length<14) return false;
+        int width=BinaryPrimitives.ReadUInt16LittleEndian(data[6..]);
+        int height=BinaryPrimitives.ReadUInt16LittleEndian(data[8..]);
+        if (width is <1 or >4096 || height is <1 or >4096 || !ReserveVersion(width*height)) return false;
+        int cursor=13+Palette(data[10]),count=0;
+        while (cursor<data.Length)
+        {
+            switch (data[cursor++])
+            {
+                case 0x3b: return count!=0 && cursor==data.Length;
+                case 0x21: cursor++; break;
+                case 0x2c:
+                    if (++count>128 || cursor+9>data.Length) return false;
+                    int x=BinaryPrimitives.ReadUInt16LittleEndian(data[cursor..]);
+                    int y=BinaryPrimitives.ReadUInt16LittleEndian(data[(cursor+2)..]);
+                    int w=BinaryPrimitives.ReadUInt16LittleEndian(data[(cursor+4)..]);
+                    int h=BinaryPrimitives.ReadUInt16LittleEndian(data[(cursor+6)..]);
+                    if (w==0 || h==0 || x+w>width || y+h>height) return false;
+                    cursor+=9+Palette(data[cursor+8]);
+                    if (cursor>=data.Length || data[cursor++] is <2 or >8) return false;
+                    break;
+                default: return false;
+            }
+            while (cursor<data.Length && data[cursor]!=0) cursor+=1+data[cursor];
+            cursor++;
+        }
+        return false;
+        static int Palette(byte flags) => (flags&128)!=0 ? 6<<(flags&7) : 0;
+    }
+
+    private bool SampleImages()
+    {
+        if (_playingImages==0) return false;
+        bool changed=false;
+        foreach (var playback in _playbacks)
+        {
+            if (playback.Finished) continue;
+            double elapsed=Math.Max(0,PageTime-playback.Start);
+            int cycle=playback.Ends[^1], next=playback.Ends.Length-1;
+            if (playback.Plays>0 && elapsed>=cycle*(double)playback.Plays)
+            {
+                playback.Finished=true;
+                _playingImages--;
+            }
+            else
+            {
+                double offset=elapsed%cycle;
+                next=0;
+                while (next<playback.Ends.Length-1 && offset>=playback.Ends[next]) next++;
+            }
+            if (next==playback.Index) continue;
+            changed=true;
+            playback.Index=next;
+            foreach (var id in playback.Consumers)
+            {
+                var image=playback.Frames[next];
+                if(id<0)
+                {
+                    var owner=_backgroundIds[id];
+                    owner.Picture=image;
+                    PublishBackground(owner);
+                    continue;
+                }
+                _canvas!.SetImage(id,image);
+                Tree.AnimateImage(id,image);
+            }
+        }
+        return changed;
+    }
+
+    private void StopAnimation(int id)
+    {
+        if (!_animatedSources.Remove(id,out var playback)) return;
+        if(id>=0)_canvas!.RemoveImage(id);
+        playback.Consumers.Remove(id);
+        if (playback.Consumers.Count!=0) return;
+        if (!playback.Finished) _playingImages--;
+        _animationFrames-=playback.Frames.Length;
+        _playbacks.Remove(playback);
+        foreach (var image in playback.Frames)
+            if (_canvas!.Borrows(image)) _borrowed.Add(image);
+            else Release(image);
+    }
+}

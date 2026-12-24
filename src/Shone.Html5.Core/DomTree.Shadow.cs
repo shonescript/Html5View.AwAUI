@@ -13,6 +13,7 @@ internal sealed partial class DomTree
          "footer" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "header" or "main" or "nav" or "p" or "section" or "span");
     internal bool HasShadow => _shadowRoots.Count != 0;
     internal bool IsShadowHost(int id) => _shadowRoots.ContainsKey(id);
+    internal int ShadowRootOf(int id) => _shadowRoots.GetValueOrDefault(id, -1);
     internal int ShadowHost(int root) => _shadowHosts.GetValueOrDefault(root,-1);
 
     internal int AttachShadow(int host)
@@ -56,8 +57,7 @@ internal sealed partial class DomTree
                 AppendSheet(css, i, TextContent(i));
                 if (css.Length>131072) throw new InvalidOperationException("Shadow stylesheet budget exceeded.");
             }
-        AppendAdopted(css, root);
-        return css.ToString();
+        return FinishStyleText(css, root);
     }
 
     internal void InvalidateSlots() => _slotsDirty = true;

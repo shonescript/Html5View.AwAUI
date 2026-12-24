@@ -1,3 +1,4 @@
+using AwAUI;
 using AwAUI.Graphics;
 
 namespace Shone.Html5;
@@ -15,6 +16,10 @@ public interface IHtmlMediaPlayer : IDisposable
     void Play();
     void Pause();
     void Seek(double seconds);
+    void SetVolume(double volume, bool muted) { }
+    void SetPlaybackRate(double rate) { }
+    /// <summary>Owner-thread bounds in CSS pixels. Empty visibleBounds hides a native overlay.</summary>
+    void SetPresentation(Rect bounds, Rect visibleBounds, bool controls) { }
 }
 
 /// <summary>Report transport events on the owning page thread. False means stale or backpressured.</summary>
@@ -33,23 +38,31 @@ public sealed class HtmlSocketSession
 /// <summary>Reports from a host player. Frames remain host-owned through presentation.</summary>
 public sealed class HtmlMediaSession
 {
-    private Func<string,double,Bitmap?,bool> _publish;
-    internal void Retire() => _publish = static (_,_,_) => false;
-    internal HtmlMediaSession(string source,bool video,Func<string,double,Bitmap?,bool> publish)
+    private Func<string,double,Bitmap?,PixelSize,bool> _publish;
+    internal void Retire() => _publish = static (_,_,_,_) => false;
+    internal HtmlMediaSession(string source,bool video,Func<string,double,Bitmap?,PixelSize,bool> publish)
         => (Source,IsVideo,_publish)=(source,video,publish);
+    /// <summary>Untrusted selector. Resolve only through the host's approved assets.
+    /// This value never authorizes local files, redirects or secondary network requests.</summary>
     public string Source { get; }
     public bool IsVideo { get; }
-    public bool Metadata(double duration) => double.IsFinite(duration) && duration>=0 && _publish("loadedmetadata",duration,null);
-    public bool Playing() => _publish("playing",0,null);
+    public bool Metadata(double duration) => Metadata(duration,0,0);
+    public bool Metadata(double duration,int width,int height) =>
+        double.IsFinite(duration) && duration>=0 &&
+        (width==0 && height==0 || IsVideo && width is >0 and <=16384 && height is >0 and <=16384) &&
+        _publish("loadedmetadata",duration,null,new(width,height));
+    public bool Playing() => _publish("playing",0,null,default);
     public bool Position(double seconds,Bitmap? frame=null) =>
-        double.IsFinite(seconds) && seconds>=0 && (frame==null || IsVideo && (long)frame.Width*frame.Height<=8_388_608) &&
-        _publish("timeupdate",seconds,frame);
-    public bool Ended() => _publish("ended",0,null);
-    public bool Fail() => _publish("error",0,null);
+        double.IsFinite(seconds) && seconds>=0 && (frame==null || IsVideo && !frame.IsDisposed &&
+        frame.Width is >0 and <=16384 && frame.Height is >0 and <=16384 && (long)frame.Width*frame.Height<=8_388_608) &&
+        _publish("timeupdate",seconds,frame,frame?.Size??default);
+    public bool Ended() => _publish("ended",0,null,default);
+    public bool Fail() => _publish("error",0,null,default);
 }
 
 internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage) : IDisposable
 {
+    internal Action<int,Size>? VideoSizeChanged;
     internal Func<HtmlSocketSession,IHtmlSocketTransport?>? Socket;
     internal Func<HtmlMediaSession,IHtmlMediaPlayer?>? Media;
     private sealed class Channel(int id,int node)
@@ -57,25 +70,83 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
         internal readonly int Id=id, Node=node;
         internal IDisposable? Adapter;
         internal Action? Disconnect;
-        internal bool Open, Closing, Ended;
+        internal bool Open, Closing, Ended, Invalid, WasConnected, NewFrame;
         internal int Sent;
         internal Bitmap? Frame;
+        internal long FrameVersion;
+        internal int Presented;
+        internal int CallbackThrough;
+        internal double MediaTime;
+        internal PixelSize Size;
+        internal (Rect Bounds,Rect Visible,bool Controls)? Presentation;
     }
     private readonly int _owner=Environment.CurrentManagedThreadId;
     private readonly Dictionary<int,Channel> _channels=[];
-    private readonly Queue<(Channel State,string Event,string Data,double Value)> _events=[];
+    private readonly Queue<(Channel State,string Event,string Data,double Value,PixelSize Size)> _events=[];
     private int _serial;
     internal bool Pending => _events.Count!=0;
-    internal Bitmap? Video(int node)
+    internal bool IsActive(int id) => _channels.TryGetValue(id,out var channel) && !channel.Invalid && !channel.Ended;
+
+    // Platform calls may cause source changes. Snapshot the bounded set without a heap allocation.
+    private int Snapshot(Span<int> ids)
     {
-        foreach (var c in _channels.Values) if (c.Node==node) return c.Frame;
+        int count=0;
+        foreach (int id in _channels.Keys) ids[count++]=id;
+        return count;
+    }
+
+    internal void UpdatePresentation(LayoutTree layout)
+    {
+        if (_channels.Count==0) return;
+        Span<int> ids=stackalloc int[16];
+        foreach (int id in ids[..Snapshot(ids)])
+        {
+            if (!_channels.TryGetValue(id,out var channel)) continue;
+            if (channel.Invalid || channel.Ended || channel.Adapter is not IHtmlMediaPlayer player) continue;
+            Rect bounds=default,visible=default;
+            bool controls=dom.Attribute(channel.Node,"controls")!=null;
+            if (dom.ComposedConnected(channel.Node))
+                layout.MediaBounds(channel.Node,out bounds,out visible);
+            if (channel.Presentation==(bounds,visible,controls)) continue;
+            channel.Presentation=(bounds,visible,controls);
+            try { player.SetPresentation(bounds,visible,controls); }
+            catch(Exception) { Publish(channel,"error","",0); }
+        }
+    }
+    internal Bitmap? PresentVideo(int node)
+    {
+        foreach (var c in _channels.Values)
+        {
+            if (c.Node!=node || c.Ended || c.Frame is not {IsDisposed:false} frame) continue;
+            if (c.NewFrame)
+            {
+                c.NewFrame=false;
+                c.Presented++;
+                if (c.CallbackThrough>0 && _events.Count<112)
+                {
+                    _events.Enqueue((c,"videoframe",FormattableString.Invariant($"{c.Presented},{c.CallbackThrough}"),c.MediaTime,frame.Size));
+                    c.CallbackThrough=0;
+                    request();
+                }
+            }
+            return frame;
+        }
         return null;
     }
 
-    private bool Publish(Channel channel,string type,string data,double value,Bitmap? frame=null)
+    private bool Publish(Channel channel,string type,string data,double value,Bitmap? frame=null,PixelSize size=default)
     {
         if (Environment.CurrentManagedThreadId!=_owner) throw new InvalidOperationException("Expected page thread.");
-        if (!_channels.ContainsKey(channel.Id)||channel.Ended||_events.Count>=128 ||
+        if (!_channels.ContainsKey(channel.Id)||channel.Ended||channel.Invalid && type!="error") return false;
+        // A replaced source can leave stale terminal events in a full queue. Reclaim
+        // them before using one of the sixteen slots reserved for live channels.
+        if (_events.Count>=112)
+            for (int i=_events.Count;i>0;i--)
+            {
+                var item=_events.Dequeue();
+                if (_channels.ContainsKey(item.State.Id)) _events.Enqueue(item);
+            }
+        if (_events.Count>=128 ||
             _events.Count>=112 && type is not ("close" or "error")) return false;
         if (type=="open")
         {
@@ -84,8 +155,15 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
         }
         if (type=="message"&&(!channel.Open||channel.Closing))return false;
         if (type is "close" or "error")channel.Ended=true;
-        if (frame!=null) { channel.Frame=frame;damage(channel.Node); }
-        _events.Enqueue((channel,type,data,value));
+        if (frame!=null && (channel.Frame!=frame || channel.FrameVersion!=frame.Version))
+        {
+            channel.Frame=frame;
+            channel.FrameVersion=frame.Version;
+            channel.MediaTime=value;
+            channel.NewFrame=true;
+            damage(channel.Node);
+        }
+        _events.Enqueue((channel,type,data,value,size));
         request();
         return true;
     }
@@ -93,6 +171,7 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
     internal int Start(int node,string source)
     {
         if (_channels.Count>=16 || source.Length is 0 or >8192 || source.Any(char.IsControl))return 0;
+        if (node>=0 && !AcceptsMediaSource(source))return 0;
         var c=new Channel(checked(++_serial),node);
         _channels.Add(c.Id,c);
         try
@@ -107,24 +186,41 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
                     c.Adapter=Socket(session);
                 }
             }
-            else if (Media!=null && dom.Tag(node) is "audio" or "video")
+            else if (Media!=null && !dom.IsSvg(node) && dom.Tag(node) is "audio" or "video")
             {
-                var session=new HtmlMediaSession(source,dom.Tag(node)=="video",(type,value,frame)=>Publish(c,type,"",value,frame));
+                c.WasConnected=dom.ComposedConnected(node);
+                var session=new HtmlMediaSession(source,dom.Tag(node)=="video",(type,value,frame,size)=>Publish(c,type,"",value,frame,size));
                 c.Disconnect=session.Retire;
                 c.Adapter=Media(session);
             }
-            if(c.Adapter!=null)return c.Id;
+            if(c.Adapter!=null && !c.Invalid && _channels.ContainsKey(c.Id))return c.Id;
+            if (!_channels.ContainsKey(c.Id)) ReleaseAdapter(c);
         }
         catch(Exception) { Retire(c); return 0; }
         Retire(c);
         return 0;
     }
 
+    private static bool AcceptsMediaSource(string source)
+    {
+        // Keep simple asset names and explicit host selectors. Page content must not
+        // cause an adapter to auto-open a local file, script URL or external playlist.
+        if (source.Contains('\\') || source.StartsWith("//",StringComparison.Ordinal)) return false;
+        if (Uri.TryCreate(source,UriKind.Absolute,out var address) &&
+            (address.Scheme is "file" or "javascript" or "vbscript" or "ftp" || address.UserInfo.Length!=0)) return false;
+        int suffix=source.IndexOfAny(['?','#']);
+        var path=source.AsSpan(0,suffix<0 ? source.Length : suffix);
+        return !path.EndsWith(".m3u8",StringComparison.OrdinalIgnoreCase) &&
+            !path.EndsWith(".m3u",StringComparison.OrdinalIgnoreCase) &&
+            !path.EndsWith(".mpd",StringComparison.OrdinalIgnoreCase) &&
+            !path.EndsWith(".pls",StringComparison.OrdinalIgnoreCase);
+    }
+
     internal bool Command(int id,string command,string data,double value)
     {
         if (!_channels.TryGetValue(id,out var c))return false;
         if(command=="release"){Retire(c);return true;}
-        if(c.Ended)return false;
+        if(c.Ended || c.Invalid)return false;
         try
         {
             if(c.Adapter is IHtmlSocketTransport socket)
@@ -148,9 +244,12 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
             {
                 switch(command)
                 {
+                    case "frames" when value is >=0 and <=int.MaxValue:c.CallbackThrough=(int)value;return true;
                     case "play":player.Play();return true;
                     case "pause":player.Pause();return true;
                     case "seek" when double.IsFinite(value)&&value>=0:player.Seek(value);return true;
+                    case "volume" when value is >=0 and <=1:player.SetVolume(value,data=="muted");return true;
+                    case "rate" when value is >=.0625 and <=16:player.SetPlaybackRate(value);return true;
                 }
             }
         }
@@ -158,28 +257,47 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
         return false;
     }
 
-    internal void Drain(Action<int,string,string,double> deliver)
+    internal void Drain(Action<int,string,string,double,PixelSize> deliver)
     {
         int count=_events.Count;
         while(count-->0&&_events.TryDequeue(out var e))
         {
             if(!_channels.ContainsKey(e.State.Id))continue;
+            if(e.State.Invalid && e.Event!="error")continue;
             if(e.Event=="drain")e.State.Sent=Math.Max(0,e.State.Sent-(int)e.Value);
             if(e.Event is "error" or "close")Retire(e.State);
-            deliver(e.State.Id,e.Event,e.Data,e.Value);
+            else if(e.Size.Width>0 && e.Event!="videoframe" && e.State.Size!=e.Size)
+            {
+                e.State.Size=e.Size;
+                VideoSizeChanged?.Invoke(e.State.Node,new Size(e.Size.Width,e.Size.Height));
+            }
+            deliver(e.State.Id,e.State.Invalid?"abort":e.Event,e.Data,e.Value,e.Size);
         }
     }
 
     internal void RemoveDisconnected(int changedSource)
     {
-        foreach(var c in _channels.Values)
-            if(c.Node>=0 && (c.Node==changedSource || !dom.ComposedConnected(c.Node)))
+        if (_channels.Count==0) return;
+        Span<int> ids=stackalloc int[16];
+        foreach(int id in ids[..Snapshot(ids)])
+            if(_channels.TryGetValue(id,out var c) && c.Node>=0 && !c.Invalid)
             {
+                bool connected=dom.ComposedConnected(c.Node);
+                c.WasConnected|=connected;
+                if(c.Node!=changedSource && (connected || !c.WasConnected))continue;
                 // Invalidate the session before allowing another platform callback.
+                c.Invalid=true;
+                ClearVideoSize(c);
                 if (c.Frame!=null) { c.Frame=null;damage(c.Node); }
                 if(!c.Ended) Publish(c,"error","",0);
                 ReleaseAdapter(c);
             }
+    }
+
+    private void ClearVideoSize(Channel c)
+    {
+        if(c.Size.Width>0)VideoSizeChanged?.Invoke(c.Node,default);
+        c.Size=default;
     }
 
     private static void ReleaseAdapter(Channel c)
@@ -196,12 +314,28 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
     private void Retire(Channel c)
     {
         if(!_channels.Remove(c.Id))return;
+        ClearVideoSize(c);
         if(c.Frame!=null)damage(c.Node);
         ReleaseAdapter(c);
     }
+    internal void Suspend()
+    {
+        Span<int> ids=stackalloc int[16];
+        foreach(int id in ids[..Snapshot(ids)])
+        {
+            if(!_channels.TryGetValue(id,out var c))continue;
+            if (c.Node<0) { Retire(c);continue; }
+            c.Invalid=true;
+            ClearVideoSize(c);
+            if (!c.Ended) Publish(c,"error","",0);
+            ReleaseAdapter(c);
+        }
+    }
     public void Dispose()
     {
-        foreach(var c in _channels.Values)Retire(c);
+        Span<int> ids=stackalloc int[16];
+        foreach(int id in ids[..Snapshot(ids)])
+            if(_channels.TryGetValue(id,out var c))Retire(c);
         _events.Clear();
     }
 }

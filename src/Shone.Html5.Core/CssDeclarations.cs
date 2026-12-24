@@ -388,6 +388,11 @@ internal sealed partial class CssCascade
             bool pending = substitute && HasVariable(value);
             if (pending)
             {
+                if(key is "background" or "background-image")
+                {
+                    Put(buffer,Property.Image,rank,new(){Unit=Unit.Initial});
+                    if(key is "background")ResetBackground(Unit.Initial,rank,buffer);
+                }
                 // A substitution failure computes to unset, not to an earlier declaration.
                 if (gridKey is GridKey.None or GridKey.MinWidth or GridKey.MinHeight) ParseDeclaration(key, "unset", rank, buffer);
                 if (gridKey != GridKey.None) hasGrid |= (_grid ??= new()).Compile(gridKey, "unset", rank, !hasGrid);
@@ -400,6 +405,7 @@ internal sealed partial class CssCascade
                     hasGrid |= (_grid ??= new()).Compile(gridKey, value, rank, !hasGrid);
                 if (gridKey is not (GridKey.MinWidth or GridKey.MinHeight)) continue;
             }
+            if (key.StartsWith("background") && ParseBackground(key,value,rank,buffer)) continue;
             if (value.Length > valueBuffer.Length) continue;
             if (key.StartsWith("animation"))
             {
@@ -451,7 +457,7 @@ internal sealed partial class CssCascade
                     continue;
                 }
                 if (key is "background-image") continue;
-                if (text is "currentcolor" || TryColor(text, out _)) Put(buffer, Property.Image, rank, default);
+                if (TryColor(text, out _, current: AwAUI.Color.Black)) Put(buffer, Property.Image, rank, default);
             }
             if (nv < 0) continue;
             if (key is "font" or "font-family")

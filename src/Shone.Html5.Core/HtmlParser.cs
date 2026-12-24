@@ -325,7 +325,7 @@ internal sealed partial class DomTree
                         if (attr.Name is "viewbox" or "preserveaspectratio")
                             attr = new(attr.Name == "viewbox" ? "viewBox" : "preserveAspectRatio", attr.Value);
                 }
-                else node.PendingResource = tag is "img" or "canvas";
+                else node.PendingResource = tag is "img" or "canvas" or "video";
             }
             tree.AppendParsed(parent, id, before);
             return id;

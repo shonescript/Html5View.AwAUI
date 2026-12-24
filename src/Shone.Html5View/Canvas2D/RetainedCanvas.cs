@@ -14,6 +14,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
     private readonly Action<int> _invalidate;
     private readonly Dictionary<int, Surface> _surfaces = [];
     private readonly Dictionary<int, Bitmap> _images = [];
+    private readonly HashSet<Bitmap> _patternImages = [];
     private readonly Queue<Surface> _dirty = new();
     private bool _disposed;
 
@@ -38,7 +39,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
         internal int HistoryCommands, OpenCommands, CopyDepth, PathCost;
         internal bool Dirty, Replace, PendingClear, Isolate;
         internal bool Flat => !Context.HasClip && Context.GetTransform().IsIdentity;
-        internal bool Simple => Flat && Context.GlobalCompositeOperation == CanvasCompositeOperation.SourceOver;
+        internal bool Simple => Flat && !Context.HasEffects && Context.GlobalCompositeOperation == CanvasCompositeOperation.SourceOver;
 
         internal bool Intersects(Rect rect) => !rect.IsEmpty && rect.IsFinite && Size.Width > 0 && Size.Height > 0 &&
             rect.Right > 0 && rect.Bottom > 0 && rect.X < Size.Width && rect.Y < Size.Height;
@@ -84,13 +85,14 @@ internal sealed partial class RetainedCanvas : PageCanvas
             EncodedFill = null;
         }
 
-        internal void Begin(int cost = 1, bool raw = false)
+        internal void Begin(int cost = 1, bool raw = false, bool fill = false)
         {
             if (!raw) cost += Context.ClipCost;
             Reserve(cost);
             Flush();
             OpenCommands += cost;
             PendingClear |= raw || Context.GlobalCompositeOperation != CanvasCompositeOperation.SourceOver;
+            if (fill && Context.FillStyle.PatternValue?.Image is { } tile) PendingImages.TryAdd(tile,tile.Version);
             if (!raw) Context.BeginDraw();
         }
 
@@ -148,7 +150,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
         if (!context.CanDraw || width == 0 || height == 0 || surface.Size.Width == 0 || surface.Size.Height == 0) return;
         if (!surface.Simple || context.FillStyle.Kind != CanvasStyleKind.Color)
         {
-            surface.Begin();
+            surface.Begin(fill:true);
             try { context.FillRect(x, y, width, height); }
             finally { context.EndDraw(); }
             Changed(surface);
@@ -200,19 +202,21 @@ internal sealed partial class RetainedCanvas : PageCanvas
     internal Action<Bitmap>? Published { get; set; }
     internal bool Borrows(Bitmap image)
     {
+        if (_patternImages.Contains(image)) return true;
         foreach (var surface in _surfaces.Values)
             if (surface.PendingImages.ContainsKey(image) || surface.CommittedImages.ContainsKey(image)) return true;
         return false;
     }
 
     internal void RemoveImage(int id) => _images.Remove(id);
+    internal bool AcceptsImage(int id) => _images.Count < MaxSources || _images.ContainsKey(id);
 
     internal override void SetImage(int id, Bitmap image)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(image);
         ObjectDisposedException.ThrowIf(image.IsDisposed, image);
-        if (_images.Count >= MaxSources && !_images.ContainsKey(id))
+        if (!AcceptsImage(id))
             throw new InvalidOperationException($"Image {id}: canvas source budget {MaxSources} exceeded.");
         _images[id] = image;
     }
@@ -270,13 +274,13 @@ internal sealed partial class RetainedCanvas : PageCanvas
         if (!source.Replace) CheckImages(source.Id, source.CommittedImages);
         target.Begin(1 + source.HistoryCommands);
         var dc = target.Recorder;
+        // The source crop is inside the layer. Porter-Duff modes that replace the
+        // transparent region still operate over the entire active destination clip.
+        bool layer = target.Context.BeginShadowAndAlphaLayer(clip,source.PendingClear || !source.Replace && source.Isolate);
         dc.Save();
         try
         {
             dc.ClipRect(clip);
-            var op = Canvas2DContext.MapBlendMode(target.Context.GlobalCompositeOperation);
-            bool layer = source.PendingClear || (!source.Replace && source.Isolate) || target.Context.GlobalAlpha < 1 || op != BlendMode.SrcOver;
-            if (layer) dc.PushLayer(new LayerOptions(target.Context.GlobalAlpha, op, clip));
             dc.Transform(mapping);
             if (!source.Replace)
             {
@@ -286,10 +290,14 @@ internal sealed partial class RetainedCanvas : PageCanvas
             foreach (var segment in source.Sealed) dc.DrawDisplayList(segment);
             if (source != target)
                 foreach (var pair in source.PendingImages) target.PendingImages.TryAdd(pair.Key, pair.Value);
-            if (layer) dc.PopLayer();
             target.CopyDepth = Math.Max(target.CopyDepth, source.CopyDepth + 1);
         }
-        finally { dc.Restore(); target.Context.EndDraw(); }
+        finally
+        {
+            dc.Restore();
+            if (layer) dc.PopLayer();
+            target.Context.EndDraw();
+        }
         Changed(target);
     }
 
@@ -347,10 +355,12 @@ internal sealed partial class RetainedCanvas : PageCanvas
     public override void Dispose()
     {
         if (_disposed) return;
+        Readback = null;
         _disposed = true;
         foreach (var surface in _surfaces.Values) surface.Recorder.Dispose();
         _dirty.Clear();
         _images.Clear();
+        _patternImages.Clear();
         _surfaces.Clear();
     }
 }

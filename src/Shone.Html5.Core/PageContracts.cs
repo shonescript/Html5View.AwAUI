@@ -63,7 +63,7 @@ internal enum AutoMargin : byte { None = 0, Top = 1, Right = 2, Bottom = 4, Left
 
 // A size has one unit, never both. Keep auto, 0px and 0% distinct without
 // paying for four Nullable<float> slots on every node (including text).
-internal enum SizeUnit : byte { Auto, Pixels, Fraction }
+internal enum SizeUnit : byte { Auto, Pixels, Fraction, FitContent, MinContent, MaxContent }
 internal readonly record struct BoxSize(float Value, SizeUnit Unit, float Offset = 0)
 {
     internal float? Resolve(float basis) => Unit switch
@@ -121,6 +121,10 @@ internal readonly record struct BoxStyle
     internal Color Foreground { get; init; } = Color.Black;
     internal Color Background { get; init; } = Color.Transparent;
     internal BoxShadow Shadow { get; init; }
+    internal BoxShadow TextShadow { get; init; }
+    internal Color DecorationColor { get; init; }
+    internal Color OutlineColor { get; init; }
+    internal float OutlineWidth { get; init; }
     internal bool WidthSpecified { get; init; }
     internal bool HeightSpecified { get; init; }
     internal ObjectFit Fit { get; init; }
@@ -129,14 +133,20 @@ internal readonly record struct BoxStyle
     internal bool ImportantTransform { get; init; }
     internal bool HasTransform { get; init; }
     internal float Opacity { get; init; } = 1;
-    internal float TranslateX { get; init; }
-    internal float TranslateY { get; init; }
-    internal float TranslateXFraction { get; init; }
-    internal float TranslateYFraction { get; init; }
-    internal byte TransitionProperties { get; init; }
-    internal float TransitionDuration { get; init; }
+    internal CssTransform Transform { get; init; } = CssTransform.Identity;
+    internal ObjectPlacement TransformOrigin { get; init; } = ObjectPlacement.Center;
+    internal float TranslateX { get => Transform.Pixels.M31; init => Transform = Transform with { Pixels = Transform.Pixels with { M31 = value } }; }
+    internal float TranslateY { get => Transform.Pixels.M32; init => Transform = Transform with { Pixels = Transform.Pixels with { M32 = value } }; }
+    internal float TranslateXFraction => Transform.Width.X;
+    internal float TranslateYFraction => Transform.Height.Y;
+    internal CssTransitions? Transitions { get; init; }
     internal CssGradient? Image { get; init; }
+    internal CssBackdrop? Backdrop { get; init; }
     internal CssGradient? Mask { get; init; }
+    internal CssClip? ClipPath { get; init; }
+    internal CssMotion? Motion { get; init; }
+    internal BoxSize Radius { get; init; }
+    internal bool MatrixRequired => Motion?.Path != null || HasTransform && !Transform.IsTranslation;
     internal Filter? Filter { get; init; }
     internal CssAnimation? Animation { get; init; }
     internal OverflowMode Overflow { get; init; }
@@ -159,7 +169,7 @@ internal enum CanvasAction
 {
     Save, Restore, Reset, ResetTransform, Translate, Scale, Rotate, Transform, SetTransform,
     BeginPath, ClosePath, MoveTo, LineTo, QuadraticCurveTo, BezierCurveTo, Rect, RoundRect, Arc, ArcTo, Ellipse,
-    Fill, Stroke, Clip, StrokeRect, FillText, StrokeText, SetLineDash
+    Fill, Stroke, Clip, StrokeRect, FillText, StrokeText, SetLineDash, HitFill, HitStroke
 }
 
 internal abstract class PageGradient
@@ -170,6 +180,13 @@ internal abstract class PageGradient
 internal abstract class PagePattern
 {
     internal abstract void SetTransform(in System.Numerics.Matrix3x2 transform);
+}
+
+internal abstract class PagePath
+{
+    internal abstract void Command(CanvasAction action, ReadOnlySpan<float> args);
+    internal abstract void Add(PagePath source,System.Numerics.Matrix3x2 matrix);
+    internal abstract int Cost { get; }
 }
 
 internal readonly record struct PageTextMetrics(float Width, float Left, float Right, float Ascent, float Descent);
@@ -189,7 +206,10 @@ internal abstract class PageCanvas : IDisposable
     internal abstract PageTextMetrics Measure(int id, string text);
     internal abstract ReadOnlySpan<float> Dash(int id);
     internal abstract PageGradient Gradient(int id, ReadOnlySpan<float> args);
-    internal abstract PagePattern? Pattern(int id, int source, int repetition);
+    internal abstract PagePattern? Pattern(int id, int source, int repetition, bool fromCanvas=false);
+    internal abstract PagePath NewPath();
+    internal abstract bool UsePath(int id,PagePath path,CanvasAction action,bool evenOdd,float x,float y);
+    internal abstract byte[]? ExportPng(int id);
     internal abstract object GetStyle(int id, string name);
     internal abstract void SetStyle(int id, string name, object value);
     internal const int MaxPixelsPerCall = 4096;

@@ -349,6 +349,7 @@ internal sealed partial class PageScript
           }
           function* formEntries(form,button){
             for(const el of formControls(form)){
+              if(['fieldset','output','object'].includes(el.localName))continue;
               const name=el.getAttribute('name'),type=controlType(el);
               if(!name||host.disabled(idOf(el))||['reset','button','file','image'].includes(type))continue;
               if(componentInfo.get(el)?.definition.form){
@@ -403,7 +404,7 @@ internal sealed partial class PageScript
             for(const el of formControls(this)){
               const custom=componentInfo.get(el);
               if(custom){if(custom.internals&&!custom.internals.checkValidity())valid=false}
-              else if(el.localName!=='button'&&!el.checkValidity())valid=false;
+              else if(el.localName!=='button'&&typeof el.checkValidity==='function'&&!el.checkValidity())valid=false;
             }
             return valid;
           };

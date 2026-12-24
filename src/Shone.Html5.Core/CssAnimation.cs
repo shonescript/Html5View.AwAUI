@@ -1,9 +1,27 @@
+using AwAUI.Graphics;
+
 namespace Shone.Html5;
 
-internal readonly record struct CssFrame(float Position, float? Opacity, float? X, float? Y, float? Fx = null, float? Fy = null);
+internal readonly record struct CssFrame(float Position, float? Opacity, CssTransform? Matrix,
+    CssTransform? Scale, CssTransform? Rotate, CssTransform? Translate, CssEasing? Curve)
+{
+    internal Filter? Filter { get; init; }
+    internal CssClip? Clip { get; init; }
+    internal bool HasClip { get; init; }
+    internal BoxSize? Distance { get; init; }
+    internal CssFrame(float position, float? opacity, float? x, float? y, float? fx = null, float? fy = null)
+        : this(position, opacity, x.HasValue || y.HasValue || fx.HasValue || fy.HasValue ?
+            CssTransform.Translation(x ?? 0, y ?? 0, fx ?? 0, fy ?? 0) : null,
+            null, null, null, null) { }
+}
 
 internal enum CssTiming { Ease, Linear, EaseIn, EaseOut, EaseInOut, StepStart, StepEnd }
 internal enum CssDirection { Normal, Reverse, Alternate, AlternateReverse }
+
+internal readonly record struct TransformChannels(CssTransform Matrix, CssTransform Scale, CssTransform Rotate, CssTransform Translate)
+{
+    internal CssTransform Compose() => Matrix.Then(Scale).Then(Rotate).Then(Translate);
+}
 
 internal sealed record CssAnimation(string Name, CssFrame[] Frames, float Duration, float Iterations,
     int Fill, float Delay, CssDirection Direction, CssTiming Timing)
@@ -11,46 +29,144 @@ internal sealed record CssAnimation(string Name, CssFrame[] Frames, float Durati
     internal CssEasing? Curve { get; init; }
     internal CssAnimation? Next { get; init; }
     internal bool Paused { get; init; }
-    internal bool HasTranslation { get; init; }
+    internal byte Tracks { get; init; } = TrackMask(Frames);
+    private static byte TrackMask(CssFrame[] frames)
+    {
+        byte tracks = 0;
+        foreach (ref readonly var frame in frames.AsSpan())
+        {
+            if (frame.Matrix.HasValue) tracks |= 1;
+            if (frame.Scale.HasValue) tracks |= 2;
+            if (frame.Rotate.HasValue) tracks |= 4;
+            if (frame.Translate.HasValue) tracks |= 8;
+            if (frame.Filter != null) tracks |= 16;
+            if (frame.HasClip) tracks |= 32;
+            if (frame.Distance.HasValue) tracks |= 64;
+        }
+        return tracks;
+    }
+    internal TransformChannels Channels { get; init; }
+    internal byte ImportantChannels { get; init; }
 
     internal BoxStyle Sample(BoxStyle basis, double elapsed, out bool done)
     {
+        var channels = new TransformChannels(basis.HasTransform ? basis.Transform : CssTransform.Identity,
+            CssTransform.Identity, CssTransform.Identity, CssTransform.Identity);
+        return Sample(basis, ref channels, elapsed, out done);
+    }
+
+    internal BoxStyle Sample(BoxStyle basis, ref TransformChannels channels, double elapsed, out bool done)
+    {
         elapsed -= Delay;
-        double cycle = Math.Min(Iterations, Math.Max(0, elapsed / Duration));
-        done = cycle >= Iterations;
+        double cycle = elapsed < 0 ? 0 : Duration == 0 ? float.IsFinite(Iterations) ? Iterations : 1 :
+            Math.Min(Iterations, elapsed / Duration);
+        done = elapsed >= 0 && (Duration == 0 || cycle >= Iterations);
         if ((done && (Fill & 1) == 0) || (elapsed < 0 && (Fill & 2) == 0)) return basis;
         float t = (float)(cycle - Math.Floor(cycle));
         double iteration = Math.Floor(cycle);
-        if (done && t == 0) { t = 1; iteration--; }
+        if (done && cycle > 0 && t == 0) { t = 1; iteration--; }
         bool reverse = Direction is CssDirection.Reverse or CssDirection.AlternateReverse;
         if (Direction is CssDirection.Alternate or CssDirection.AlternateReverse && iteration % 2 == 1) reverse = !reverse;
         if (reverse) t = 1-t;
+        int properties = Tracks & ~(ImportantChannels | (basis.ImportantTransform ? 1 : 0));
+        if ((properties & 15) != 0)
+        {
+            channels = new((properties & 1) == 0 ? channels.Matrix : SampleMatrix(1, channels.Matrix, t),
+                (properties & 2) == 0 ? channels.Scale : SampleMatrix(2, channels.Scale, t),
+                (properties & 4) == 0 ? channels.Rotate : SampleMatrix(4, channels.Rotate, t),
+                (properties & 8) == 0 ? channels.Translate : SampleMatrix(8, channels.Translate, t));
+        }
         return basis with
         {
-            HasTransform = basis.HasTransform || HasTranslation && !basis.ImportantTransform,
-            TranslateXFraction = !HasTranslation || basis.ImportantTransform ? basis.TranslateXFraction : Interpolate(3, basis.TranslateXFraction, t),
-            TranslateYFraction = !HasTranslation || basis.ImportantTransform ? basis.TranslateYFraction : Interpolate(4, basis.TranslateYFraction, t),
-            Opacity = basis.ImportantOpacity ? basis.Opacity : Math.Clamp(Interpolate(0, basis.Opacity, t),0,1),
-            TranslateX = basis.ImportantTransform ? basis.TranslateX : Interpolate(1, basis.TranslateX, t),
-            TranslateY = basis.ImportantTransform ? basis.TranslateY : Interpolate(2, basis.TranslateY, t)
+            HasTransform = basis.HasTransform || (properties & 15) != 0,
+            Transform = (properties & 15) == 0 ? basis.Transform : channels.Compose(),
+            Filter = (properties & 16) == 0 ? basis.Filter :
+                SampleEffect(basis.Filter, t, static frame => (frame.Filter != null, frame.Filter is { IsEmpty: false } ? frame.Filter : null), CssCascade.BlendFilter),
+            ClipPath = (properties & 32) == 0 ? basis.ClipPath :
+                SampleEffect(basis.ClipPath, t, static frame => (frame.HasClip, frame.Clip), CssClip.Blend),
+            Motion = (properties & 64) == 0 ? basis.Motion : SampleMotion(basis.Motion ?? CssMotion.Initial, t),
+            Opacity = basis.ImportantOpacity ? basis.Opacity : Math.Clamp(Interpolate(basis.Opacity, t),0,1)
         };
     }
 
-    private float Interpolate(int channel, float basis, float t)
+    private CssMotion SampleMotion(CssMotion basis, float t)
     {
-        float start = 0, from = basis;
-        foreach (var frame in Frames)
+        float start = 0;
+        BoxSize from = basis.Distance;
+        CssEasing? curve = null;
+        foreach (ref readonly var frame in Frames.AsSpan())
         {
-            float? value = channel switch { 0 => frame.Opacity, 1 => frame.X, 2 => frame.Y, 3 => frame.Fx, _ => frame.Fy };
-            if (!value.HasValue) continue;
-            if (frame.Position > t) return from + (value.Value - from) * Progress((t-start)/(frame.Position-start));
+            if (frame.Distance is not { } distance) continue;
+            if (frame.Position > t) return Blend(distance, frame.Position);
+            from = distance;
             start = frame.Position;
-            from = value.Value;
+            curve = frame.Curve;
         }
-        return start == 1 ? from : from + (basis-from)*Progress((t-start)/(1-start));
+        return start == 1 ? basis with { Distance = from } : Blend(basis.Distance, 1);
+
+        CssMotion Blend(BoxSize to, float end)
+        {
+            float fraction = Progress((t - start) / (end - start), curve);
+            float a = from.Unit == SizeUnit.Fraction ? from.Value : 0;
+            float b = to.Unit == SizeUnit.Fraction ? to.Value : 0;
+            float absolute = (from.Resolve(0) ?? 0) * (1 - fraction) + (to.Resolve(0) ?? 0) * fraction;
+            return basis with { Distance = a == 0 && b == 0 ? new(absolute, SizeUnit.Pixels) :
+                new(a + (b - a) * fraction, SizeUnit.Fraction, absolute) };
+        }
     }
 
-    private float Progress(float t) => Curve?.Evaluate(t) ?? Ease(Timing,t);
+    private T? SampleEffect<T>(T? basis, float t, Func<CssFrame, (bool Defined, T? Value)> read,
+        Func<T?, T?, float, T?> blend) where T : class
+    {
+        float start = 0;
+        var from = basis;
+        CssEasing? curve = null;
+        foreach (ref readonly var frame in Frames.AsSpan())
+        {
+            var (defined, value) = read(frame);
+            if (!defined) continue;
+            if (frame.Position > t) return blend(from, value, Progress((t - start) / (frame.Position - start), curve));
+            from = value;
+            start = frame.Position;
+            curve = frame.Curve;
+        }
+        return start == 1 ? from : blend(from, basis, Progress((t - start) / (1 - start), curve));
+    }
+
+    private CssTransform SampleMatrix(int channel, CssTransform basis, float t)
+    {
+        float start = 0;
+        var from = basis;
+        CssEasing? curve = null;
+        foreach (ref readonly var frame in Frames.AsSpan())
+        {
+            var value = channel switch { 1 => frame.Matrix, 2 => frame.Scale, 4 => frame.Rotate, _ => frame.Translate };
+            if (!value.HasValue) continue;
+            if (frame.Position > t) return CssTransform.Interpolate(from, value.Value, Progress((t-start)/(frame.Position-start),curve));
+            from = value.Value;
+            start = frame.Position;
+            curve = frame.Curve;
+        }
+        return start == 1 ? from : CssTransform.Interpolate(from,basis,Progress((t-start)/(1-start),curve));
+    }
+
+    private float Interpolate(float basis, float t)
+    {
+        float start = 0, from = basis;
+        CssEasing? curve = null;
+        foreach (ref readonly var frame in Frames.AsSpan())
+        {
+            float? value = frame.Opacity;
+            if (!value.HasValue) continue;
+            if (frame.Position > t) return from + (value.Value - from) * Progress((t-start)/(frame.Position-start),curve);
+            start = frame.Position;
+            from = value.Value;
+            curve = frame.Curve;
+        }
+        return start == 1 ? from : from + (basis-from)*Progress((t-start)/(1-start),curve);
+    }
+
+    private float Progress(float t, CssEasing? curve) => (curve ?? Curve)?.Evaluate(t) ?? Ease(Timing,t);
 
     internal static float Ease(CssTiming timing,float t)
     {
@@ -77,35 +193,71 @@ internal sealed record CssAnimation(string Name, CssFrame[] Frames, float Durati
 
 internal sealed partial class CssCascade
 {
-    private readonly Dictionary<string,CssFrame[]> _keyframes = new(StringComparer.Ordinal);
+    private sealed class FrameSource(string? tokens, CssFrame[] frames)
+    {
+        internal readonly string? Tokens = tokens;
+        internal CssFrame[] Frames = frames;
+        internal CssVariableEnvironment? Environment;
+    }
+
+    private readonly Dictionary<string,FrameSource> _keyframes = new(StringComparer.Ordinal);
     private readonly List<string> _animationNames = [];
 
     private void ParseKeyframes(ReadOnlySpan<char> header, ReadOnlySpan<char> body)
     {
         var name = header[10..].Trim();
         if (name.IsEmpty || name.Length > 128 || _keyframes.Count >= 256) return;
+        var frames = ReadFrames(body, null);
+        if (frames != null) _keyframes[name.ToString()] = new(HasVariable(body) ? body.ToString() : null, frames);
+    }
+
+    private static CssFrame[]? ReadFrames(ReadOnlySpan<char> body, CssVariableEnvironment? variables)
+    {
         SortedDictionary<float,CssFrame> frames = [];
         Span<char> buffer = stackalloc char[512];
         while (!(body = body.TrimStart()).IsEmpty)
         {
             int open = FindTopLevel(body, "{");
-            if (open == body.Length) return;
+            if (open == body.Length) return null;
             var keys = body[..open];
             body = body[(open+1)..];
             int end = MatchingBrace(body);
-            if (end < 0) return;
+            if (end < 0) return null;
             var declarations = body[..end];
             body = body[(end+1)..];
-            float? opacity = null, x = null, y = null, fx = null, fy = null;
+            float? opacity = null;
+            Filter? filter = null;
+            BoxSize? distance = null;
+            CssClip? clip = null;
+            bool hasClip = false;
+            CssTransform? matrix = null, scale = null, rotate = null, translate = null;
+            CssEasing? curve = null;
             while (Next(ref declarations, out var key, out var raw))
             {
                 if (StripPriority(ref raw)) continue;
+                if (HasVariable(raw))
+                {
+                    if (Expand(raw, variables) is not { } expanded) continue;
+                    raw = expanded.AsSpan().Trim();
+                }
                 int n = raw.ToLowerInvariant(buffer);
                 if (n <= 0) continue;
                 var value = buffer[..n];
+                if (key.Equals("offset-distance", StringComparison.OrdinalIgnoreCase) && ClipLength(value, out var offset))
+                    distance = offset;
+                if (key.Equals("filter", StringComparison.OrdinalIgnoreCase))
+                    filter = value is "none" ? Filter.Empty : ParseDrawingFilter(value) ?? filter;
+                if (key.Equals("clip-path", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (value is "none") { hasClip = true; clip = null; }
+                    else if (ClipShape(value, out var shape)) { hasClip = true; clip = shape; }
+                }
                 if (key.Equals("opacity", StringComparison.OrdinalIgnoreCase) && Channel(value, 1, out float alpha)) opacity = alpha;
-                if (key.Equals("transform", StringComparison.OrdinalIgnoreCase) && Translate(value, out float dx, out float dy, out float ax, out float ay))
-                    (x,y,fx,fy) = (dx,dy,ax,ay);
+                if (key.Equals("transform", StringComparison.OrdinalIgnoreCase) && ParseTransform(value, out var m)) matrix = m;
+                if (key.Equals("translate", StringComparison.OrdinalIgnoreCase) && IndividualTransform(Property.Translate, value, out var tr)) translate = tr;
+                if (key.Equals("rotate", StringComparison.OrdinalIgnoreCase) && IndividualTransform(Property.Rotate, value, out var rot)) rotate = rot;
+                if (key.Equals("scale", StringComparison.OrdinalIgnoreCase) && IndividualTransform(Property.Scale, value, out var sc)) scale = sc;
+                if (key.Equals("animation-timing-function", StringComparison.OrdinalIgnoreCase) && CssEasing.Parse(value.ToString(), out var easing)) curve = easing;
             }
             foreach (var range in keys.Split(','))
             {
@@ -114,13 +266,18 @@ internal sealed partial class CssCascade
                 if (key is "from") percent = 0;
                 else if (key is "to") percent = 100;
                 else if (!key.EndsWith("%") || !Number(key[..^1], out percent) || percent is < 0 or > 100) continue;
-                if (frames.Count >= 128) return;
+                if (frames.Count >= 128) return null;
                 float t = percent / 100;
                 frames.TryGetValue(t, out var old);
-                frames[t] = new(t, opacity ?? old.Opacity, x ?? old.X, y ?? old.Y, fx ?? old.Fx, fy ?? old.Fy);
+                frames[t] = new(t, opacity ?? old.Opacity, matrix ?? old.Matrix, scale ?? old.Scale, rotate ?? old.Rotate,
+                    translate ?? old.Translate, curve ?? old.Curve)
+                {
+                    Filter = filter ?? old.Filter, Clip = hasClip ? clip : old.Clip, HasClip = hasClip || old.HasClip,
+                    Distance = distance ?? old.Distance
+                };
             }
         }
-        if (frames.Count > 0) _keyframes[name.ToString()] = frames.Values.ToArray();
+        return frames.Count > 0 ? frames.Values.ToArray() : null;
     }
 
     private readonly List<CssEasing> _easings = [CssEasing.Default];
@@ -241,7 +398,7 @@ internal sealed partial class CssCascade
         return true;
     }
 
-    private CssAnimation? Animation(ReadOnlySpan<Declaration> values)
+    private CssAnimation? Animation(ReadOnlySpan<Declaration> values, in TransformChannels channels, CssVariableEnvironment? variables)
     {
         var names = values[(int)Property.AnimationName];
         if (names.Rank == 0) return null;
@@ -260,13 +417,27 @@ internal sealed partial class CssCascade
                     row[i] = list[index % list.Length];
                 }
             }
-            if (row[0] == 0 || row[1] <= 0 || row[2] == 0) continue;
+            if (row[0] == 0) continue;
             string name = _animationNames[(int)row[0]-1];
-            if (!_keyframes.TryGetValue(name,out var frames)) continue;
+            if (!_keyframes.TryGetValue(name,out var source)) continue;
+            if (source.Tokens != null && !ReferenceEquals(source.Environment, variables ??= EnvironmentAt(_element)))
+            {
+                if (ReadFrames(source.Tokens, variables) is not { } resolved) continue;
+                source.Environment = variables;
+                source.Frames = resolved;
+            }
+            var frames = source.Frames;
             next = new(name,frames,row[1],row[2],(int)row[3],row[4],(CssDirection)row[5],CssTiming.Ease)
             {
                 Curve = _easings[(int)row[6]], Paused = row[7]!=0, Next = next,
-                HasTranslation = Array.Exists(frames,static frame=>frame.X.HasValue)
+                Channels = channels,
+                ImportantChannels = (byte)(((values[(int)Property.Transform].Rank & Important) != 0 ? 1 : 0) |
+                    ((values[(int)Property.Scale].Rank & Important) != 0 ? 2 : 0) |
+                    ((values[(int)Property.Rotate].Rank & Important) != 0 ? 4 : 0) |
+                    ((values[(int)Property.Translate].Rank & Important) != 0 ? 8 : 0) |
+                    ((values[(int)Property.Filter].Rank & Important) != 0 ? 16 : 0) |
+                    ((values[(int)Property.ClipPath].Rank & Important) != 0 ? 32 : 0) |
+                    ((values[(int)Property.OffsetDistance].Rank & Important) != 0 ? 64 : 0))
             };
         }
         return next;

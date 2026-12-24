@@ -168,12 +168,16 @@ internal sealed partial class PageScript
           }
           semanticTypes.title = HTMLTitleElement;
           class Document extends Node {
-            get readyState() { return readyState; }
+            get readyState() { return this===doc?readyState:writingDocuments.has(this)?'loading':'complete'; }
             get currentScript(){return this===doc?node(host.currentScript()):null}
             write(...values){
               const markup=values.map(semanticString).join('');
               if(this===doc)host.write(markup);
-              else if(this.body)this.body.insertAdjacentHTML('beforeend',markup);
+              else {
+                if(this instanceof XMLDocument)throw new DOMException('XML document','InvalidStateError');
+                if(!writingDocuments.has(this))this.open();
+                if(this.body)this.body.insertAdjacentHTML('beforeend',markup);
+              }
             }
             writeln(...values){this.write(...values,'\n')}
             getElementById(id){return node(this===doc?host.byId(String(id)):host.scopedId(idOf(this),String(id)))}
@@ -263,7 +267,7 @@ internal sealed partial class PageScript
             });
             tokenSources.set(list,{el,key});return list;
           }
-          Object.defineProperty(HTMLAnchorElement.prototype,'relList',{get(){
+          for(const type of [HTMLAnchorElement,HTMLLinkElement])Object.defineProperty(type.prototype,'relList',{get(){
             if(!relations.has(this))relations.set(this,tokenList(this,'rel'));
             return relations.get(this);
           }});
@@ -320,7 +324,8 @@ internal sealed partial class PageScript
           function insertSequence(parent, before, values, remove, replace=false) {
             const incoming = values.map(x => x instanceof Node ? x : doc.createTextNode(String(x)));
             for (const child of incoming) {
-              if (child.nodeType === 9 || insertionCycle(parent,child))
+              if (child instanceof Attr || child instanceof ShadowRoot || child.nodeType === 9 ||
+                  child.nodeType===10 && parent.nodeType!==9 || insertionCycle(parent,child))
                 throw new DOMException('Invalid insertion','HierarchyRequestError');
             }
             const moving = new Set(incoming);
@@ -358,8 +363,14 @@ internal sealed partial class PageScript
                   seenElement=true;
                 }
               }
+              // A doctype cannot be staged in a fragment, and calling the
+              // public Document.insertBefore here would repeat validation.
+              if(replace)while(parent.firstChild)parent.removeChild(parent.firstChild);
+              if(remove&&remove.parentNode===parent)parent.removeChild(remove);
+              for(const child of finalIncoming)host.insert(idOf(parent),idOf(child),before?idOf(before):-1);
+              return;
             }
-            const fragment = doc.createDocumentFragment();
+            const fragment = (parent.ownerDocument??doc).createDocumentFragment();
             for (const child of incoming) fragment.appendChild(child);
             if(replace)while(parent.firstChild)parent.removeChild(parent.firstChild);
             if (remove && remove.parentNode === parent) parent.removeChild(remove);

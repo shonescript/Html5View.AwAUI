@@ -101,6 +101,7 @@ internal sealed partial class PageScript
           globalThis.Image=Image;
           class HTMLMetaElement extends HTMLElement {}
           class HTMLStyleElement extends HTMLElement {}
+          class HTMLLinkElement extends HTMLElement {}
           class HTMLInputElement extends HTMLElement {}
           class HTMLDialogElement extends HTMLElement {}
           class HTMLDataListElement extends HTMLElement {}
@@ -120,7 +121,7 @@ internal sealed partial class PageScript
             ul: HTMLUListElement, dl: HTMLDListElement, ol: HTMLOListElement, li: HTMLLIElement,
             time: HTMLTimeElement, data: HTMLDataElement, q: HTMLQuoteElement, blockquote: HTMLQuoteElement,
             ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement, form: HTMLFormElement,
-            a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement,
+            a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement, link: HTMLLinkElement,
             input: HTMLInputElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement,
             select: HTMLSelectElement, button: HTMLButtonElement, label: HTMLLabelElement,
             dialog: HTMLDialogElement, datalist: HTMLDataListElement, optgroup: HTMLOptGroupElement
@@ -255,6 +256,13 @@ internal sealed partial class PageScript
           for (const prop of ['name', 'content', 'media']) semanticStringAttribute(HTMLMetaElement, prop);
           semanticStringAttribute(HTMLMetaElement, 'httpEquiv', 'http-equiv');
           semanticStringAttribute(HTMLStyleElement, 'media');
+          for(const prop of ['rel','media','type','hreflang','as'])semanticStringAttribute(HTMLLinkElement,prop);
+          semanticProperty(HTMLLinkElement,'href',id=>{
+            const raw=host.attr(id,'href');
+            if(raw===null)return '';
+            return URL.parse(raw,host.environment('base'))?.href??raw;
+          },(id,value)=>host.setAttr(id,'href',semanticString(value)));
+          semanticKeywordAttribute(HTMLLinkElement,'referrerPolicy','referrerpolicy',referrerPolicies,'');
           semanticProperty(HTMLOptionElement, 'value', id => host.attr(id, 'value') ?? node(id).text,
             (id, value) => host.setAttr(id, 'value', semanticString(value)));
           for (const type of [HTMLInputElement, HTMLTextAreaElement]) {
@@ -275,7 +283,7 @@ internal sealed partial class PageScript
             HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement, HTMLBRElement, HTMLHRElement,
             HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
             HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement, HTMLFormElement,
-            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLInputElement, HTMLTextAreaElement,
+            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLLinkElement, HTMLInputElement, HTMLTextAreaElement,
             HTMLSelectElement, HTMLButtonElement, HTMLOptionElement, HTMLLabelElement, HTMLDialogElement,
             HTMLDataListElement, HTMLOptGroupElement]) {
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });

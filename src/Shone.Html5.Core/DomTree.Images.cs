@@ -8,6 +8,7 @@ internal readonly record struct ImageCandidate(string Source, float Density)
     // A data URL's comma is part of the URL. Only trailing commas separate descriptorless entries.
     internal static ImageCandidate Select(DomTree dom, int id, MediaViewport media)
     {
+        if (dom.Tag(id) == "video") return new(dom.Attribute(id,"poster")?.Trim() ?? "", 1);
         var fallback = new ImageCandidate(dom.Attribute(id, "src")?.Trim() ?? "", 1);
         int source = id;
         int parent = dom.Parent(id);
@@ -16,7 +17,8 @@ internal readonly record struct ImageCandidate(string Source, float Density)
             for (int i = dom.FirstChild(parent); i >= 0 && i != id; i = dom.NextSibling(i))
             {
                 if (dom.Tag(i) != "source" || string.IsNullOrWhiteSpace(dom.Attribute(i,"srcset"))) continue;
-                if (dom.Attribute(i,"type")?.Trim().ToLowerInvariant() is not (null or "" or "image/png")) continue;
+                if (dom.Attribute(i,"type")?.Trim().ToLowerInvariant() is not (null or "" or "image/png" or
+                    "image/jpeg" or "image/webp" or "image/gif" or "image/svg+xml")) continue;
                 if (dom.Attribute(i,"media") is { Length: > 0 } condition &&
                     (condition.Length > 4096 || !MediaQuery.Parse(condition).Matches(media))) continue;
                 source = i;

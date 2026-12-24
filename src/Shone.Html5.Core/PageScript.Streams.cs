@@ -8,6 +8,7 @@ internal sealed partial class PageScript
               this._source=source;
               this._queue=[];this._pending=[];this._closed=false;this._failed=false;
               this._controller={
+                get desiredSize(){return stream._failed?null:stream._closed?0:1-stream._queue.length},
                 enqueue:value=>{
                   if(this._closed)throw new TypeError('Closed stream');
                   const next=this._pending.shift();
@@ -28,6 +29,7 @@ internal sealed partial class PageScript
                   for(const waiter of this._pending.splice(0))waiter.reject(reason);
                 }
               };
+              const stream=this;
               Promise.resolve(source.start?.(this._controller)).then(()=>{
                 this._ready=true;this._pull();
               },this._controller.error);
@@ -36,11 +38,14 @@ internal sealed partial class PageScript
             _pull(){
               if(!this._ready||this._pulling||this._closed||!this._pending.length||!this._source.pull)return;
               this._pulling=true;
-              Promise.resolve().then(()=>this._source.pull(this._controller)).then(()=>{
-                this._pulling=false;this._pull();
+              const first=this._pending[0];
+              Promise.resolve().then(()=>this._closed?undefined:this._source.pull(this._controller)).then(()=>{
+                this._pulling=false;
+                if(this._pending[0]!==first)this._pull();
               },this._controller.error);
             }
             _read(){
+              this._disturbed=true;
               if(this._failed)return Promise.reject(this._error);
               if(this._queue.length)return Promise.resolve({value:this._queue.shift(),done:false});
               if(this._closed)return Promise.resolve({done:true,value:undefined});
@@ -50,6 +55,7 @@ internal sealed partial class PageScript
               });
             }
             async _cancel(reason){
+              this._disturbed=true;
               if(this._failed)throw this._error;
               this._queue=[];
               if(this._closed)return;
@@ -60,7 +66,8 @@ internal sealed partial class PageScript
               if(this.locked)throw new TypeError('Reader attached');
               return this._cancel(reason);
             }
-            getReader(){
+            getReader(options={}){
+              if(options?.mode!==undefined)throw new TypeError('Only default readers are supported');
               if(this.locked)throw new TypeError('Reader attached');
               const check=()=>{if(this._reader!==reader)throw new TypeError('Released reader')};
               const reader={
@@ -74,34 +81,88 @@ internal sealed partial class PageScript
               };
               return this._reader=reader;
             }
-            async pipeTo(destination,options={}){
-              if(destination.locked)throw new TypeError('Destination locked');
-              const reader=this.getReader(),writer=destination.getWriter();
-              try{
-                for(;;){
-                  const item=await reader.read();if(item.done)break;
-                  await writer.write(item.value);
-                }
-                if(!options.preventClose)await writer.close();
-              }catch(error){
-                if(!options.preventCancel)await reader.cancel(error).catch(()=>{});
-                if(!options.preventAbort)await writer.abort(error).catch(()=>{});
-                throw error;
-              }finally{reader.releaseLock();writer.releaseLock()}
+            values(options={}){
+              const preventCancel=!!options?.preventCancel,reader=this.getReader();
+              let done=false;
+              return {
+                async next(){
+                  if(done)return {value:undefined,done:true};
+                  try{
+                    const item=await reader.read();
+                    if(item.done){done=true;reader.releaseLock()}
+                    return item;
+                  }catch(error){done=true;reader.releaseLock();throw error}
+                },
+                async return(value){
+                  if(!done){
+                    done=true;
+                    try{if(!preventCancel)await reader.cancel(value)}finally{reader.releaseLock()}
+                  }
+                  return {value,done:true};
+                },
+                [Symbol.asyncIterator](){return this}
+              };
             }
-            pipeThrough(pair,options){this.pipeTo(pair.writable,options).catch(()=>{});return pair.readable}
+            [Symbol.asyncIterator](options){return this.values(options)}
+            async pipeTo(destination,options={}){
+              if(!(destination instanceof WritableStream)||destination.locked)throw new TypeError('Invalid destination');
+              const signal=options.signal,state=signal==null?null:signals.get(signal);
+              if(signal!=null&&!state)throw new TypeError('Expected AbortSignal');
+              const reader=this.getReader();
+              let writer,abort,aborted=false;
+              const stopped=state?new Promise((_,reject)=>{
+                abort=()=>{aborted=true;reject(state.reason)};
+                state.actions.add(abort);
+              }):null;
+              const wait=operation=>state?Promise.race([operation,stopped]):operation;
+              try{
+                writer=destination.getWriter();
+                if(state?.aborted)throw state.reason;
+                for(;;){
+                  const item=await wait(reader.read());if(item.done)break;
+                  if(aborted)throw state.reason;
+                  await wait(writer.write(item.value));
+                }
+                if(!options.preventClose)await wait(writer.close());
+              }catch(error){
+                const cleanup=[];
+                if(!options.preventCancel)cleanup.push(reader.cancel(error).catch(()=>{}));
+                if(writer&&!options.preventAbort)cleanup.push(writer.abort(error).catch(()=>{}));
+                await Promise.all(cleanup);
+                throw error;
+              }finally{state?.actions.delete(abort);reader.releaseLock();writer?.releaseLock()}
+            }
+            pipeThrough(pair,options){
+              const {writable,readable}=pair;
+              if(!(readable instanceof ReadableStream)||!(writable instanceof WritableStream)||this.locked||writable.locked)
+                throw new TypeError('Invalid stream pair');
+              if(options?.signal!=null&&!signals.has(options.signal))throw new TypeError('Expected AbortSignal');
+              this.pipeTo(writable,options).catch(()=>{});
+              return readable;
+            }
           }
           class WritableStream {
             constructor(sink={}){
-              this._sink=sink;this._tail=Promise.resolve(sink.start?.());this._closed=false;
+              this._sink=sink;this._tail=Promise.resolve(sink.start?.());this._closed=false;this._queued=0;
             }
             get locked(){return !!this._writer}
+            async abort(reason){
+              const writer=this.getWriter();
+              try{await writer.abort(reason)}finally{writer.releaseLock()}
+            }
+            async close(){
+              const writer=this.getWriter();
+              try{await writer.close()}finally{writer.releaseLock()}
+            }
             getWriter(){
               if(this.locked)throw new TypeError('Writer attached');
               const queue=(method,value)=>{
                 if(this._writer!==writer||this._closed)return Promise.reject(new TypeError('Writer unavailable'));
+                if(method==='write'&&this._queued>=4096)return Promise.reject(new RangeError('Writer queue limit exceeded'));
                 if(method!=='write')this._closed=true;
-                return this._tail=this._tail.then(()=>this._sink[method]?.(value)).then(()=>undefined);
+                this._queued++;
+                const next=this._tail.then(()=>this._sink[method]?.(value));
+                return this._tail=next.then(()=>{this._queued--},error=>{this._queued--;throw error});
               };
               const writer={
                 write:value=>queue('write',value),close:()=>queue('close'),abort:reason=>queue('abort',reason),
@@ -112,9 +173,10 @@ internal sealed partial class PageScript
           }
           class TransformStream {
             constructor(transformer={}){
-              let control;
-              this.readable=new ReadableStream({start(c){control=c;return transformer.start?.(c)}});
+              let control,ready;
+              this.readable=new ReadableStream({start(c){control=c;return ready=Promise.resolve(transformer.start?.(c))}});
               this.writable=new WritableStream({
+                start:()=>ready,
                 async write(value){
                   try {
                     if(transformer.transform)await transformer.transform(value,control);
@@ -140,6 +202,25 @@ internal sealed partial class PageScript
                 flush(controller){const text=decoder.decode();if(text)controller.enqueue(text)}
               });
               this.encoding=decoder.encoding;
+              this.fatal=decoder.fatal;
+              this.ignoreBOM=decoder.ignoreBOM;
+            }
+          }
+          class TextEncoderStream extends TransformStream {
+            constructor(){
+              const encoder=new TextEncoder();
+              let carry='';
+              super({
+                transform(value,controller){
+                  let text=carry+semanticString(value);
+                  const last=text.charCodeAt(text.length-1);
+                  carry=last>=0xd800&&last<=0xdbff?text.slice(-1):'';
+                  if(carry)text=text.slice(0,-1);
+                  if(text)controller.enqueue(encoder.encode(text));
+                },
+                flush(controller){if(carry)controller.enqueue(encoder.encode(carry))}
+              });
+              this.encoding=encoder.encoding;
             }
           }
           function zipTransform(format,operation){
@@ -149,6 +230,8 @@ internal sealed partial class PageScript
               transform(value){
                 const bytes=byteView(value);
                 if(bytes.length>4194304-size)throw new TypeError('Compression input limit exceeded');
+                if(!bytes.length)return;
+                if(chunks.length>=4096)throw new TypeError('Compression chunk limit exceeded');
                 size+=bytes.length;chunks.push(bytes.slice());
               },
               flush(controller){
@@ -164,6 +247,6 @@ internal sealed partial class PageScript
           class DecompressionStream extends TransformStream {
             constructor(format){super(zipTransform(format,'gunzip'))}
           }
-          Object.assign(globalThis,{ReadableStream,WritableStream,TransformStream,TextDecoderStream,CompressionStream,DecompressionStream});
+          Object.assign(globalThis,{ReadableStream,WritableStream,TransformStream,TextEncoderStream,TextDecoderStream,CompressionStream,DecompressionStream});
         """;
 }

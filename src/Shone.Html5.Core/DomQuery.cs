@@ -134,7 +134,7 @@ internal sealed partial class DomTree
             foreach (var attr in attrs) ReserveValues(attr.Value.Length);
             _attributeCount += attrs.Length;
             At(copy).Attributes = (Attr[])attrs.Clone();
-            At(copy).PendingResource = !original.Svg && original.Tag is "img" or "canvas";
+            At(copy).PendingResource = !original.Svg && original.Tag is "img" or "canvas" or "video";
         }
         if (!deep) return copy;
         CopyChildren(source, copy, depth);

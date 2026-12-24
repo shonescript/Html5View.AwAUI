@@ -11,8 +11,42 @@ namespace Shone.Html5;
 /// with cached flattened polyline acceleration for zero-allocation <see cref="ContainsPoint"/> and
 /// <see cref="IsPointOnStroke"/> hit-testing.
 /// </summary>
-internal sealed class Canvas2DPath
+internal sealed class Canvas2DPath : PagePath
 {
+    private int _cost;
+    internal override int Cost => _cost;
+    private void Charge(int cost)
+    {
+        if (cost>4096-_cost) throw new InvalidOperationException("Path2D geometry budget exceeded.");
+        _cost+=cost;
+    }
+    internal override void Add(PagePath source,Matrix3x2 matrix)
+    {
+        Charge(source.Cost);
+        AddPath((Canvas2DPath)source,matrix);
+    }
+    internal override void Command(CanvasAction action,ReadOnlySpan<float> a)
+    {
+        Charge(action switch
+        {
+            CanvasAction.Rect or CanvasAction.Ellipse or CanvasAction.Arc => 5,
+            CanvasAction.RoundRect => 10, CanvasAction.ArcTo => 3, _ => 1
+        });
+        switch(action)
+        {
+            case CanvasAction.ClosePath:ClosePath();break;
+            case CanvasAction.MoveTo:MoveTo(a[0],a[1]);break;
+            case CanvasAction.LineTo:LineTo(a[0],a[1]);break;
+            case CanvasAction.QuadraticCurveTo:QuadraticCurveTo(a[0],a[1],a[2],a[3]);break;
+            case CanvasAction.BezierCurveTo:BezierCurveTo(a[0],a[1],a[2],a[3],a[4],a[5]);break;
+            case CanvasAction.Rect:Rect(a[0],a[1],a[2],a[3]);break;
+            case CanvasAction.RoundRect:RoundRect(a[0],a[1],a[2],a[3],a[4..]);break;
+            case CanvasAction.Arc:Arc(a[0],a[1],a[2],a[3],a[4],a[5]!=0);break;
+            case CanvasAction.ArcTo:ArcTo(a[0],a[1],a[2],a[3],a[4]);break;
+            case CanvasAction.Ellipse:Ellipse(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]!=0);break;
+            default:throw new ArgumentOutOfRangeException(nameof(action));
+        }
+    }
     static readonly VectorPath s_emptyPath = new PathBuilder().ToPath();
     readonly PathBuilder _builder = new();
     bool _hasCurrentPoint;
@@ -133,6 +167,7 @@ internal sealed class Canvas2DPath
     public void RoundRect(float x, float y, float w, float h, ReadOnlySpan<float> radii)
     {
         if (!IsFinite(x) || !IsFinite(y) || !IsFinite(w) || !IsFinite(h)) return;
+        bool flipX=w<0, flipY=h<0;
         if (w < 0) { x += w; w = -w; }
         if (h < 0) { y += h; h = -h; }
 
@@ -162,6 +197,11 @@ internal sealed class Canvas2DPath
                 break;
         }
 
+        if (flipX) (tl,tr,br,bl)=(tr,tl,bl,br);
+        if (flipY) (tl,tr,br,bl)=(bl,br,tr,tl);
+        float horizontal=Math.Max(tl+tr,bl+br),vertical=Math.Max(tl+bl,tr+br);
+        float scale=Math.Min(horizontal>w?w/horizontal:1,vertical>h?h/vertical:1);
+        tl*=scale;tr*=scale;br*=scale;bl*=scale;
         var rr = new RoundRect(
             new Rect(x, y, w, h),
             new Size(tl, tl),

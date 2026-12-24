@@ -24,7 +24,13 @@ internal sealed partial class DomTree
     {
         if (ComposedConnected(id)) return true;
         if (_documents.Count == 0) return false;
-        while (Parent(id) >= 0) id = Parent(id);
+        while (true)
+        {
+            int parent = Parent(id);
+            if (parent < 0) parent = ShadowHost(id);
+            if (parent < 0) break;
+            id = parent;
+        }
         return _documents.ContainsKey(id);
     }
 
@@ -39,6 +45,11 @@ internal sealed partial class DomTree
     }
 
     internal bool ExactCase(int id) => IsSvg(id) || _qualified.ContainsKey(id);
+    internal bool MatchesType(int id, string type)
+    {
+        if (!_qualified.TryGetValue(id, out var info)) return Tag(id).Equals(type, StringComparison.OrdinalIgnoreCase);
+        return info.Name.AsSpan(info.Name.IndexOf(':') + 1).SequenceEqual(type);
+    }
     internal string QualifiedTag(int id) => _qualified.TryGetValue(id, out var info) ? info.Name :
         IsSvg(id) || !IsElement(id) ? Tag(id) : Tag(id).ToUpperInvariant();
     internal string? NamespaceOf(int id) => _qualified.TryGetValue(id, out var info) ?
@@ -84,37 +95,57 @@ internal sealed partial class DomTree
 
     internal int ParseDetached(string input, string contentType)
     {
-        input = NormalizeInput(input);
-        if (input.Length > 1048576) throw new ArgumentException("Document input limit exceeded.");
+        if (input.Length > 1048576 || System.Text.Encoding.UTF8.GetByteCount(input) > 1048576) return -1;
+        int checkpoint = Count, values = _valueChars, attrs = _attributeCount, names = _nameChars;
+        _provisionalNames = [];
+        try
+        {
+            int root = NewDocument(contentType);
+            ReadDetached(input, contentType, root);
+            return root;
+        }
+        catch (Exception error) when (error is XmlException or InvalidOperationException or ArgumentException)
+        {
+            // No node handles escape this inert parse. Return unpublished slots
+            // and their metadata before publishing an error document.
+            while (Count > checkpoint)
+            {
+                int id = --Count;
+                if (At(id).Attributes is { } attributes)
+                    foreach (var attr in attributes) _attributeNamespaces.Remove((id,attr.Name));
+                _templates?.Remove(id);
+                _qualified.Remove(id);
+                _documents.Remove(id);
+                At(id) = default;
+            }
+            int pages = (Count + PageSize - 1) >> PageBits;
+            if (_pages.Count > pages) _pages.RemoveRange(pages, _pages.Count - pages);
+            _valueChars = values;
+            _attributeCount = attrs;
+            foreach (string name in _provisionalNames) _names.Remove(name);
+            _nameChars = names;
+            if (error is not XmlException) return -1;
+            int root = NewDocument(contentType);
+            int parserError = QualifiedElement("http://www.mozilla.org/newlayout/xml/parsererror.xml","parsererror");
+            AppendParsed(root,parserError);
+            AppendParsed(parserError,CreateText("Invalid XML document"));
+            return root;
+        }
+        finally { _provisionalNames = null; }
+    }
+
+    private void ReadDetached(string input, string contentType, int root)
+    {
         if (contentType == "text/html")
         {
-            int html = NewDocument(contentType);
-            new HtmlParser(this, input, document:true, root:html).Read(false);
-            return html;
+            new HtmlParser(this, NormalizeInput(input), document:true, root:root).Read(false);
+            return;
         }
         var settings = new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
             MaxCharactersInDocument = 1048576, MaxCharactersFromEntities = 4096
         };
-        int root = NewDocument(contentType);
-        try
-        {
-            // Validate before allocating nodes in the shared, append-only arena.
-            using (var validation = XmlReader.Create(new StringReader(input), settings))
-            {
-                while (validation.Read())
-                    if (validation.Depth >= MaxDepth && validation.NodeType is not XmlNodeType.EndElement)
-                        throw new XmlException("Document nesting limit exceeded.");
-            }
-        }
-        catch (XmlException)
-        {
-            int error = QualifiedElement("http://www.mozilla.org/newlayout/xml/parsererror.xml","parsererror");
-            AppendParsed(root,error);
-            AppendParsed(error,CreateText("Invalid XML document"));
-            return root;
-        }
         using var reader = XmlReader.Create(new StringReader(input),settings);
         int parent = root;
         while (reader.Read())
@@ -122,6 +153,8 @@ internal sealed partial class DomTree
             switch (reader.NodeType)
             {
                 case XmlNodeType.Element:
+                    if (reader.AttributeCount > MaxAttributesPerElement)
+                        throw new InvalidOperationException("DOM attribute budget exceeded.");
                     int element = QualifiedElement(reader.NamespaceURI,reader.Name);
                     if (reader.MoveToFirstAttribute())
                     {
@@ -146,6 +179,5 @@ internal sealed partial class DomTree
                     break;
             }
         }
-        return root;
     }
 }

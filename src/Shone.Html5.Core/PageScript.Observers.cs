@@ -48,7 +48,7 @@ internal sealed partial class PageScript
             {
                 var r = records[i];
                 entries[i] = c.CreateArray([r.Type, r.Target, r.Name, r.Old, HandleArray(ref c, r.Added),
-                    HandleArray(ref c, r.Removed), r.Previous, r.Next]);
+                    HandleArray(ref c, r.Removed), r.Previous, r.Next, r.Namespace]);
             }
             return c.CreateArray(entries);
         });
@@ -79,7 +79,7 @@ internal sealed partial class PageScript
           let observerSerial=0, mutationQueued=false;
           function recordsFor(id,delivering){
             return host.records(id,delivering).map(r=>({
-              type:r[0],target:node(r[1]),attributeName:r[2],attributeNamespace:null,oldValue:r[3],
+              type:r[0],target:node(r[1]),attributeName:r[2],attributeNamespace:r[8],oldValue:r[3],
               addedNodes:collection(doc,false,undefined,r[4]),removedNodes:collection(doc,false,undefined,r[5]),
               previousSibling:node(r[6]),nextSibling:node(r[7])
             }));
@@ -107,7 +107,7 @@ internal sealed partial class PageScript
           host.mutationFlush(scheduleMutations);
           const writeBindings=Object.create(null);
           function monitorWrites(enabled){
-            for(const key of ['setText','setAttr','setStyle','setHtml','setOuterHtml','markup','insert','append','remove','activate','tableEdit','placePart']){
+            for(const key of ['setText','setAttr','setAttrNS','setStyle','setHtml','setOuterHtml','markup','insert','append','remove','activate','tableEdit','placePart','write']){
               if(!enabled){host[key]=writeBindings[key];continue}
               const write=writeBindings[key]=host[key];
               host[key]=(...args)=>{try{return write(...args)}finally{scheduleMutations()}};

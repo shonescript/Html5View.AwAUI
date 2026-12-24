@@ -35,11 +35,11 @@ internal sealed partial class LayoutTree
     internal float ScrollMetric(int id, int metric)
     {
         Ensure(true);
-        if (!_dom.ComposedConnected(id)) return 0;
+        if (!InViewportTree(id)) return 0;
         if (id == _html) return metric switch
         {
             0 => ScrollY, 1 => _viewport.Height, 3 => ScrollX, 4 => _viewport.Width,
-            5 => Math.Max(_viewport.Width, _horizontalExtent ??= RightEdge(0, 0)), _ => Math.Max(_viewport.Height, ContentHeight)
+            5 => Math.Max(_viewport.Width, _horizontalExtent ??= RightEdge(_documentRoot, 0)), _ => Math.Max(_viewport.Height, ContentHeight)
         };
         if (!HasBox(id)) return 0;
         ref readonly var box = ref _boxes[id];
@@ -65,8 +65,8 @@ internal sealed partial class LayoutTree
 
     private bool HasBox(int id)
     {
-        if (!_dom.ComposedConnected(id)) return false;
-        for (int n = id; n > 0; n = _dom.FlatParent(n))
+        if (!InViewportTree(id)) return false;
+        for (int n = id; n > 0 && n != _documentRoot; n = _dom.FlatParent(n))
             if (_boxes[n].Style.Display == BoxDisplay.None) return false;
         return true;
     }
@@ -100,18 +100,18 @@ internal sealed partial class LayoutTree
     }
 
     internal bool ScrollElement(int id, float y) =>
-        ScrollElement(id, id == _html || id == 0 ? ScrollX : ScrollLeft(id), y);
+        ScrollElement(id, id == _html || id == _documentRoot ? ScrollX : ScrollLeft(id), y);
 
     internal bool ScrollElement(int id, float x, float y)
     {
         Ensure(true);
-        if (id == _html || id == 0)
+        if (id == _html || id == _documentRoot)
         {
             float oldX = ScrollX, oldY = ScrollY;
             Scroll(x,y);
             return oldX != ScrollX || oldY != ScrollY;
         }
-        if (!_dom.ComposedConnected(id)) return false;
+        if (!InViewportTree(id)) return false;
         if (_visibleOptions.TryGetValue(id, out var options) && SelectRows(id) is > 1 and var rows)
         {
             float row = float.IsFinite(y) ? y / Math.Max(16, _boxes[id].Style.LineHeight) : 0;
@@ -132,8 +132,8 @@ internal sealed partial class LayoutTree
     internal bool ScrollChain(int hit, float delta, float horizontal = 0, bool pages = false)
     {
         Ensure(true);
-        if (!_dom.ComposedConnected(hit)) return false;
-        for (int id = hit; id > 0 && id != _html; id = _dom.FlatParent(id))
+        if (!InViewportTree(hit)) return false;
+        for (int id = hit; id > 0 && id != _documentRoot && id != _html; id = _dom.FlatParent(id))
         {
             if (_visibleOptions.ContainsKey(id) && SelectRows(id) > 1)
             {
@@ -147,7 +147,7 @@ internal sealed partial class LayoutTree
             float dy = pages ? delta * port.Height * .875f : delta;
             if (ScrollElement(id, ScrollLeft(id) + dx, ScrollOffset(id) + dy)) return true;
         }
-        return ScrollElement(0, ScrollX + (pages ? horizontal * _viewport.Width * .875f : horizontal),
+        return ScrollElement(_documentRoot, ScrollX + (pages ? horizontal * _viewport.Width * .875f : horizontal),
             ScrollY + (pages ? delta * _viewport.Height * .875f : delta));
     }
 
@@ -155,16 +155,17 @@ internal sealed partial class LayoutTree
     {
         Ensure(true);
         if (id <= 0 || !HasBox(id)) return;
-        for (int p = id; p > 0;)
+        for (int p = id; p > 0 && p != _documentRoot;)
         {
             if (_boxes[p].Style.Fixed) return;
-            p = _boxes[p].Owner;
-            if (p == _html) p = 0;
-            if (p > 0 && _boxes[p].Style.Overflow < OverflowMode.Hidden) continue;
-            var port = p == 0 ? Screen : ScrollPort(p);
+            int owner = _boxes[p].Owner;
+            if (owner == p || owner < 0) return;
+            p = owner == _html ? _documentRoot : owner;
+            if (p != _documentRoot && _boxes[p].Style.Overflow < OverflowMode.Hidden) continue;
+            var port = p == _documentRoot ? Screen : ScrollPort(p);
             var target = Bounds(id);
             float delta = alignTop || target.Top < port.Top ? target.Top - port.Top : Math.Max(0, target.Bottom - port.Bottom);
-            if (delta != 0) ScrollElement(p, (p == 0 ? ScrollY : ScrollOffset(p)) + delta);
+            if (delta != 0) ScrollElement(p, (p == _documentRoot ? ScrollY : ScrollOffset(p)) + delta);
         }
     }
 }

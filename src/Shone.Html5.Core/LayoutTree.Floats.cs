@@ -10,23 +10,38 @@ internal sealed partial class LayoutTree
 
     // Keep float margin boxes separate from normal block advances. A float that
     // dropped to a later band need not push the following line down with it.
-    private struct Exclusions(float width)
+    private Exclusions? _floatScratch;
+
+    private sealed class Exclusions
     {
         private List<Edge>? _edges;
         private float _left, _right;
         private int _floatStart, _lineStart;
-        internal float LastTop { get; private set; }
-        internal readonly float Width = width;
-        internal readonly bool Active(float y) => y < Math.Max(_left, _right);
-        internal readonly float Clear(float y, FloatSide side) => side switch
+        private float _lastTop;
+        internal float LastTop => _lastTop - Y;
+        internal float X, Y, Width;
+        internal bool Reusable => _edges == null || _edges.Capacity <= 4096;
+        internal void Reset(float width)
         {
-            FloatSide.Left => Math.Max(y, _left), FloatSide.Right => Math.Max(y, _right),
-            FloatSide.Both => Math.Max(y, Math.Max(_left, _right)), _ => y
+            X = Y = _left = _right = _lastTop = 0;
+            _floatStart = _lineStart = 0;
+            Width = width;
+            _edges?.Clear();
+        }
+        internal bool Active(float y) => _edges != null && y + Y < Math.Max(_left, _right);
+        internal float Clear(float y, FloatSide side) => side switch
+        {
+            FloatSide.Left => Math.Max(y, _left - Y), FloatSide.Right => Math.Max(y, _right - Y),
+            FloatSide.Both => Math.Max(y, Math.Max(_left, _right) - Y), _ => y
         };
 
         internal void Add(bool left, float x, float top, float bottom, float cursor)
         {
-            LastTop = top;
+            x += X;
+            top += Y;
+            bottom += Y;
+            cursor += Y;
+            _lastTop = top;
             if (bottom <= top) return;
             _edges ??= [];
             if (cursor >= Math.Max(_left, _right))
@@ -51,16 +66,16 @@ internal sealed partial class LayoutTree
             while (Active(y))
             {
                 float left = 0, right = Width, next = float.PositiveInfinity;
-                while (first < _edges!.Count && _edges[first].Bottom <= y) first++;
+                while (first < _edges!.Count && _edges[first].Bottom <= y + Y) first++;
                 for (int i = first; i < _edges.Count; i++)
                 {
                     if (--work < 0) throw new InvalidOperationException("Float exclusion budget exceeded.");
                     var edge = _edges[i];
-                    if (edge.Bottom <= y) continue;
-                    if (edge.Top > y) { next = Math.Min(next, edge.Top); break; }
-                    if (edge.Left) left = Math.Max(left, edge.X);
-                    else right = Math.Min(right, edge.X);
-                    next = Math.Min(next, edge.Bottom);
+                    if (edge.Bottom <= y + Y) continue;
+                    if (edge.Top > y + Y) { next = Math.Min(next, edge.Top - Y); break; }
+                    if (edge.Left) left = Math.Max(left, edge.X - X);
+                    else right = Math.Min(right, edge.X - X);
+                    next = Math.Min(next, edge.Bottom - Y);
                 }
                 if (right - left >= required || (left == 0 && right == Width)) return new(left, right, next);
                 y = next;
@@ -69,38 +84,7 @@ internal sealed partial class LayoutTree
         }
     }
 
-    private bool CanWrap(int id)
-    {
-        if (_boxes[id].Complex || _dom.FlatFirst(id) < 0) return false;
-        for (int n = _dom.FlatFirst(id); n >= 0; n = _dom.FlatNext(n))
-            if (_boxes[n].Style.Display >= BoxDisplay.Block) return false;
-        return true;
-    }
-
-    // A normal block background extends beneath floats. Narrow its line boxes,
-    // not the block itself. Rebuild when the surrounding exclusions change.
-    private void WrapBlock(int id, float width, float height, Exclusions floats, float top)
-    {
-        ref var b = ref _boxes[id];
-        ref readonly var s = ref b.Style;
-        b.Measured = b.Wrapped = true;
-        b.Dirty = false;
-        b.Available = width;
-        b.AvailableHeight = height;
-        b.DeferredExtent = 0;
-        _layouts++;
-        float px = s.PaddingLeft + s.PaddingRight, py = s.PaddingTop + s.PaddingBottom;
-        float inner = Math.Max(0, s.WidthSize.Resolve(width) is float w ? w - (s.BorderBox ? px : 0) : width - px - s.MarginLeft - s.MarginRight);
-        var flow = StartFragments(id);
-        float y = 0;
-        InlineAroundFloats(id, _dom.FlatFirst(id), -1, flow, ref floats, ref y, height, false,
-            s.MarginLeft + s.PaddingLeft, top + s.MarginTop + s.PaddingTop, inner);
-        float used = s.HeightSize.Resolve(height) is float h ? Math.Max(0, h - (s.BorderBox ? py : 0)) : y;
-        FinishFragments(flow, y, used);
-        b.Local = new Rect(s.MarginLeft, s.MarginTop, inner + px, used + py);
-    }
-
-    private void InlineAroundFloats(int owner, int first, int end, FragmentFlow flow, ref Exclusions floats,
+    private void InlineAroundFloats(int owner, int first, int end, FragmentFlow flow, Exclusions floats,
         ref float y, float height, bool columns, float dx = 0, float dy = 0, float? contentWidth = null)
     {
         ref readonly var style = ref _boxes[owner].Style;

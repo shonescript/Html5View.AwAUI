@@ -37,8 +37,8 @@ internal sealed partial class LayoutTree
     {
         float middle = r.Height - edges.Top - edges.Bottom;
         Fill(dc, new Rect(r.Left, r.Top, r.Width, edges.Top), edges.Ink);
-        Fill(dc, new Rect(r.Left, r.Bottom - edges.Bottom, r.Width, edges.Bottom), edges.Ink);
-        Fill(dc, new Rect(r.Left, r.Top + edges.Top, edges.Left, middle), edges.Ink);
-        Fill(dc, new Rect(r.Right - edges.Right, r.Top + edges.Top, edges.Right, middle), edges.Ink);
+        Fill(dc, new Rect(r.Left, r.Bottom - edges.Bottom, r.Width, edges.Bottom), edges.BottomInk);
+        Fill(dc, new Rect(r.Left, r.Top + edges.Top, edges.Left, middle), edges.LeftInk);
+        Fill(dc, new Rect(r.Right - edges.Right, r.Top + edges.Top, edges.Right, middle), edges.RightInk);
     }
 }

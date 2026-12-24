@@ -4,17 +4,21 @@ namespace Shone.Html5;
 
 internal sealed partial class PageScript
 {
-    private int ScheduleTimer(JsValue callback, int delay, bool repeat)
+    private static readonly TimeSpan TaskSlice = TimeSpan.FromMilliseconds(8);
+
+    private int ScheduleTimer(JsValue callback, int delay, bool repeat, bool internalTask = false)
     {
         if (!callback.IsFunction) throw new ArgumentException("Expected a timer callback.");
-        int handle = _tasks.Schedule(_now, delay, repeat, JsFunction.FromValue(_engine!, callback));
-        RequestTaskWake();
+        double? previous = _tasks.NextDue;
+        int handle = _tasks.Schedule(_now, delay, repeat, JsFunction.FromValue(_engine!, callback), internalTask);
+        if (previous != _tasks.NextDue) RequestTaskWake();
         return handle;
     }
 
-    private void ClearTimer(int handle)
+    private void ClearTimer(int handle, bool internalTask = false)
     {
-        if (_tasks.Cancel(handle)) RequestTaskWake();
+        double? previous = _tasks.NextDue;
+        if (_tasks.Cancel(handle, internalTask) && previous != _tasks.NextDue) RequestTaskWake();
     }
 
     // Queue a Jaunt job, not a second host microtask loop. Ignore the callback's return

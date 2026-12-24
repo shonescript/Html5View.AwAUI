@@ -205,6 +205,8 @@ internal sealed partial class LayoutTree
             float padding = s.PaddingLeft + s.PaddingRight, margins = s.MarginLeft + s.MarginRight;
             float preferred = FlexDimension(s.WidthSize, null, padding, s.BorderBox) ?? item.MaxContent - margins;
             float minimum = Math.Min(preferred, item.MinContent - margins);
+            if (s.WidthSize.Unit == SizeUnit.MinContent) preferred = minimum;
+            if (s.WidthSize.Unit == SizeUnit.MaxContent) minimum = preferred;
             if (!flex.Column && item.Style.Flex is { Shrink: 0 } child)
             {
                 var basis = child.Basis.Pixels(s.FontSize);
@@ -285,11 +287,11 @@ internal sealed partial class LayoutTree
         {
             float px = s.PaddingLeft + s.PaddingRight, margins = s.MarginLeft + s.MarginRight;
             float? cross = FlexDimension(s.WidthSize, width, px, s.BorderBox);
-            bool stretch = FlexAlignment(s, parent, true) == GridAlign.Stretch && parent.Flex?.Wrap == FlexWrap.NoWrap;
+            bool stretch = s.WidthSize.Unit == SizeUnit.Auto && FlexAlignment(s, parent, true) == GridAlign.Stretch && parent.Flex?.Wrap == FlexWrap.NoWrap;
             if (cross == null && !stretch)
             {
                 if (!intrinsic) GridIntrinsic(ref item, s);
-                cross = Math.Clamp(width, item.MinContent, item.MaxContent) - margins;
+                cross = IntrinsicWidth(s.WidthSize.Unit, item.MinContent, item.MaxContent, width) - margins;
             }
             item.Width = FlexClampCross(s, true, cross ?? width - margins, width);
             m.Cross = item.Width;
@@ -310,6 +312,8 @@ internal sealed partial class LayoutTree
             if (!intrinsic) GridIntrinsic(ref item, s with { WidthSize = default });
             minContent = item.MinContent - m.Margin;
             maxContent = item.MaxContent - m.Margin;
+            if (basis.Unit == GridUnit.Auto && !flex.Content && s.WidthSize.Unit is SizeUnit.MinContent or SizeUnit.MaxContent or SizeUnit.FitContent)
+                declared = IntrinsicWidth(s.WidthSize.Unit, minContent, maxContent, width - m.Margin);
         }
         m.Basis = declared ?? (basis.Unit == GridUnit.MinContent ? minContent : maxContent);
         float autoMin = automatic ? Math.Min(minContent, preferred ?? float.PositiveInfinity) : 0;

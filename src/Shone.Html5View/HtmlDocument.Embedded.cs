@@ -4,23 +4,109 @@ using AwAUI.Text;
 
 namespace Shone.Html5;
 
-public sealed record HtmlFrameRequest(Uri Address);
+public sealed record HtmlFrameRequest(Uri Address)
+{
+    /// <summary>Cancelled when this frame is superseded or detached. Complete on the document owner thread.</summary>
+    public CancellationToken Cancellation { get; internal init; }
+}
 
 public sealed partial class HtmlDocument
 {
     private PageChannels? _channels;
-    private PageChannels Channels => _channels ??= new(_dom,Request,id=>_layout?.ChangedPixels(id));
+    private PageChannels Channels => _channels ??= new(_dom,Request,id=>_layout?.ChangedPixels(id))
+    {
+        VideoSizeChanged=(id,size)=>_layout?.VideoSize(id,size)
+    };
     private TextEngine? _embeddedText;
     private bool _embeddedDirty = true;
     private int _depth;
+    private readonly int _frameRoot;
+    private readonly HtmlDocument? _frameParent;
+    private HtmlDocument(HtmlDocument parent, int root)
+    {
+        _dom = parent._dom;
+        _frameParent = parent;
+        _frameRoot = root;
+    }
+
+    // Same-origin blank frames use the document that the script sees. Its
+    // nodes are in the parent's arena, with an independent viewport and CSS.
+    private LayoutTree? BlankLayout(int root)
+    {
+        int id = _dom.FrameForDocument(root);
+        if (id < 0 || _embeddedText == null || _disposed) return null;
+        if (!_children.TryGetValue(id,out var frame) || !CurrentFrame(id,frame))
+        {
+            if (frame != null) RemoveFrame(id,frame);
+            _budget ??= new();
+            if (_budget.Count >= 16) return null;
+            frame = new(_dom.Attribute(id,"src"), null);
+            _children.Add(id,frame);
+            _budget.Count++;
+            frame.Child = ChildDocument("",id);
+        }
+        var rect = Tree.Geometry(id);
+        if (rect.IsEmpty || frame.Child is not { } child || child._frameRoot != root) return null;
+        child.Layout(_embeddedText,rect.Size,Tree.Dpr);
+        return child.Tree;
+    }
+
+    private void ChildScrolled(int id)
+    {
+        if (_dom.FrameForDocument(_frameRoot) < 0) return;
+        _frameParent?._script?.QueueScroll(id == 0 ? _frameRoot : id);
+        Request();
+    }
+
+    private void ChildSheetChanged(int root)
+    {
+        if (root <= 0 || _dom.Tag(root) != "#document") return;
+        ChildChanged(root, DomChange.Children, null);
+        Request();
+    }
+
+    private void ChildChanged(int id,DomChange kind,string? name)
+    {
+        if (_children.Count == 0 || _dom.Connected(id)) return;
+        int root = _dom.Tag(id) == "#document" ? id : _dom.DocumentOwner(id);
+        if (_children.GetValueOrDefault(_dom.FrameForDocument(root)) is { Invalid:false, Child:{ } child } &&
+            child._frameRoot == root)
+        {
+            child._layout?.FrameChanged(id,kind,name);
+            child.Request();
+        }
+    }
     private sealed class FrameBudget { internal int Count; }
     private FrameBudget? _budget;
     private sealed class Frame(string? source,string? inline)
     {
         internal readonly string? Source=source, Inline=inline;
         internal HtmlFrameRequest? Request;
+        private CancellationTokenSource? _pending;
         internal HtmlDocument? Child;
         internal bool Invalid, Notified;
+
+        internal HtmlFrameRequest Begin(Uri address)
+        {
+            _pending=new();
+            return Request=new(address){Cancellation=_pending.Token};
+        }
+
+        internal void End(bool cancel)
+        {
+            Request=null;
+            if (_pending is not { } pending) return;
+            _pending=null;
+            if (cancel) _=CancelAsync(pending);
+            else pending.Dispose();
+        }
+
+        private static async Task CancelAsync(CancellationTokenSource pending)
+        {
+            try { await pending.CancelAsync().ConfigureAwait(false); }
+            catch (AggregateException) { /* A retired frame cannot be resumed by a provider. */ }
+            finally { pending.Dispose(); }
+        }
     }
     private readonly Dictionary<int,Frame> _children=[];
     public event Action<HtmlFrameRequest>? FrameRequested;
@@ -32,7 +118,9 @@ public sealed partial class HtmlDocument
         if(Initialized)throw new InvalidOperationException("Configure sockets before layout.");
         Channels.Socket=handler??throw new ArgumentNullException(nameof(handler));
     }
-    /// <summary>Host approval and platform playback for each source. Never inherited by child documents.</summary>
+    /// <summary>Host approval and platform playback for each untrusted source. Return null for
+    /// unapproved assets. The host enforces authorization, response and container limits, and
+    /// cancellation of pending work on disposal. Never inherited by child documents.</summary>
     public void SetMediaHandler(Func<HtmlMediaSession,IHtmlMediaPlayer?> handler)
     {
         Check();
@@ -44,30 +132,51 @@ public sealed partial class HtmlDocument
     public HtmlDocument? FrameDocument(string elementId)
     {
         Check();
-        return _children.GetValueOrDefault(Find(elementId))?.Child;
+        return _children.GetValueOrDefault(Find(elementId)) is { Invalid:false } frame ? frame.Child : null;
     }
     public bool CompleteFrame(HtmlFrameRequest token,string html)
+    {
+        ArgumentNullException.ThrowIfNull(html);
+        return SettleFrame(token,html);
+    }
+
+    /// <summary>Reject a pending frame on the owner thread and queue its error event.</summary>
+    public bool FailFrame(HtmlFrameRequest token) => SettleFrame(token,null);
+
+    private bool SettleFrame(HtmlFrameRequest token,string? html)
     {
         if(_disposed)return false;
         Check();
         ArgumentNullException.ThrowIfNull(token);
-        ArgumentNullException.ThrowIfNull(html);
         foreach(var (id,frame) in _children)
         {
             if(!ReferenceEquals(token,frame.Request)||!CurrentFrame(id,frame))continue;
-            frame.Request=null;
-            if(html.Length>262144)return false;
-            frame.Child=ChildDocument(html,id);
+            frame.End(cancel:false);
+            if(html is {Length:<=262144})
+            {
+                try
+                {
+                    frame.Child=ChildDocument(html,id);
+                    frame.Child.Address=token.Address;
+                }
+                catch(InvalidOperationException)
+                {
+                    frame.Child?.Dispose();
+                    frame.Child=null;
+                }
+            }
+            if(frame.Child==null)_script?.FrameEvent(id,false);
             Tree.ChangedPixels(id);
             Request();
-            return true;
+            return html==null||frame.Child!=null;
         }
         return false;
     }
 
     private HtmlDocument ChildDocument(string html,int id)
     {
-        var child=Parse(html);
+        var child = _trusted && _dom.IsBlankFrame(id) && _dom.FrameRoot(id) is > 0 and var root
+            ? new HtmlDocument(this,root) : Parse(html);
         child._depth=_depth+1;
         child._budget=_budget;
         child.Attach(()=>{ Tree.ChangedPixels(id); Request(); });
@@ -77,6 +186,7 @@ public sealed partial class HtmlDocument
         _dom.Attribute(id,"srcdoc")==frame.Inline&&_dom.Attribute(id,"src")==frame.Source;
     private void RemoveFrame(int id,Frame frame)
     {
+        frame.End(cancel:true);
         _script?.FrameEvent(id,null);
         _children.Remove(id);
         _budget!.Count--;
@@ -89,9 +199,9 @@ public sealed partial class HtmlDocument
         foreach(var (node,frame) in _children)
         {
             if(name!=null && id!=node)continue;
-            if(CurrentFrame(node,frame))continue;
+            if(name!="sandbox" && CurrentFrame(node,frame))continue;
             frame.Invalid=true;
-            frame.Request=null;
+            frame.End(cancel:true);
             _script?.FrameEvent(node,null);
         }
     }
@@ -104,6 +214,7 @@ public sealed partial class HtmlDocument
     private void UpdateEmbedded(TextEngine text)
     {
         _embeddedText=text;
+        _channels?.UpdatePresentation(Tree);
         if(_depth>=4||!_dom.HasFrames)return;
         if(_embeddedDirty)
         {
@@ -117,14 +228,26 @@ public sealed partial class HtmlDocument
                 var frame=new Frame(_dom.Attribute(id,"src"),_dom.Attribute(id,"srcdoc"));
                 _children.Add(id,frame);
                 _budget.Count++;
-                if(frame.Inline!=null||string.IsNullOrEmpty(frame.Source)||frame.Source=="about:blank")
+                if(frame.Inline!=null||string.IsNullOrWhiteSpace(frame.Source)||string.Equals(frame.Source.Trim(),"about:blank",StringComparison.OrdinalIgnoreCase))
                 {
-                    if(frame.Inline is not {Length:>262144})frame.Child=ChildDocument(frame.Inline??"",id);
+                    if(frame.Inline is not {Length:>262144})
+                    {
+                        try{frame.Child=ChildDocument(frame.Inline??"",id);}
+                        catch(InvalidOperationException){ /* Invalid child markup must not retire its parent. */ }
+                    }
                 }
                 else if(FrameRequested!=null && frame.Source.Length<=8192 && !frame.Source.Any(char.IsControl) &&
-                    Uri.TryCreate(frame.Source,UriKind.Absolute,out var address)&&address.Scheme is "http" or "https"&&
-                    address.UserInfo.Length==0&&address.Host.Length>0)
-                    FrameRequested(frame.Request=new(address));
+                    TryNavigationAddress(frame.Source,out var address))
+                {
+                    _script?.FrameLoading(id);
+                    var request=frame.Begin(address);
+                    try{FrameRequested(request);}
+                    catch(Exception error) when(error is not OutOfMemoryException)
+                    {
+                        if(ReferenceEquals(frame.Request,request))FailFrame(request);
+                    }
+                    if(frame.Invalid)continue;
+                }
                 if(frame.Child==null&&frame.Request==null)_script?.FrameEvent(id,false);
             }
         }
@@ -132,13 +255,14 @@ public sealed partial class HtmlDocument
         {
             if(frame.Invalid||frame.Child is not {} child)continue;
             var rect=Tree.Geometry(id);
-            if(rect.IsEmpty)continue;
-            child.Layout(text,rect.Size,Tree.Dpr);
+            child.SetMediaPreferences(_reducedMotion, _darkScheme);
+            if(!rect.IsEmpty)child.Layout(text,rect.Size,Tree.Dpr);
             if(!frame.Notified)
             {
                 frame.Notified=true;
                 _script?.FrameEvent(id,true);
             }
+            if(rect.IsEmpty)continue;
             if(child.NeedsFrame)
             {
                 child.AdvanceFrame(PageTime);
@@ -153,7 +277,7 @@ public sealed partial class HtmlDocument
         if(bounds.IsEmpty)return;
         if(_dom.Tag(id)=="video")
         {
-            if(_channels?.Video(id) is {} image)dc.DrawImage(image,bounds);
+            Tree.PaintVideo(id,dc,bounds,_channels?.PresentVideo(id));
             return;
         }
         if(_children.GetValueOrDefault(id) is not {Invalid:false,Child:{Initialized:true} child})return;
@@ -169,8 +293,10 @@ public sealed partial class HtmlDocument
     private void ReleaseEmbedded()
     {
         foreach(var (id,frame) in _children)RemoveFrame(id,frame);
+        if (_frameRoot == 0) _dom.RetireAllFrames();
         _embeddedDirty=true;
-        _channels?.Dispose();
+        if(_disposed)_channels?.Dispose();
+        else _channels?.Suspend();
         if(_disposed){_channels=null;FrameRequested=null;_embeddedText=null;}
     }
 }

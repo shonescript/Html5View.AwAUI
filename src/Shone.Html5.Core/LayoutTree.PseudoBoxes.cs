@@ -1,0 +1,162 @@
+using AwAUI;
+using AwAUI.Graphics;
+using System.Numerics;
+
+namespace Shone.Html5;
+
+internal sealed partial class LayoutTree
+{
+    private sealed class PseudoBox
+    {
+        internal BoxStyle Style;
+        internal Playback? Playback;
+    }
+
+    private readonly Dictionary<(int Id, bool Before), PseudoBox> _generatedBoxes = [];
+    private int _activePseudos;
+
+    // Empty generated boxes have no text run or DOM node. Keep their geometry
+    // local to the owner, and sample their effects on the document's clock.
+    private void ResolvePseudoBox(CssCascade css, int id, bool before)
+    {
+        var key = (id, before);
+        _generatedBoxes.TryGetValue(key, out var pseudo);
+        ref readonly var owner = ref _boxes[id].Style;
+        BoxStyle style = default;
+        if (owner.Display != BoxDisplay.None && css.HasPseudoRules && css.PseudoContent(id, before) == "")
+            style = css.PseudoStyle(id, before, owner, out _, out _);
+        if (pseudo?.Playback is { Done: false }) _activePseudos--;
+        if (style.Display == BoxDisplay.None || Position(style) != BoxPosition.Absolute && style.Motion?.Path == null)
+        {
+            if (_generatedBoxes.Remove(key)) _fullDamage = true;
+            return;
+        }
+        if (pseudo == null)
+        {
+            if (_generatedBoxes.Count >= 4096) return;
+            _generatedBoxes.Add(key, pseudo = new());
+        }
+        if (style.Animation != null && (pseudo.Playback != null || _activePseudos < MaxTransitions))
+        {
+            var playback = pseudo.Playback ??= new();
+            playback.Sync(style, _transitionTime, ref _animationSerial);
+            style = playback.Sample(_transitionTime);
+            if (!playback.Done) _activePseudos++;
+        }
+        else pseudo.Playback = null;
+        if (pseudo.Style != style) _fullDamage = true;
+        pseudo.Style = style;
+    }
+
+    private bool AdvancePseudoBoxes(double timestamp)
+    {
+        if (_activePseudos == 0) return false;
+        bool changed = false;
+        _activePseudos = 0;
+        foreach (var (key, box) in _generatedBoxes)
+        {
+            if (!InViewportTree(key.Id)) { _generatedBoxes.Remove(key); continue; }
+            if (box.Playback is not { Done: false } playback) continue;
+            var next = playback.Sample(timestamp);
+            if (!playback.Done) _activePseudos++;
+            changed |= next != box.Style;
+            box.Style = next;
+        }
+        return changed;
+    }
+
+    private static Rect PseudoRect(in BoxStyle style, Rect container)
+    {
+        float? left = style.Flow?.Left.Resolve(container.Width), right = style.Flow?.Right.Resolve(container.Width);
+        float? top = style.Flow?.Top.Resolve(container.Height), bottom = style.Flow?.Bottom.Resolve(container.Height);
+        float px = style.PaddingLeft + style.PaddingRight, py = style.PaddingTop + style.PaddingBottom;
+        float width = Math.Max(px, style.WidthSize.Resolve(container.Width) + (style.BorderBox ? 0 : px) ??
+            container.Width - left - right - style.MarginLeft - style.MarginRight ?? px);
+        float height = Math.Max(py, style.HeightSize.Resolve(container.Height) + (style.BorderBox ? 0 : py) ??
+            container.Height - top - bottom - style.MarginTop - style.MarginBottom ?? py);
+        float x = (left ?? container.Width - right - width ?? 0) + style.MarginLeft;
+        float y = (top ?? container.Height - bottom - height ?? 0) + style.MarginTop;
+        return new(container.X + x + style.TranslateX + style.TranslateXFraction * width,
+            container.Y + y + style.TranslateY + style.TranslateYFraction * height, width, height);
+    }
+
+    private bool ContainsPseudo(int id, bool before, Rect reference, Point point)
+    {
+        if (!_generatedBoxes.TryGetValue((id, before), out var pseudo)) return false;
+        ref readonly var s = ref pseudo.Style;
+        if (s.IgnorePointer || s.Invisible) return false;
+        reference = reference.Offset(-ScrollLeft(id), -ScrollOffset(id));
+        var rect = PseudoRect(s, reference);
+        var matrix = BoxMatrix(s, rect);
+        if (s.Motion?.Path != null) matrix *= PathMatrix(s, rect, reference, _boxes[id].Style.Radius);
+        return InversePoint(matrix, ref point) && CssClip.Contains(CssMotion.RoundBox(rect, s.Radius), point) &&
+            (s.ClipPath == null || s.ClipPath.Contains(rect, point));
+    }
+
+    private void PaintPseudoBox(DrawingContext dc, int id, bool before, Rect reference, Rect clip)
+    {
+        if (_generatedBoxes.Count == 0 || !_generatedBoxes.TryGetValue((id,before), out var pseudo)) return;
+        ref readonly var s = ref pseudo.Style;
+        if (s.Opacity <= 0 || s.Invisible) return;
+        reference = reference.Offset(-ScrollLeft(id), -ScrollOffset(id));
+        var rect = PseudoRect(s, reference);
+        if (rect.IsEmpty || !rect.IsFinite) return;
+        var matrix = BoxMatrix(s, rect);
+        if (s.Motion?.Path != null) matrix *= PathMatrix(s, rect, reference, _boxes[id].Style.Radius);
+        if (!Matrix3x2.Invert(matrix, out _) || !(s.Filter?.Inflate(rect) ?? rect).TransformBounds(matrix).Intersects(clip)) return;
+        Flush(dc);
+        dc.Save();
+        try
+        {
+            dc.Transform(matrix);
+            if (s.ClipPath != null)
+            {
+                var shape = s.ClipPath.Resolve(rect);
+                if (shape.Rect.IsEmpty) return;
+                dc.ClipRoundRect(shape);
+            }
+            bool layer = s.Filter != null || s.Opacity < 1 || s.Mask != null;
+            if (layer) dc.PushLayer(new LayerOptions(s.Opacity, BlendMode.SrcOver, rect, s.Mask == null ? s.Filter : null));
+            if (s.Mask != null && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, rect, s.Filter));
+            var rounded = CssMotion.RoundBox(rect, s.Radius);
+            if (!s.Background.IsTransparent) dc.FillRoundRect(rounded, s.Background);
+            if (s.Image != null) dc.FillRoundRect(rounded, new Paint(s.Image.BrushFor(rect)));
+            if (s.Flow?.Edges != null) PaintStyledBorder(dc, rect, s, s.Flow.Edges);
+            Flush(dc);
+            if (s.Mask != null)
+            {
+                if (s.Filter != null) dc.PopLayer();
+                dc.FillRect(rect, new Paint(s.Mask.BrushFor(rect), BlendMode.DstIn));
+            }
+            if (layer) dc.PopLayer();
+            _paintedBottom = float.PositiveInfinity;
+        }
+        finally { dc.Restore(); }
+    }
+
+    private void PaintStyledBorder(DrawingContext dc, Rect rect, in BoxStyle style, BoxEdges edges)
+    {
+        if (style.Radius.Unit == SizeUnit.Auto) { PaintBorder(dc, rect, edges); return; }
+        var shape = CssMotion.RoundBox(rect, style.Radius);
+        Flush(dc);
+        if (edges.Top == edges.Right && edges.Top == edges.Bottom && edges.Top == edges.Left &&
+            edges.Ink == edges.RightInk && edges.Ink == edges.BottomInk && edges.Ink == edges.LeftInk)
+        {
+            if (edges.Top > 0) dc.StrokeRoundRect(shape.Inflate(-edges.Top / 2), edges.Ink, new Stroke(edges.Top));
+            return;
+        }
+        void Side(float width, Color color, Rect limit)
+        {
+            if (width <= 0 || color.IsTransparent) return;
+            dc.Save();
+            dc.ClipRect(limit);
+            dc.StrokeRoundRect(shape.Inflate(-width / 2), color, new Stroke(width));
+            dc.Restore();
+        }
+        float w = rect.Width / 2, h = rect.Height / 2;
+        Side(edges.Top, edges.Ink, new(rect.X, rect.Y, rect.Width, h));
+        Side(edges.Bottom, edges.BottomInk, new(rect.X, rect.Y + h, rect.Width, h));
+        Side(edges.Left, edges.LeftInk, new(rect.X, rect.Y, w, rect.Height));
+        Side(edges.Right, edges.RightInk, new(rect.X + w, rect.Y, w, rect.Height));
+    }
+}

@@ -2,20 +2,34 @@ namespace Shone.Html5;
 
 internal sealed partial class LayoutTree
 {
-    private readonly Dictionary<int,(float Alpha,float X,float Y)> _webEffects = [];
+    private readonly Dictionary<int,(float Alpha,float Underlying,CssTransform? From,CssTransform? To,float Amount)> _webEffects = [];
+    private readonly Dictionary<string,CssTransform> _webMatrices = new(StringComparer.Ordinal);
 
-    internal void WebEffect(int id, float alpha, float x, float y)
+    internal bool ValidTransform(string text)
+    {
+        if (text.Length is 0 or > 512) return false;
+        if (_webMatrices.ContainsKey(text)) return true;
+        if (!CssCascade.ParseTransform(text.Trim().ToLowerInvariant(), out var transform)) return false;
+        if (_webMatrices.Count >= 1024) _webMatrices.Clear();
+        _webMatrices[text] = transform;
+        return true;
+    }
+
+    internal void WebEffect(int id, float alpha, string from, string to, float amount, float underlying)
     {
         if (!_dom.IsElement(id)) return;
-        if (float.IsNaN(alpha) && float.IsNaN(x))
+        if (float.IsNaN(alpha) && from.Length == 0 && to.Length == 0)
         {
             if (!_webEffects.Remove(id)) return;
         }
         else
         {
             if (_webEffects.Count >= 1024 && !_webEffects.ContainsKey(id)) throw new InvalidOperationException("Animation budget exceeded.");
-            if (_webEffects.TryGetValue(id,out var old) && old.Equals((alpha,x,y))) return;
-            _webEffects[id] = (alpha,x,y);
+            CssTransform? start = ValidTransform(from) ? _webMatrices[from] : null;
+            CssTransform? end = ValidTransform(to) ? _webMatrices[to] : null;
+            if (!float.IsFinite(amount) || !float.IsFinite(underlying)) return;
+            if (_webEffects.TryGetValue(id,out var old) && old.Equals((alpha,underlying,start,end,amount))) return;
+            _webEffects[id] = (alpha,underlying,start,end,amount);
         }
         if (_dom.ComposedConnected(id)) _style.Add(id);
     }
@@ -23,14 +37,13 @@ internal sealed partial class LayoutTree
     private BoxStyle ApplyWebEffect(int id, BoxStyle style)
     {
         if (_webEffects.Count==0 || !_webEffects.TryGetValue(id,out var value)) return style;
+        bool transform = !style.ImportantTransform && (value.From.HasValue || value.To.HasValue);
         return style with
         {
-            Opacity = !style.ImportantOpacity && float.IsFinite(value.Alpha) ? Math.Clamp(value.Alpha,0,1) : style.Opacity,
-            TranslateX = !style.ImportantTransform && float.IsFinite(value.X) ? Math.Clamp(value.X,-1000000,1000000) : style.TranslateX,
-            HasTransform = style.HasTransform || !style.ImportantTransform && float.IsFinite(value.X),
-            TranslateXFraction = !style.ImportantTransform && float.IsFinite(value.X) ? 0 : style.TranslateXFraction,
-            TranslateYFraction = !style.ImportantTransform && float.IsFinite(value.Y) ? 0 : style.TranslateYFraction,
-            TranslateY = !style.ImportantTransform && float.IsFinite(value.Y) ? Math.Clamp(value.Y,-1000000,1000000) : style.TranslateY
+            Opacity = !style.ImportantOpacity && float.IsFinite(value.Alpha) ?
+                Math.Clamp(value.Alpha + value.Underlying * style.Opacity,0,1) : style.Opacity,
+            HasTransform = style.HasTransform || transform,
+            Transform = transform ? CssTransform.Interpolate(value.From ?? style.Transform, value.To ?? style.Transform, value.Amount) : style.Transform
         };
     }
 }
@@ -61,7 +74,7 @@ internal sealed partial class PageScript
             constructor(row){
               super();this._row=row;
               this.animationName=row[2];this.timeline=timeline;
-              this.effect={target:node(row[1]),getTiming:()=>this._timing(),
+              this.effect={target:node(row[1]),pseudoElement:row[11]||null,getTiming:()=>this._timing(),
                 getComputedTiming:()=>timingAt(this._timing(),this.currentTime)};
             }
             _timing(){
@@ -89,11 +102,10 @@ internal sealed partial class PageScript
             return {...timing,activeDuration,endTime,localTime,progress,currentIteration};
           }
           function keyPosition(text){
-            if(text===undefined)return [NaN,NaN];
-            if(text==='none')return [0,0];
-            const m=/^translate([XY]?)\(\s*(-?[\d.]+)(?:px)?(?:\s*,\s*(-?[\d.]+)(?:px)?)?\s*\)$/i.exec(String(text));
-            if(!m||!Number.isFinite(+m[2])||!Number.isFinite(+(m[3]??0)))throw new TypeError('Expected a translation');
-            return m[1].toLowerCase()==='y'?[0,+m[2]]:[+m[2],+(m[3]??0)];
+            if(text===undefined)return '';
+            const value=String(text);
+            if(!host.validTransform(value))throw new TypeError('Invalid transform');
+            return value;
           }
           class KeyframeEffect {
             constructor(target,frames,options={}){
@@ -107,15 +119,27 @@ internal sealed partial class PageScript
               this.target=target;
               this._timing=Object.freeze({duration:+duration,delay:+delay,iterations:+iterations,direction,fill,easing});
               if(!Array.isArray(frames)){
-                const a=frames.opacity??[],b=frames.transform??[];
-                const n=Math.max(a.length,b.length);
-                if(n>128)throw new RangeError('Too many frames');
-                frames=Array.from({length:n},(_,i)=>({opacity:a[i],transform:b[i]}));
+                const list=value=>value===undefined?[]:Array.isArray(value)?value:[value];
+                const entries=new Map();
+                for(const key of ['opacity','transform']){
+                  const values=list(frames[key]);
+                  if(values.length>128)throw new RangeError('Too many frames');
+                  values.forEach((value,i)=>{
+                    const t=values.length===1?1:i/(values.length-1);
+                    if(!entries.has(t))entries.set(t,{});
+                    entries.get(t)[key]=value;
+                  });
+                }
+                const offsets=list(frames.offset),easings=list(frames.easing);
+                frames=Array.from(entries.keys()).sort((a,b)=>a-b).map((t,i)=>({
+                  ...entries.get(t),offset:offsets.length?offsets[i]:t,easing:easings[i%easings.length]
+                }));
               }
-              if(frames.length<2||frames.length>128)throw new TypeError('Expected 2 to 128 keyframes');
+              if(frames.length>128)throw new TypeError('Expected at most 128 keyframes');
               let previous=0;
               const offsets=frames.map(f=>f.offset==null?null:+f.offset);
-              offsets[0]??=0;offsets[offsets.length-1]??=1;
+              if(offsets.length>1)offsets[0]??=0;
+              if(offsets.length)offsets[offsets.length-1]??=1;
               for(let start=0,i=1;i<offsets.length;i++){
                 if(offsets[i]===null)continue;
                 for(let k=start+1;k<i;k++)offsets[k]=offsets[start]+(offsets[i]-offsets[start])*(k-start)/(i-start);
@@ -126,17 +150,16 @@ internal sealed partial class PageScript
                 if(!host.validEase(curve))throw new TypeError('Invalid easing');
                 if(!(t>=previous&&t<=1)||f.opacity!==undefined&&!Number.isFinite(+f.opacity))throw new TypeError('Invalid keyframe');
                 previous=t;
-                return [t,+f.opacity,...keyPosition(f.transform),curve,f.offset??null];
+                return [t,+f.opacity,keyPosition(f.transform),curve,f.offset??null];
               });
               this._animation=null;
             }
             getTiming(){return {...this._timing}}
             getKeyframes(){
               return this._frames.map(f=>{
-                const frame={offset:f[5],computedOffset:f[0],composite:'auto',easing:f[4]};
+                const frame={offset:f[4],computedOffset:f[0],composite:'auto',easing:f[3]};
                 if(Number.isFinite(f[1]))frame.opacity=f[1];
-                if(Number.isFinite(f[2])||Number.isFinite(f[3]))
-                  frame.transform=`translate(${Number.isFinite(f[2])?f[2]:0}px, ${Number.isFinite(f[3])?f[3]:0}px)`;
+                if(f[2])frame.transform=f[2];
                 return frame;
               });
             }
@@ -144,35 +167,43 @@ internal sealed partial class PageScript
             _sample(ms,output){
               const t=timingAt(this._timing,ms).progress;
               if(t===null)return null;
-              for(let k=1;k<=3;k++){
+              for(let k=1;k<=2;k++){
                 let from=null,to=null;
                 for(const frame of this._frames){
-                  if(!Number.isFinite(frame[k]))continue;
+                  if(k===1?!Number.isFinite(frame[k]):!frame[k])continue;
                   if(frame[0]<=t)from=frame;
                   else{to=frame;break}
                 }
-                if(!from||!to){output[k-1]=(from??to)?.[k]??NaN;continue}
-                let p=(t-from[0])/(to[0]-from[0]);
-                if(from[4]!=='linear')p=host.ease(from[4],p);
-                output[k-1]=from[k]+(to[k]-from[k])*p;
+                const start=from?.[0]??0,end=to?.[0]??1;
+                let p=end===start?0:(t-start)/(end-start);
+                if(from&&from[3]!=='linear')p=host.ease(from[3],p);
+                if(k===1){
+                  output[0]=from||to?(from?.[1]??0)*(1-p)+(to?.[1]??0)*p:NaN;
+                  output[4]=from?(to?0:p):1-p;
+                }
+                else{output[1]=from?.[2]??'';output[2]=to?.[2]??'';output[3]=p}
               }
               return output;
             }
           }
           function composite(target){
-            let alpha=NaN,x=NaN,y=NaN;
+            let alpha=NaN,underlying=1,from='',to='',p=0;
             for(const a of animations)if(a.effect.target===target&&a._sample){
-              if(Number.isFinite(a._sample[0]))alpha=a._sample[0];
-              if(Number.isFinite(a._sample[1])){x=a._sample[1];y=a._sample[2]}
+              if(Number.isFinite(a._sample[0])){
+                alpha=a._sample[0]+(Number.isFinite(alpha)?alpha*a._sample[4]:0);
+                underlying*=a._sample[4];
+              }
+              if(a._sample[1]||a._sample[2]){from=a._sample[1];to=a._sample[2];p=a._sample[3]}
             }
-            host.webEffect(idOf(target),alpha,x,y);
+            host.webEffect(idOf(target),alpha,from,to,p,underlying);
           }
           class Animation extends EventTarget {
             constructor(effect,clock=timeline){
               super();
               if(!(effect instanceof KeyframeEffect)||clock!==timeline)throw new TypeError('Unsupported animation');
               this.effect=effect;effect._animation=this;this.timeline=clock;this.playState='idle';this._time=null;this._rate=1;
-              this._values=[NaN,NaN,NaN];
+              this._values=[NaN,'','',0,1];
+              this.ready=Promise.resolve(this);this.pending=false;
               this._tick=()=>{this._frame=null;this._update()};
               this._promise();
             }
@@ -184,6 +215,7 @@ internal sealed partial class PageScript
             get currentTime(){return this.playState==='running'?this._time+(host.now()-this._origin)*this._rate:this._time}
             set currentTime(v){
               if(!Number.isFinite(+v))throw new TypeError('Invalid time');
+              if(this.playState==='finished')this._promise();
               this._time=+v;this._origin=host.now();
               if(this.playState!=='running')this.playState='paused';
               this._update();
@@ -206,17 +238,24 @@ internal sealed partial class PageScript
             }
             play(){
               if(this.playState==='running')return;
+              if(this._rate<0&&!Number.isFinite(this._end)&&(this._time===null||this._time<=0))
+                throw new DOMException('Cannot rewind an infinite animation','InvalidStateError');
               if(this.playState==='finished')this._promise();
               if(this._time==null||this._rate>0&&this._time>=this._end||this._rate<0&&this._time<=0)
                 this._time=this._rate<0?this._end:0;
               this.playState='running';this._origin=host.now();this._update();
             }
             pause(){
+              if(this.playState==='finished')this._promise();
               this._time=this.currentTime??0;this.playState='paused';
               if(this._frame!=null)cancelAnimationFrame(this._frame);
               this._frame=null;this._update();
             }
-            reverse(){this.playbackRate=-this._rate;this.play()}
+            reverse(){
+              if(this._rate>0&&!Number.isFinite(this._end)&&(this.currentTime===null||this.currentTime<=0))
+                throw new DOMException('Cannot rewind an infinite animation','InvalidStateError');
+              this.playbackRate=-this._rate;this.play()
+            }
             finish(){
               if(!this._rate||this._rate>0&&!Number.isFinite(this._end))throw new DOMException('Cannot finish','InvalidStateError');
               if(this.playState==='finished')return;

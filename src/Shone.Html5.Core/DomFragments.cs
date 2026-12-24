@@ -21,7 +21,7 @@ internal sealed partial class DomTree
         return Tag(id);
     }
 
-    private int ChildWithTag(int parent, string tag)
+    internal int ChildWithTag(int parent, string tag)
     {
         for (int i = FirstChild(parent); i >= 0; i = NextSibling(i))
             if (Tag(i) == tag) return i;
@@ -134,6 +134,8 @@ internal sealed partial class DomTree
             return;
         }
         if (node.Attributes != null) Index(id, Attribute(id, "id"));
+        if (Scripting) TrackNamedElement(id, true);
+        if (node.Tag == "link" && !node.Svg) ResetStyleLink(id);
         if (node.Tag == "details") JoinGroup(id, opening: false);
         Attached?.Invoke(id);
         Changed?.Invoke(parent, DomChange.Children, null);

@@ -6,10 +6,20 @@ internal sealed partial class LayoutTree
     private readonly Dictionary<int, StyleTransition> _transitions = [];
     private double _transitionTime;
 
-    private readonly record struct StyleTransition(
-        double Start, float Duration, byte Properties, byte ConfiguredProperties,
+    private readonly record struct TransitionClock(double Start, float Duration, float Delay, CssEasing? Curve)
+    {
+        internal float Amount(double time, out bool done)
+        {
+            double elapsed = time - Start - Delay;
+            done = Curve == null || elapsed >= Duration;
+            if (done) return 1;
+            return elapsed < 0 ? 0 : Curve!.Evaluate((float)(elapsed / Duration));
+        }
+    }
+
+    private readonly record struct StyleTransition(TransitionClock Opacity, TransitionClock Transform,
         float FromOpacity, float ToOpacity,
-        float FromX, float ToX, float FromY, float ToY);
+        CssTransform FromTransform, CssTransform ToTransform, bool TargetHasTransform);
 
     private long _animationSerial;
     private sealed class Playback
@@ -30,32 +40,45 @@ internal sealed partial class LayoutTree
         internal void Sync(BoxStyle basis, double now, ref long serial)
         {
             Basis = basis;
-            int index = 0;
-            for (var a=basis.Animation;a!=null;a=a.Next,index++)
+            // Match duplicate names from the end. Move each surviving track into
+            // the matched suffix, keeping its clock, serial and paused time.
+            int unmatched = Tracks.Count;
+            Match(basis.Animation, now, ref serial, ref unmatched);
+            if (unmatched > 0) Tracks.RemoveRange(0, unmatched);
+        }
+
+        private void Match(CssAnimation? a, double now, ref long serial, ref int unmatched)
+        {
+            if (a == null) return;
+            Match(a.Next, now, ref serial, ref unmatched);
+            for (int i = unmatched - 1; i >= 0; i--)
             {
-                if (index == Tracks.Count) Tracks.Add(new(++serial,a,now));
-                else if (Tracks[index].Animation.Name != a.Name) Tracks[index] = new(++serial,a,now);
-                else
+                var track = Tracks[i];
+                if (track.Animation.Name != a.Name) continue;
+                if (a.Paused != track.Animation.Paused)
                 {
-                    var track = Tracks[index];
-                    if (a.Paused != track.Animation.Paused)
-                    {
-                        if (a.Paused) track.Frozen = now - track.Start;
-                        else track.Start = now - track.Frozen;
-                    }
-                    track.Animation = a;
+                    if (a.Paused) track.Frozen = now - track.Start;
+                    else track.Start = now - track.Frozen;
                 }
+                track.Animation = a;
+                if (i != --unmatched)
+                {
+                    Tracks.RemoveAt(i);
+                    Tracks.Insert(unmatched, track);
+                }
+                return;
             }
-            if (Tracks.Count>index) Tracks.RemoveRange(index,Tracks.Count-index);
+            Tracks.Insert(unmatched, new(++serial, a, now));
         }
 
         internal BoxStyle Sample(double now)
         {
             var result = Basis;
+            var channels = Basis.Animation!.Channels;
             Done = true;
             foreach (var track in Tracks)
             {
-                result = track.Animation.Sample(result,track.Time(now),out track.Finished);
+                result = track.Animation.Sample(result, ref channels, track.Time(now), out track.Finished);
                 if (!track.Finished && !track.Animation.Paused) Done = false;
             }
             return result;
@@ -67,27 +90,34 @@ internal sealed partial class LayoutTree
         Ensure(true);
         List<Jaunt.JsValue> items = [];
         foreach (var (id, playback) in _animations)
-        {
-            if (!_dom.ComposedConnected(id)) continue;
-            foreach (var track in playback.Tracks)
-            {
-                var a = track.Animation;
-                if (track.Finished && (a.Fill & 1)==0) continue;
-                items.Add(c.CreateArray([(double)track.Serial,id,a.Name,track.Time(_transitionTime),
-                    track.Finished ? "finished" : a.Paused ? "paused" : "running",a.Duration,a.Delay,a.Iterations,
-                    a.Fill,(int)a.Direction,a.Curve?.Text ?? "ease"]));
-            }
-        }
+            if (InViewportTree(id)) AppendAnimations(ref c, items, id, playback, null);
+        foreach (var (key, box) in _generatedBoxes)
+            if (box.Playback is { } playback && InViewportTree(key.Id))
+                AppendAnimations(ref c, items, key.Id, playback, key.Before ? "::before" : "::after");
         return c.CreateArray(items.ToArray());
+    }
+
+    private void AppendAnimations(ref Jaunt.JsCallContext c, List<Jaunt.JsValue> items, int id, Playback playback, string? pseudo)
+    {
+        foreach (var track in playback.Tracks)
+        {
+            var a = track.Animation;
+            if (track.Finished && (a.Fill & 1)==0) continue;
+            items.Add(c.CreateArray([(double)track.Serial,id,a.Name,track.Time(_transitionTime),
+                track.Finished ? "finished" : a.Paused ? "paused" : "running",a.Duration,a.Delay,a.Iterations,
+                a.Fill,(int)a.Direction,a.Curve?.Text ?? "ease",pseudo ?? ""]));
+        }
     }
 
     private readonly Dictionary<int,Playback> _animations = [];
     private bool _playing;
-    internal bool HasTransitions => _transitions.Count != 0 || _playing;
+    internal bool HasTransitions => _transitions.Count != 0 || _playing || _activePseudos != 0;
     internal void ClearTransitions()
     {
         _transitions.Clear();
         _animations.Clear();
+        _generatedBoxes.Clear();
+        _activePseudos = 0;
         _playing = false;
     }
 
@@ -96,7 +126,7 @@ internal sealed partial class LayoutTree
 
     // Resolve calls this after computing the CSS target and before comparing/assigning Box.Style.
     // If the bounded table is full, the style change is applied immediately.
-    private BoxStyle TransitionStyle(int id, BoxStyle before, BoxStyle target)
+    private BoxStyle TransitionStyle(int id, BoxStyle before, BoxStyle target, bool starting)
     {
         if (target.Animation is { } animation && target.Display != BoxDisplay.None)
         {
@@ -112,23 +142,33 @@ internal sealed partial class LayoutTree
             return result;
         }
         _animations.Remove(id);
-        if (_transitions.TryGetValue(id, out var active))
+        if ((!_hasResolved && !starting) || before.Display == BoxDisplay.None || target.Display == BoxDisplay.None ||
+            target.Transitions is not { } config)
         {
-            if (active.ToOpacity == target.Opacity && active.ToX == target.TranslateX && active.ToY == target.TranslateY &&
-                active.ConfiguredProperties == target.TransitionProperties && active.Duration == target.TransitionDuration)
-                return Sample(target, active, _transitionTime, out _);
             _transitions.Remove(id);
+            return target;
         }
-
-        byte properties = target.TransitionProperties;
-        if (!_hasResolved || target.TransitionDuration <= 0 || properties == 0) return target;
-
-        bool opacityChanged = before.Opacity != target.Opacity && (properties & 1) != 0;
-        bool translateChanged = (before.TranslateX != target.TranslateX || before.TranslateY != target.TranslateY) && (properties & 2) != 0;
-        if (!opacityChanged && !translateChanged || _transitions.Count >= MaxTransitions) return target;
-        byte activeProperties = (byte)((opacityChanged ? 1 : 0) | (translateChanged ? 2 : 0));
-        var transition = new StyleTransition(_transitionTime, target.TransitionDuration, activeProperties, properties,
-            before.Opacity, target.Opacity, before.TranslateX, target.TranslateX, before.TranslateY, target.TranslateY);
+        if (!_transitions.TryGetValue(id, out var active) && _transitions.Count >= MaxTransitions) return target;
+        TransitionClock Start(int channel, bool changed)
+        {
+            int i = config.IndexOf(channel);
+            if (!changed || i < 0) return default;
+            float duration = config.Duration[i % config.Duration.Length];
+            float delay = config.Delay[i % config.Delay.Length];
+            return delay + duration <= 0 ? default : new(_transitionTime, duration, delay, config.Curves[i % config.Curves.Length]);
+        }
+        bool keepOpacity = active.Opacity.Curve != null && active.ToOpacity == target.Opacity && config.IndexOf(1) >= 0;
+        bool keepTransform = active.Transform.Curve != null && active.ToTransform == target.Transform &&
+            active.TargetHasTransform == target.HasTransform && config.IndexOf(2) >= 0;
+        var opacity = keepOpacity ? active.Opacity : Start(1, before.Opacity != target.Opacity);
+        var transform = keepTransform ? active.Transform : Start(2, before.Transform != target.Transform);
+        if (opacity.Curve == null && transform.Curve == null)
+        {
+            _transitions.Remove(id);
+            return target;
+        }
+        var transition = new StyleTransition(opacity, transform, keepOpacity ? active.FromOpacity : before.Opacity,
+            target.Opacity, keepTransform ? active.FromTransform : before.Transform, target.Transform, target.HasTransform);
         _transitions[id] = transition;
         return Sample(target, transition, _transitionTime, out _);
     }
@@ -137,20 +177,21 @@ internal sealed partial class LayoutTree
     {
         _transitionTime = timestamp;
         if (!HasTransitions) return false;
-        bool changed = false;
+        bool changed = AdvancePseudoBoxes(timestamp);
         _playing = false;
         foreach (var (id, playback) in _animations)
         {
-            if (!_dom.ComposedConnected(id)) { _animations.Remove(id); continue; }
+            if (!InViewportTree(id)) { _animations.Remove(id); continue; }
             if (playback.Done) continue;
             ref var style = ref _boxes[id].Style;
             var next = ApplyWebEffect(id, playback.Sample(timestamp));
             _playing |= !playback.Done;
-            if (next.Opacity == style.Opacity && next.TranslateX == style.TranslateX && next.TranslateY == style.TranslateY &&
-                next.TranslateXFraction == style.TranslateXFraction && next.TranslateYFraction == style.TranslateYFraction &&
-                next.HasTransform == style.HasTransform) continue;
-            style = style with { Opacity = next.Opacity, TranslateX = next.TranslateX, TranslateY = next.TranslateY,
-                TranslateXFraction = next.TranslateXFraction, TranslateYFraction = next.TranslateYFraction, HasTransform = next.HasTransform };
+            if (next.Opacity == style.Opacity && next.Transform == style.Transform &&
+                next.HasTransform == style.HasTransform && Equals(next.Filter, style.Filter) && next.ClipPath == style.ClipPath &&
+                next.Motion == style.Motion) continue;
+            _usesFilters |= next.Filter != null;
+            style = style with { Opacity = next.Opacity, Transform = next.Transform, HasTransform = next.HasTransform,
+                Filter = next.Filter, ClipPath = next.ClipPath, Motion = next.Motion };
             PropagateOverflow(id);
             changed = true;
         }
@@ -158,14 +199,14 @@ internal sealed partial class LayoutTree
         foreach (var pair in _transitions)
         {
             int id = pair.Key;
-            if ((uint)id >= (uint)_boxes.Length || !_dom.ComposedConnected(id))
+            if ((uint)id >= (uint)_boxes.Length || !InViewportTree(id))
             {
                 (completed ??= []).Add(id);
                 continue;
             }
             var box = _boxes[id];
             var style = ApplyWebEffect(id, Sample(box.Style, pair.Value, timestamp, out bool done));
-            if (style.Opacity != box.Style.Opacity || style.TranslateX != box.Style.TranslateX || style.TranslateY != box.Style.TranslateY)
+            if (style.Opacity != box.Style.Opacity || style.Transform != box.Style.Transform || style.HasTransform != box.Style.HasTransform)
             {
                 box.Style = style;
                 _boxes[id] = box;
@@ -178,6 +219,7 @@ internal sealed partial class LayoutTree
             foreach (int id in completed) _transitions.Remove(id);
         if (changed)
         {
+            _horizontalExtent = null;
             // Conservative damage also refreshes paint order/bounds without re-running layout.
             _fullDamage = true;
             _refreshVisible = true;
@@ -187,16 +229,15 @@ internal sealed partial class LayoutTree
 
     private static BoxStyle Sample(BoxStyle target, StyleTransition transition, double timestamp, out bool done)
     {
-        float amount = (float)Math.Clamp((timestamp - transition.Start) / transition.Duration, 0, 1);
-        done = amount >= 1;
+        float alpha = transition.Opacity.Amount(timestamp, out bool opacityDone);
+        float amount = transition.Transform.Amount(timestamp, out bool transformDone);
+        done = opacityDone && transformDone;
         return target with
         {
-            Opacity = (transition.Properties & 1) != 0
-                ? transition.FromOpacity + (transition.ToOpacity - transition.FromOpacity) * amount : target.Opacity,
-            TranslateX = (transition.Properties & 2) != 0
-                ? transition.FromX + (transition.ToX - transition.FromX) * amount : target.TranslateX,
-            TranslateY = (transition.Properties & 2) != 0
-                ? transition.FromY + (transition.ToY - transition.FromY) * amount : target.TranslateY
+            Opacity = opacityDone ? transition.ToOpacity :
+                Math.Clamp(transition.FromOpacity + (transition.ToOpacity - transition.FromOpacity) * alpha, 0, 1),
+            HasTransform = transition.TargetHasTransform || !transformDone,
+            Transform = CssTransform.Interpolate(transition.FromTransform, transition.ToTransform, amount)
         };
     }
 }

@@ -11,7 +11,8 @@ internal sealed partial class CssCascade
     internal bool FlowMayInherit { get; private set; }
     private bool _mayHaveFlow, _mayHaveEdges;
 
-    private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, Span<Declaration> values, string? listType, bool link, bool root)
+    private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, Span<Declaration> values, string? listType, bool link, bool root,
+        CssVariableEnvironment? pseudoVariables = null)
     {
         bool special = tag is "head" or "style" or "script" or "js" or "lua" or "py" or "cs" or "lisp" or "title" or "meta" or "link" or "base" or "template";
         BoxDisplay display = tag switch
@@ -20,6 +21,7 @@ internal sealed partial class CssCascade
             "p" or "ul" or "ol" or "li" or "dl" or "dt" or "dd" or "blockquote" or "pre" or "form" or "hr" or "address" or
             "menu" or "summary" or "details" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
             "canvas" or "img" or "svg" or "iframe" or "video" or "input" or "textarea" or "button" or "select" or "progress" => BoxDisplay.InlineBlock,
+            "audio" when _dom.Attribute(_element,"controls")!=null => BoxDisplay.InlineBlock,
             "audio" or "source" or "datalist" => BoxDisplay.None,
             "dialog" => BoxDisplay.Block,
             "table" => BoxDisplay.Table, "caption" => BoxDisplay.Caption,
@@ -87,25 +89,46 @@ internal sealed partial class CssCascade
         Color foreground = fg.Rank == 0 && link ? Color.FromRgb(0, 0, 238) :
             fg.Rank == 0 && tag == "mark" ? Color.Black :
             fg.Rank == 0 || fg.Unit is Unit.CurrentColor or Unit.Inherit ? parent.Foreground :
-            fg.Unit == Unit.Initial ? Color.Black : fg.Color;
+            fg.Unit == Unit.Initial ? Color.Black : Ink(fg, parent.Foreground);
         var bg = values[(int)Property.Background];
         Color background = bg.Rank == 0 && tag == "mark" ? Color.FromRgb(255, 255, 0) : bg.Unit switch
         {
             Unit.CurrentColor => foreground,
             Unit.Inherit => parent.Background,
-            _ => bg.Color
+            _ => Ink(bg, foreground)
         };
         ref readonly var shadowValue = ref values[(int)Property.BoxShadow];
         BoxShadow shadow = shadowValue.Unit switch
         {
             Unit.Inherit => parent.Shadow,
-            Unit.Px when shadowValue.Rank != 0 => new(shadowValue.Number, shadowValue.Y, shadowValue.Color, true),
+            Unit.Px or Unit.CurrentColor when shadowValue.Rank != 0 => new(shadowValue.Number, shadowValue.Y, Ink(shadowValue, foreground), true),
             _ => default
         };
+        var ts = values[(int)Property.TextShadow];
+        BoxShadow textShadow = ts.Rank == 0 || ts.Unit == Unit.Inherit ? parent.TextShadow :
+            ts.Unit == Unit.Initial ? default : new(ts.Number, ts.Y, Ink(ts, foreground), true);
+        Color EffectColor(Declaration value, Color inherited) => value.Rank == 0 || value.Unit == Unit.Initial ? foreground :
+            value.Unit == Unit.Inherit ? inherited : Ink(value, foreground);
         var objectPosition = values[(int)Property.ObjectPosition];
         var transform = values[(int)Property.Transform];
+        var origin = values[(int)Property.TransformOrigin];
+        var translate = values[(int)Property.Translate];
+        var rotate = values[(int)Property.Rotate];
+        var scaleValue = values[(int)Property.Scale];
+        var channels = new TransformChannels(TransformValue(transform, parent.Transform),
+            scaleValue.Rank == 0 ? CssTransform.Identity : TransformValue(scaleValue, CssTransform.Identity),
+            rotate.Rank == 0 ? CssTransform.Identity : TransformValue(rotate, CssTransform.Identity),
+            translate.Rank == 0 ? CssTransform.Identity : TransformValue(translate, CssTransform.Identity));
+        var matrix = scaleValue.Rank == 0 && rotate.Rank == 0 && translate.Rank == 0 ? channels.Matrix : channels.Compose();
         FlowStyle? flow = _mayHaveFlow ? Flow(values, parent.Flow, font) : null;
-        var edges = _mayHaveEdges ? Edges(values, parent.Flow?.Edges, font, foreground) : null;
+        bool collapse = Flag(values, Property.Collapse, parent.Collapse, tag != "table" && parent.Collapse);
+        float borderScale = !collapse ? 1 : display switch
+        {
+            BoxDisplay.Table or BoxDisplay.Cell => .5f,
+            BoxDisplay.Row or BoxDisplay.HeaderGroup or BoxDisplay.RowGroup or BoxDisplay.FooterGroup => 0,
+            _ => 1
+        };
+        var edges = _mayHaveEdges ? Edges(values, parent.Flow?.Edges, font, foreground, borderScale) : null;
         if (edges != null) flow = (flow ?? FlowStyle.Default) with { Edges = edges };
         AutoMargin autoMargins = AutoMargin.None;
         for (int i = 0; i < 4; i++)
@@ -137,15 +160,15 @@ internal sealed partial class CssCascade
             MarginRight = Scalar(values, Property.MarginRight, horizontal, parent.MarginRight, em: font),
             MarginBottom = Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),
             MarginLeft = Scalar(values, Property.MarginLeft, tag == "dd" ? 40 : horizontal, parent.MarginLeft, em: font),
-            PaddingTop = Scalar(values, Property.PaddingTop, padding, parent.PaddingTop, em: font) + (edges?.Top ?? 0),
-            PaddingRight = Scalar(values, Property.PaddingRight, padding, parent.PaddingRight, em: font) + (edges?.Right ?? 0),
-            PaddingBottom = Scalar(values, Property.PaddingBottom, padding, parent.PaddingBottom, em: font) + (edges?.Bottom ?? 0),
-            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : padding, parent.PaddingLeft, em: font) + (edges?.Left ?? 0),
+            PaddingTop = Scalar(values, Property.PaddingTop, padding, parent.PaddingTop, em: font) + borderScale * (edges?.Top ?? 0),
+            PaddingRight = Scalar(values, Property.PaddingRight, padding, parent.PaddingRight, em: font) + borderScale * (edges?.Right ?? 0),
+            PaddingBottom = Scalar(values, Property.PaddingBottom, padding, parent.PaddingBottom, em: font) + borderScale * (edges?.Bottom ?? 0),
+            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : padding, parent.PaddingLeft, em: font) + borderScale * (edges?.Left ?? 0),
             Align = (TextAlign)Scalar(values, Property.Align, (int)align, (int)parent.Align),
             Vertical = (CellAlign)Scalar(values, Property.Vertical, (int)verticalAlign, (int)parent.Vertical),
             FixedTable = Flag(values, Property.FixedTable, parent.FixedTable),
             CaptionBelow = Flag(values, Property.CaptionBelow, parent.CaptionBelow, parent.CaptionBelow),
-            Collapse = Flag(values, Property.Collapse, parent.Collapse, tag != "table" && parent.Collapse),
+            Collapse = collapse,
             SpacingX = Scalar(values, Property.SpacingX, tag == "table" ? 2 : parent.SpacingX, parent.SpacingX, em: font),
             SpacingY = Scalar(values, Property.SpacingY, tag == "table" ? 2 : parent.SpacingY, parent.SpacingY, em: font),
             Marker = (MarkerType)Scalar(values, Property.Marker, (int)marker, (int)parent.Marker, (int)MarkerType.Disc),
@@ -154,23 +177,33 @@ internal sealed partial class CssCascade
             Family = (GenericFamily)Scalar(values, Property.Family, (int)family, (int)parent.Family),
             WhiteSpace = (WhiteSpace)Scalar(values, Property.WhiteSpace, (int)space, (int)parent.WhiteSpace),
             Decoration = (TextDecorationLine)Scalar(values, Property.Decoration, (int)decoration, (int)parent.Decoration),
+            TextShadow = textShadow,
+            DecorationColor = EffectColor(values[(int)Property.DecorationColor], parent.DecorationColor),
+            OutlineColor = EffectColor(values[(int)Property.OutlineColor], parent.OutlineColor),
+            OutlineWidth = Flag(values, Property.OutlineStyle, parent.OutlineWidth > 0)
+                ? SnapBorder(Scalar(values, Property.OutlineWidth, 3, parent.OutlineWidth, 3, font)) : 0,
             ImportantOpacity = (values[(int)Property.Opacity].Rank & Important) != 0,
             ImportantTransform = (transform.Rank & Important) != 0,
-            HasTransform = transform.Rank != 0 && transform.Unit != Unit.Initial,
+            HasTransform = (transform.Unit == Unit.Inherit ? parent.HasTransform : transform.Rank != 0 && transform.Unit != Unit.Initial) ||
+                scaleValue.Rank != 0 && scaleValue.Unit != Unit.Initial || rotate.Rank != 0 && rotate.Unit != Unit.Initial || translate.Rank != 0 && translate.Unit != Unit.Initial,
             Opacity = Scalar(values, Property.Opacity, 1, parent.Opacity, 1),
-            TranslateX = transform.Unit == Unit.Inherit ? parent.TranslateX : transform.Number,
-            TranslateY = transform.Unit == Unit.Inherit ? parent.TranslateY : transform.Y,
-            TranslateXFraction = transform.Unit == Unit.Inherit ? parent.TranslateXFraction : transform.FractionX,
-            TranslateYFraction = transform.Unit == Unit.Inherit ? parent.TranslateYFraction : transform.FractionY,
-            TransitionProperties = (byte)Scalar(values, Property.TransitionProperty, 0, 0),
-            TransitionDuration = Scalar(values, Property.TransitionDuration, 0, 0),
-            Animation = Animation(values),
+            Transform = matrix,
+            TransformOrigin = origin.Unit == Unit.Inherit ? parent.TransformOrigin :
+                origin.Rank == 0 || origin.Unit == Unit.Initial ? ObjectPlacement.Center :
+                new(origin.FractionX, origin.FractionY, origin.Number, origin.Y),
+            Transitions = Transitions(values, parent.Transitions),
+            Animation = Animation(values, channels, pseudoVariables),
+            Motion = Motion(values, parent.Motion, font),
+            Radius = Size(values[(int)Property.BorderRadius], font, parent.Radius),
+            ClipPath = values[(int)Property.ClipPath].Unit == Unit.Inherit ? parent.ClipPath :
+                values[(int)Property.ClipPath].Number > 0 ? _clips[(int)values[(int)Property.ClipPath].Number - 1] : null,
             Mask = values[(int)Property.Mask].Unit == Unit.Inherit ? parent.Mask :
                 values[(int)Property.Mask].Number > 0 ? _gradients[(int)values[(int)Property.Mask].Number-1] : null,
             Filter = values[(int)Property.Filter].Unit == Unit.Inherit ? parent.Filter :
                 values[(int)Property.Filter].Number > 0 ? _filters[(int)values[(int)Property.Filter].Number-1] : null,
             Image = values[(int)Property.Image].Unit == Unit.Inherit ? parent.Image :
                 values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
+            Backdrop = ComputeBackdrop(values,parent.Backdrop),
             Overflow = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.Overflow), Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table"),
             IgnorePointer = Flag(values, Property.PointerEvents, parent.IgnorePointer, parent.IgnorePointer),
@@ -254,6 +287,9 @@ internal sealed partial class CssCascade
     {
         Unit.Inherit => parent,
         Unit.Fraction => new(value.Number, SizeUnit.Fraction, value.Y),
+        Unit.MinContent => new(0, SizeUnit.MinContent),
+        Unit.MaxContent => new(0, SizeUnit.MaxContent),
+        Unit.FitContent => new(0, SizeUnit.FitContent),
         Unit.Em => new(value.Number * font, SizeUnit.Pixels),
         Unit.Px when value.Rank != 0 => new(value.Number, SizeUnit.Pixels),
         _ => default

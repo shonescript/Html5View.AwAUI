@@ -38,7 +38,23 @@ internal sealed partial class CssCascade
             char c = value[i];
             if (c == '\\')
             {
-                if (++i >= value.Length - 1 || value[i] is not ('\\' or '\'' or '"')) return false;
+                if (++i >= value.Length - 1) return false;
+                if (value[i] is '\n' or '\r' or '\f')
+                {
+                    if (value[i] == '\r' && value[i + 1] == '\n') i++;
+                    continue;
+                }
+                if (char.IsAsciiHexDigit(value[i]))
+                {
+                    int start = i;
+                    while (i < start + 6 && char.IsAsciiHexDigit(value[i])) i++;
+                    int code = int.Parse(value[start..i], System.Globalization.NumberStyles.HexNumber,
+                        System.Globalization.CultureInfo.InvariantCulture);
+                    builder.Append(code != 0 && Rune.IsValid(code) ? char.ConvertFromUtf32(code) : "\uFFFD");
+                    if (!Whitespace.Contains(value[i])) i--;
+                    else if (value[i] == '\r' && value[i + 1] == '\n') i++;
+                    continue;
+                }
                 c = value[i];
             }
             else if (c == quote) return false;
@@ -60,7 +76,7 @@ internal sealed partial class CssCascade
         if (work.Extra != null)
             foreach (var (css, rank) in work.Extra) ApplyDeferred(css, rank, variables, winners);
         _element = id;
-        return Resolve("span", false, parent, winners, null, false, false);
+        return Resolve("span", false, parent, winners, null, false, false, variables);
     }
 
     internal string? PseudoContent(int id, bool before)
@@ -98,7 +114,7 @@ internal sealed partial class CssCascade
             foreach (var rule in candidates)
             {
                 if (rule.Target != target || values == null && !rule.HasContent || !ConditionsMatch(rule.Rank, id) ||
-                    !Matches(_dom, rule.Parts, id, ref budget)) continue;
+                    !Matches(_dom, rule.Parts, id, ref budget, host: _host)) continue;
                 if (values != null)
                 {
                     Apply(rule.Values, rule.Rank, values);

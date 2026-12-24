@@ -46,6 +46,46 @@ internal sealed partial class PageScript
             }
           }
           Object.assign(globalThis,{BroadcastChannel,navigation:new EventTarget(),visualViewport:new EventTarget()});
+          // Storage is disabled. Publish the failure asynchronously through the
+          // same queue as other page tasks, without opening a database or files.
+          const databaseRequests=new WeakMap();
+          class IDBRequest extends EventTarget {
+            constructor(){super();throw new TypeError('Illegal constructor')}
+            get readyState(){return databaseRequests.get(this).readyState}
+            get error(){
+              const state=databaseRequests.get(this);
+              if(state.readyState==='pending')throw new DOMException('Request pending','InvalidStateError');
+              return state.error;
+            }
+            get result(){void this.error;return undefined}
+            get source(){return null}
+            get transaction(){return null}
+          }
+          class IDBOpenDBRequest extends IDBRequest {}
+          class IDBFactory {
+            constructor(){throw new TypeError('Illegal constructor')}
+            open(name,version){
+              if(this!==indexedDB||!arguments.length)throw new TypeError('Expected database name');
+              semanticString(name);
+              if(version!==undefined&&(!Number.isSafeInteger(version=Number(version))||version<1))
+                throw new TypeError('Invalid database version');
+              const request=Object.create(IDBOpenDBRequest.prototype),state={readyState:'pending'};
+              databaseRequests.set(request,state);
+              timer(host.internalTask,()=>{
+                state.readyState='done';
+                state.error=new DOMException('Storage is unavailable','UnknownError');
+                request.dispatchEvent(new Event('error',{bubbles:true,cancelable:true}));
+              },0,[]);
+              return request;
+            }
+            deleteDatabase(name){
+              if(!arguments.length)throw new TypeError('Expected database name');
+              return this.open(name);
+            }
+            async databases(){throw new DOMException('Storage is unavailable','SecurityError')}
+          }
+          const indexedDB=Object.create(IDBFactory.prototype);
+          Object.assign(globalThis,{IDBFactory,IDBRequest,IDBOpenDBRequest,indexedDB});
           let windowName='';
           Object.defineProperty(globalThis,'name',{
             configurable:true, enumerable:true,get(){return windowName},set(value){windowName=semanticString(value)}
@@ -83,7 +123,7 @@ internal sealed partial class PageScript
             scrollY:{get:host.scrollY},pageYOffset:{get:host.scrollY}
           });
           Object.defineProperties(Document.prototype,{
-            defaultView:{get(){return this===doc?globalThis:null}},
+            defaultView:{get(){return this===doc?globalThis:node(host.frameOwner(idOf(this)))?.contentWindow??null}},
             visibilityState:{value:'visible'},hidden:{value:false},
             compatMode:{get(){return this.doctype?'CSS1Compat':'BackCompat'}},
             characterSet:{value:'UTF-8'},charset:{value:'UTF-8'},inputEncoding:{value:'UTF-8'},
@@ -91,7 +131,7 @@ internal sealed partial class PageScript
             URL:{get(){return this===doc?host.environment('href'):'about:blank'}},
             documentURI:{get(){return this.URL}},
             domain:{get(){return host.environment('domain')},set(value){}},
-            location:{get(){return this===doc?globalThis.location:null}}
+            location:{get(){return this===doc?globalThis.location:null},set(value){if(this===doc)currentLocation.assign(value)}}
           });
         """;
 }

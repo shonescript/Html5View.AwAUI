@@ -39,6 +39,7 @@ internal sealed partial class LayoutTree
     private void FinishFragments(FragmentFlow flow, float advance, float height)
     {
         flow.ContentHeight = Math.Max(height, advance);
+        flow.ContentWidth = 0;
         flow.ScrollBottom = advance;
         flow.OrderFragments();
         float bottom = 0;
@@ -49,6 +50,7 @@ internal sealed partial class LayoutTree
             if (flow.Rows[slot].Inline == null)
             {
                 ref var child = ref _boxes[flow.Rows[slot].Node];
+                flow.ContentWidth = Math.Max(flow.ContentWidth, flow.Left(slot) + child.Local.Right + child.Style.MarginRight);
                 flow.ScrollBottom = Math.Max(flow.ScrollBottom, flow.Top(slot) + child.Local.Bottom + child.Style.TranslateY + child.Style.TranslateYFraction * child.Local.Height);
             }
             flow.Index(i, range.Top, range.Bottom);
@@ -66,7 +68,7 @@ internal sealed partial class LayoutTree
         return flow;
     }
 
-    private void BuildFragments(int id, float width, float height, bool definite)
+    private void BuildFragments(int id, float width, float height, bool definite, Exclusions? inherited = null)
     {
         if (_flowDepth >= 32) throw new InvalidOperationException("Flow nesting budget exceeded.");
         _flowDepth++;
@@ -85,11 +87,16 @@ internal sealed partial class LayoutTree
             }
             var flow = StartFragments(id);
             flow.AtomicColumns = columns && !definite && !box.Complex && !box.AbsolutePath;
-            bool containing = id == 0 || Position(style) != BoxPosition.Static;
+            bool containing = id == _documentRoot || PositionedContainer(style);
             bool ordered = _dom.Tag(id) == "ol";
             bool reversed = ordered && _dom.Attribute(id, "reversed") != null;
             int ordinal = ordered ? FirstOrdinal(id, reversed) : 1;
-            var floats = new Exclusions(tracks.Width);
+            var floats = inherited ?? _floatScratch ?? new Exclusions();
+            if (inherited == null)
+            {
+                _floatScratch = null;
+                floats.Reset(tracks.Width);
+            }
             float y = 0;
             for (int n = _dom.FlatFirst(id); n >= 0;)
             {
@@ -116,7 +123,7 @@ internal sealed partial class LayoutTree
                     while (n >= 0 && (_boxes[n].Style.Display == BoxDisplay.None || _boxes[n].Style.Display < BoxDisplay.Block))
                         n = _dom.FlatNext(n);
                     int before = flow.Rows.Count;
-                    InlineAroundFloats(id, child, n, flow, ref floats, ref y, height, columns);
+                    InlineAroundFloats(id, child, n, flow, floats, ref y, height, columns);
                     if (flow.Rows.Count != before) flow.AtomicColumns = false;
                     continue;
                 }
@@ -155,22 +162,23 @@ internal sealed partial class LayoutTree
                         x = band.Left;
                         if (s.WidthSize.Unit == SizeUnit.Auto) childWidth = band.Right - x;
                     }
-                    if (floats.Active(top) && !IsFormattingRoot(s) && CanWrap(child))
-                        WrapBlock(child, childWidth, height, floats, top);
+                    if (!IsFormattingRoot(s) && (floats.Active(top) || b.FloatPath) && _dom.FlatFirst(child) >= 0)
+                        Measure(child, childWidth, height, exclusions: floats, blockTop: top);
                     else Measure(child, childWidth, height);
                     y = top + OuterHeight(b);
                 }
                 flow.Add(new() { Node = child, Height = floating ? 0 : OuterHeight(b) }, x, top, Layer(s));
-                if (containing && b.AbsolutePath && Position(s) == BoxPosition.Static)
+                if (containing && b.AbsolutePath && !PositionedContainer(s))
                     CollectAbsolute(id, child, flow, x, top);
             }
             if (columns)
                 y = ArrangeColumns(flow, tracks, definite ? height : null, style.Flow!.FillAuto);
-            else if (IsFormattingRoot(style) || id == _html || IsGrid(_boxes[box.Owner].Style.Display) || IsFlex(_boxes[box.Owner].Style.Display))
+            else if (inherited == null && (IsFormattingRoot(style) || id == _html || IsGrid(_boxes[box.Owner].Style.Display) || IsFlex(_boxes[box.Owner].Style.Display)))
                 y = floats.Clear(y, FloatSide.Both);
             float used = definite ? height : y;
             if (hasPositioned || box.AbsolutePath) PlacePositioned(id, flow, width, used, definite);
             FinishFragments(flow, y, used);
+            if (inherited == null && floats.Reusable) _floatScratch = floats;
         }
         finally { _flowDepth--; }
     }

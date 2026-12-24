@@ -33,29 +33,34 @@ public sealed partial class HtmlDocument
 
     private HtmlHostRequestToken StartHostRequest(string method, string target,
         IEnumerable<HtmlHostHeader>? headers, ReadOnlyMemory<byte> body,
-        Action<HtmlHostResponse?, Exception?>? completion)
+        Action<HtmlHostResponse?, Exception?>? completion, HtmlFetchPolicy? fetchPolicy = null)
     {
         Check();
         var handler = _requestHandler ?? throw new InvalidOperationException("No request handler was explicitly configured.");
-        if (_hostRequests.Count >= NetworkMaxPending) throw new InvalidOperationException("Host request budget exceeded.");
         if (method is null || method.Length is < 1 or > NetworkMaxMethodChars || !IsToken(method))
             throw new ArgumentException("The method must be a bounded HTTP token.", nameof(method));
         if (target is null || target.Length is < 1 or > NetworkMaxTargetChars || ContainsControl(target))
             throw new ArgumentException("The opaque target must be nonempty, bounded, and contain no control characters.", nameof(target));
-        var copiedHeaders = headers?.ToArray() ?? [];
+        var copiedHeaders = headers?.Take(NetworkMaxHeaders + 1).ToArray() ?? [];
         ValidateNetworkHeaders(copiedHeaders);
         if (body.Length > NetworkMaxBodyBytes) throw new ArgumentOutOfRangeException(nameof(body));
 
+        // The iterator may call back into this document. Admit only after reading it,
+        // reserving space for completions even when the host answers synchronously.
+        Check();
+        if (_hostRequests.Count + _hostCompletions.Count >= NetworkMaxPending)
+            throw new InvalidOperationException("Host request budget exceeded.");
         var request = new HtmlHostRequest(Interlocked.Increment(ref s_networkGeneration), method,
-            target, copiedHeaders, body.ToArray());
+            target, copiedHeaders, body.ToArray(), fetchPolicy);
         var token = new HtmlHostRequestToken(request, completion);
         _hostRequests.Add(request.Generation, token);
         try { handler(token); }
         catch
         {
-            _hostRequests.Remove(request.Generation);
-            token.Finish(cancel: true);
-            token.Deliver(null, new OperationCanceledException());
+            if (_hostRequests.Remove(request.Generation)) token.Finish(cancel: true);
+            // A provider can publish a result synchronously and then throw. The
+            // failed start owns no completion, even if a queue entry still exists.
+            token.DiscardCompletion();
             throw;
         }
         return token;
@@ -84,6 +89,14 @@ public sealed partial class HtmlDocument
         ArgumentNullException.ThrowIfNull(response);
         long generation = token.Request.Generation;
         if (_hostRequests.GetValueOrDefault(generation) != token) return false;
+        if (token.Request.FetchPolicy is { } policy)
+        {
+            if (policy.RejectRedirects && (response.StatusCode is 301 or 302 or 303 or 307 or 308 ||
+                response.FinalUrl != null && response.FinalUrl.AbsoluteUri != token.Request.Target))
+                return FailHostRequest(token, "Redirect denied by fetch policy.");
+            if (policy.SameOrigin && response.FinalUrl is { } final && final.GetLeftPart(UriPartial.Authority) != policy.Origin)
+                return FailHostRequest(token, "Cross-origin redirect denied by fetch policy.");
+        }
         if (token.Completion != null && _hostCompletions.Count >= NetworkMaxPending)
             throw new InvalidOperationException("Host completion queue budget exceeded.");
         _hostRequests.Remove(generation);
@@ -119,9 +132,59 @@ public sealed partial class HtmlDocument
         return true;
     }
 
-    internal HtmlHostRequestToken StartScriptFetch(string method, string target, string body, HtmlHostHeader[] headers,
-        Action<HtmlHostResponse?, Exception?> completion) =>
-        StartHostRequest(method, target, headers, System.Text.Encoding.UTF8.GetBytes(body), completion);
+    internal HtmlHostRequestToken StartScriptFetch(string method, string target, ReadOnlyMemory<byte> body, HtmlHostHeader[] headers,
+        HtmlFetchOptions options, Action<HtmlHostResponse?, Exception?> completion)
+    {
+        if (target.Length > NetworkMaxTargetChars || ContainsControl(target) ||
+            !Uri.TryCreate(target, UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https") ||
+            address.UserInfo.Length != 0 || address.Fragment.Length != 0)
+            throw new ArgumentException("Invalid script request URL.");
+        if (method is "CONNECT" or "TRACE" or "TRACK" || method is "GET" or "HEAD" && !body.IsEmpty)
+            throw new ArgumentException("Invalid script request method or body.");
+        foreach (var header in headers)
+        {
+            string key = header.Name.ToLowerInvariant();
+            if (key.StartsWith("proxy-", StringComparison.Ordinal) || key.StartsWith("sec-", StringComparison.Ordinal) ||
+                key is "accept-charset" or "accept-encoding" or "access-control-request-headers" or "access-control-request-method" or
+                "connection" or "content-length" or "cookie" or "cookie2" or "date" or "dnt" or "expect" or "host" or "keep-alive" or
+                "origin" or "referer" or "set-cookie" or "te" or "trailer" or "transfer-encoding" or "upgrade" or "via" or
+                "authorization" or "user-agent" or "x-http-method" or "x-http-method-override" or "x-method-override")
+                throw new ArgumentException("Script supplied a host-managed header.");
+        }
+        string origin = _address?.GetLeftPart(UriPartial.Authority) ?? "null";
+        bool sameOrigin = address.GetLeftPart(UriPartial.Authority) == origin;
+        if (!sameOrigin && options.SameOrigin) throw new InvalidOperationException("Cross-origin request denied.");
+        string? referrer = FetchReferrer(_address, address, sameOrigin,
+            options.ReferrerPolicy.Length == 0 ? DocumentReferrerPolicy() : options.ReferrerPolicy);
+        var policy = new HtmlFetchPolicy(origin, referrer, options.SameOrigin, options.RejectRedirects);
+        return StartHostRequest(method, address.AbsoluteUri, headers, body, completion, policy);
+    }
+
+    private string DocumentReferrerPolicy()
+    {
+        string policy = "strict-origin-when-cross-origin";
+        for (int id = _dom.FirstChild(_dom.Head); id >= 0; id = _dom.NextSibling(id))
+        {
+            if (_dom.Tag(id) != "meta" || !string.Equals(_dom.Attribute(id, "name"), "referrer", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string? value = _dom.Attribute(id, "content")?.Trim().ToLowerInvariant();
+            if (value is "no-referrer" or "no-referrer-when-downgrade" or "same-origin" or "origin" or "strict-origin" or
+                "origin-when-cross-origin" or "strict-origin-when-cross-origin" or "unsafe-url") policy = value;
+        }
+        return policy;
+    }
+
+    private static string? FetchReferrer(Uri? source, Uri target, bool sameOrigin, string policy)
+    {
+        if (source == null || policy == "no-referrer" || !sameOrigin && policy == "same-origin") return null;
+        if (source.Scheme == "https" && target.Scheme == "http" &&
+            policy is not ("origin" or "origin-when-cross-origin" or "unsafe-url")) return null;
+        string full = source.GetLeftPart(UriPartial.Query);
+        if (full.Length > 4096 || policy is "origin" or "strict-origin" ||
+            !sameOrigin && policy is not ("unsafe-url" or "no-referrer-when-downgrade"))
+            return source.GetLeftPart(UriPartial.Authority) + "/";
+        return full;
+    }
 
     private void DrainHostCompletions()
     {
@@ -161,13 +224,18 @@ public sealed partial class HtmlDocument
 
     private void CancelHostRequests()
     {
-        foreach (var token in _hostRequests.Values)
-        {
-            if (token.Completion != null) token.Deliver(null, new OperationCanceledException("Document detached or disposed."));
-            token.Finish(cancel: true);
-        }
+        _script?.RetireFetchReplies();
+        if (_hostRequests.Count == 0 && _hostCompletions.Count == 0) return;
+        var requests = _hostRequests.Values.ToArray();
         _hostRequests.Clear();
-        while (_hostCompletions.TryDequeue(out var item))
+        var completions = _hostCompletions.ToArray();
+        _hostCompletions.Clear();
+        foreach (var token in requests)
+        {
+            token.Finish(cancel: true);
+            if (token.Completion != null) token.Deliver(null, new OperationCanceledException("Document detached or disposed."));
+        }
+        foreach (var item in completions)
             item.Token.Deliver(null, new OperationCanceledException("Document detached or disposed."));
     }
 }

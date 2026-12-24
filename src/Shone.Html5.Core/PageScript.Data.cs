@@ -152,35 +152,70 @@ internal sealed partial class PageScript
             if(!/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(key))throw new TypeError('Invalid header name');
             return key;
           }
+          const headerLists=new WeakMap(),frozenHeaders=new WeakSet();
+          function headerList(self,write=false){
+            const list=headerLists.get(self);
+            if(!list)throw new TypeError('Expected Headers');
+            if(write&&frozenHeaders.has(self))throw new TypeError('Headers are immutable');
+            return list;
+          }
           class Headers {
             constructor(init={}){
-              this._map=new Map();
+              headerLists.set(this,new Map());
               const entries=init[Symbol.iterator]?init:Object.entries(init);
               for(const pair of entries){
-                const fields=Array.from(pair);
+                const fields=[];
+                for(const field of pair){
+                  if(fields.length===2)throw new TypeError('Invalid header pair');
+                  fields.push(field);
+                }
                 if(fields.length!==2)throw new TypeError('Invalid header pair');
                 this.append(...fields);
               }
             }
             set(key,value){
+              if(arguments.length<2)throw new TypeError('Expected header name and value');
               key=headerName(key);value=semanticString(value).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g,'');
               if(/[\r\n\0]/.test(value))throw new TypeError('Invalid header value');
-              if(value.length>65536||key.length>256||!this._map.has(key)&&this._map.size>=256)
+              const list=headerList(this,true);
+              if(value.length>65536||key.length>256||!list.has(key)&&list.size>=256)
                 throw new RangeError('Header budget exceeded');
-              this._map.set(key,value);
+              list.set(key,value);
             }
             append(key,value){
+              if(arguments.length<2)throw new TypeError('Expected header name and value');
+              key=headerName(key);
               const before=this.get(key);
               this.set(key,before===null?value:before+', '+semanticString(value).trim());
             }
-            delete(key){this._map.delete(headerName(key))}
-            has(key){return this._map.has(headerName(key))}
-            get(key){return this._map.get(headerName(key))??null}
-            *keys(){yield* Array.from(this._map.keys()).sort()}
+            delete(key){
+              if(!arguments.length)throw new TypeError('Expected header name');
+              headerList(this,true).delete(headerName(key));
+            }
+            has(key){
+              if(!arguments.length)throw new TypeError('Expected header name');
+              return headerList(this).has(headerName(key));
+            }
+            get(key){
+              if(!arguments.length)throw new TypeError('Expected header name');
+              return headerList(this).get(headerName(key))??null;
+            }
+            *keys(){yield* Array.from(headerList(this).keys()).sort()}
             *values(){for(const key of this.keys())yield this.get(key)}
             *entries(){for(const key of this.keys())yield [key,this.get(key)]}
             [Symbol.iterator](){return this.entries()}
-            forEach(fn,self){for(const [k,v] of this)fn.call(self,v,k,this)}
+            forEach(fn,self){
+              if(typeof fn!=='function')throw new TypeError('Expected a callback');
+              for(const [k,v] of this)fn.call(self,v,k,this);
+            }
+          }
+          const queryOwners=new WeakMap();
+          function queryChanged(params){
+            const owner=queryOwners.get(params);
+            if(owner){
+              const text=params.toString();
+              owner._search=text?'?'+text:'';
+            }
           }
           class URLSearchParams {
             constructor(input=''){
@@ -192,24 +227,51 @@ internal sealed partial class PageScript
                   const i=entry.indexOf('=');
                   this.append(decode(i<0?entry:entry.slice(0,i)),decode(i<0?'':entry.slice(i+1)));
                 }
-              }else for(const pair of input[Symbol.iterator]?input:Object.entries(input))this.append(...pair);
+              }else if(input!=null)for(const pair of input[Symbol.iterator]?input:Object.entries(input)){
+                const fields=[];
+                for(const field of pair){
+                  if(fields.length===2)throw new TypeError('Invalid query pair');
+                  fields.push(field);
+                }
+                if(fields.length!==2)throw new TypeError('Invalid query pair');
+                this.append(...fields);
+              }
             }
             get size(){return this._pairs.length}
-            append(key,value){this._pairs.push([semanticString(key),semanticString(value)])}
-            getAll(key){return this._pairs.filter(pair=>pair[0]===String(key)).map(pair=>pair[1])}
-            get(key){return this.getAll(key)[0]??null}
-            has(key){return this.get(key)!==null}
-            delete(key){this._pairs=this._pairs.filter(pair=>pair[0]!==String(key))}
-            set(key,value){
-              const i=this._pairs.findIndex(pair=>pair[0]===String(key));
-              if(i<0)return this.append(key,value);
-              this.delete(key);this._pairs.splice(i,0,[semanticString(key),semanticString(value)]);
+            append(key,value){
+              if(arguments.length<2)throw new TypeError('Expected key and value');
+              if(this._pairs.length>=16384)throw new RangeError('Query size limit exceeded');
+              this._pairs.push([semanticString(key),semanticString(value)]);
+              queryChanged(this);
             }
-            *entries(){for(const pair of this._pairs)yield pair.slice()}
-            *keys(){for(const pair of this._pairs)yield pair[0]}
-            *values(){for(const pair of this._pairs)yield pair[1]}
+            getAll(key){key=semanticString(key);return this._pairs.filter(pair=>pair[0]===key).map(pair=>pair[1])}
+            get(key){return this.getAll(key)[0]??null}
+            has(key,value){
+              key=semanticString(key);if(value!==undefined)value=semanticString(value);
+              return this._pairs.some(pair=>pair[0]===key&&(value===undefined||pair[1]===value));
+            }
+            delete(key,value){
+              key=semanticString(key);if(value!==undefined)value=semanticString(value);
+              this._pairs=this._pairs.filter(pair=>pair[0]!==key||value!==undefined&&pair[1]!==value);
+              queryChanged(this);
+            }
+            set(key,value){
+              if(arguments.length<2)throw new TypeError('Expected key and value');
+              key=semanticString(key);value=semanticString(value);
+              const i=this._pairs.findIndex(pair=>pair[0]===key);
+              if(i<0)return this.append(key,value);
+              this._pairs=this._pairs.filter(pair=>pair[0]!==key);
+              this._pairs.splice(i,0,[key,value]);queryChanged(this);
+            }
+            sort(){this._pairs.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);queryChanged(this)}
+            *entries(){for(let i=0;i<this._pairs.length;i++)yield this._pairs[i].slice()}
+            *keys(){for(let i=0;i<this._pairs.length;i++)yield this._pairs[i][0]}
+            *values(){for(let i=0;i<this._pairs.length;i++)yield this._pairs[i][1]}
             [Symbol.iterator](){return this.entries()}
-            forEach(fn,self){for(const [k,v] of this)fn.call(self,v,k,this)}
+            forEach(fn,self){
+              if(typeof fn!=='function')throw new TypeError('Expected a callback');
+              for(const [k,v] of this)fn.call(self,v,k,this);
+            }
             toString(){
               const encode=value=>encodeURIComponent(value).replace(/%20/g,'+').replace(/[!'()~]/g,
                 ch=>'%'+ch.charCodeAt(0).toString(16).toUpperCase());

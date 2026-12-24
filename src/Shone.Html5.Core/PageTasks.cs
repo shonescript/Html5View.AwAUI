@@ -7,35 +7,41 @@ namespace Shone.Html5;
 internal sealed class PageTasks(int maximum = PageTasks.Capacity)
 {
     internal const int Capacity = 4096;
-    private sealed class Entry(int handle, JsFunction callback, int interval)
+    private sealed class Entry(int handle, JsFunction callback, int interval, bool internalTask)
     {
         internal readonly int Handle = handle;
         internal readonly JsFunction Callback = callback;
         internal readonly int Interval = interval;
+        internal readonly bool InternalTask = internalTask;
         internal (double Due, long Order) Key;
     }
 
     private readonly Dictionary<int, Entry> _active = [];
     private readonly SortedSet<Entry> _ordered = new(Comparer<Entry>.Create((a, b) => a.Key.CompareTo(b.Key)));
     private int _nextHandle;
+    private int _timerCount;
     private long _sequence;
 
     internal double? NextDue => _ordered.Min?.Key.Due;
 
-    internal int Schedule(double now, int delay, bool repeat, JsFunction callback)
+    internal int Schedule(double now, int delay, bool repeat, JsFunction callback, bool internalTask = false)
     {
-        if (_active.Count >= maximum) return maximum < Capacity ? -1 : 0;
+        if (!internalTask && _timerCount >= maximum) return maximum < Capacity ? -1 : 0;
+        if (_active.Count >= Capacity) return 0;
         delay = Math.Max(repeat ? 1 : 0, delay);
         int handle = checked(++_nextHandle);
-        var entry = new Entry(handle, callback, repeat ? delay : 0) { Key = (now + delay, ++_sequence) };
+        var entry = new Entry(handle, callback, repeat ? delay : 0, internalTask) { Key = (now + delay, ++_sequence) };
+        if (!internalTask) _timerCount++;
         _active.Add(handle, entry);
         _ordered.Add(entry);
         return handle;
     }
 
-    internal bool Cancel(int handle)
+    internal bool Cancel(int handle, bool internalTask = false)
     {
-        if (!_active.Remove(handle, out var entry)) return false;
+        if (!_active.TryGetValue(handle, out var entry) || entry.InternalTask != internalTask) return false;
+        _active.Remove(handle);
+        if (!entry.InternalTask) _timerCount--;
         _ordered.Remove(entry);
         return true;
     }
@@ -52,7 +58,11 @@ internal sealed class PageTasks(int maximum = PageTasks.Capacity)
             return false;
         }
         _ordered.Remove(entry);
-        if (entry.Interval == 0) _active.Remove(entry.Handle);
+        if (entry.Interval == 0)
+        {
+            _active.Remove(entry.Handle);
+            if (!entry.InternalTask) _timerCount--;
+        }
         else
         {
             // Re-arm from this tick, not from an overdue deadline. Both the callback
@@ -68,5 +78,6 @@ internal sealed class PageTasks(int maximum = PageTasks.Capacity)
     {
         _ordered.Clear();
         _active.Clear();
+        _timerCount = 0;
     }
 }

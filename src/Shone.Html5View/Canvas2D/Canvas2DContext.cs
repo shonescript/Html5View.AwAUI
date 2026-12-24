@@ -39,6 +39,8 @@ internal sealed class Canvas2DContext
         public Color ShadowColor;
         public float ShadowOffsetX;
         public float ShadowOffsetY;
+        public Filter? Filter;
+        public string? FilterText;
         public ParsedCanvasFont Font;
         public CanvasTextAlign TextAlign;
         public CanvasTextBaseline TextBaseline;
@@ -278,7 +280,7 @@ internal sealed class Canvas2DContext
 
     internal bool HasClip => _state.ClipDepth != 0;
     internal int ClipCost => _state.ClipCost;
-    internal bool CanDraw => !_state.IsSingular && _state.GlobalAlpha > 0;
+    internal bool CanDraw => !_state.IsSingular && (_state.GlobalAlpha > 0 || AffectsOutsideBounds(MapBlendMode(_state.Composite)));
 
     internal void BeginDraw()
     {
@@ -439,7 +441,7 @@ internal sealed class Canvas2DContext
 
     internal void FillRectRun(ReadOnlySpan<AwAUI.Rect> rectangles)
     {
-        if (_state.IsSingular || _state.GlobalAlpha <= 0f) return;
+        if (!CanDraw) return;
 
         // FillRects blends in input order under the active transform and clip. Use the same
         // effective source color as a single fill, never one opacity layer for the run.
@@ -456,7 +458,7 @@ internal sealed class Canvas2DContext
 
     void FillNormalizedRect(AwAUI.Rect rect)
     {
-        if (_state.IsSingular || _state.GlobalAlpha <= 0f || rect.IsEmpty) return;
+        if (!CanDraw || rect.IsEmpty) return;
 
         // Zero-allocation solid-color fast path (also handles globalAlpha without an offscreen PushLayer)
         if (TryGetFastSolidColor(_state.FillStyle, out var solid))
@@ -485,7 +487,7 @@ internal sealed class Canvas2DContext
 
     public void StrokeRect(float x, float y, float w, float h)
     {
-        if (_state.IsSingular || _state.GlobalAlpha <= 0f) return;
+        if (!CanDraw) return;
         var rect = NormalizeRect(x, y, w, h);
         if (rect.IsEmpty) return;
 
@@ -602,7 +604,7 @@ internal sealed class Canvas2DContext
 
     public void Fill(CanvasFillRule fillRule = CanvasFillRule.NonZero)
     {
-        if (_state.IsSingular || _state.GlobalAlpha <= 0f || _currentPath.IsEmpty) return;
+        if (!CanDraw || _currentPath.IsEmpty) return;
 
         if (_state.DcTransform.IsIdentity)
         {
@@ -624,7 +626,7 @@ internal sealed class Canvas2DContext
     public void Fill(Canvas2DPath path, CanvasFillRule fillRule = CanvasFillRule.NonZero)
     {
         if (path is null) throw new ArgumentNullException(nameof(path));
-        if (_state.IsSingular || _state.GlobalAlpha <= 0f || path.IsEmpty) return;
+        if (!CanDraw || path.IsEmpty) return;
         var vp = path.ToVectorPath(fillRule);
         if (vp.IsEmpty) return;
         FillVectorPathCore(vp);
@@ -632,7 +634,7 @@ internal sealed class Canvas2DContext
 
     public void Stroke()
     {
-        if (_state.IsSingular || _state.GlobalAlpha <= 0f || _currentPath.IsEmpty) return;
+        if (!CanDraw || _currentPath.IsEmpty) return;
 
         if (_state.DcTransform.IsIdentity)
         {
@@ -654,7 +656,7 @@ internal sealed class Canvas2DContext
     public void Stroke(Canvas2DPath path)
     {
         if (path is null) throw new ArgumentNullException(nameof(path));
-        if (_state.IsSingular || _state.GlobalAlpha <= 0f || path.IsEmpty) return;
+        if (!CanDraw || path.IsEmpty) return;
         var vp = path.ToVectorPath(CanvasFillRule.NonZero);
         if (vp.IsEmpty) return;
         StrokeVectorPathCore(vp);
@@ -664,13 +666,7 @@ internal sealed class Canvas2DContext
     {
         if (_clips != null)
         {
-            if (_clips.Count >= 32) throw new InvalidOperationException("Canvas clip budget exceeded.");
-            var frozen = _currentPath.ToVectorPath(fillRule);
-            int next = _state.ClipCost + 1 + frozen.Verbs.Length;
-            if (next > 32_768) throw new InvalidOperationException("Canvas clip geometry budget exceeded.");
-            _clips.Add(frozen);
-            _state.ClipCost = next;
-            _state.ClipDepth++;
+            RetainClip(_currentPath.ToVectorPath(fillRule));
             return;
         }
         if (_state.IsSingular || _currentPath.IsEmpty) return;
@@ -689,9 +685,25 @@ internal sealed class Canvas2DContext
         _state.ClipDepth++;
     }
 
+    private void RetainClip(VectorPath frozen)
+    {
+        int next = _state.ClipCost + 1 + frozen.Verbs.Length;
+        if (_clips!.Count >= 32 || next > 32_768) throw new InvalidOperationException("Canvas clip budget exceeded.");
+        _clips.Add(frozen);
+        _state.ClipCost = next;
+        _state.ClipDepth++;
+    }
+
     public void Clip(Canvas2DPath path, CanvasFillRule fillRule = CanvasFillRule.NonZero)
     {
         if (path is null) throw new ArgumentNullException(nameof(path));
+        if (_clips!=null)
+        {
+            _scratchPath.Clear();
+            if (!_state.IsSingular) _scratchPath.AddPath(path,_state.Transform);
+            RetainClip(_scratchPath.ToVectorPath(fillRule));
+            return;
+        }
         if (_state.IsSingular || path.IsEmpty) return;
         var vp = path.ToVectorPath(fillRule);
         if (vp.IsEmpty) return;
@@ -760,7 +772,7 @@ internal sealed class Canvas2DContext
 
     public void FillText(string text, float x, float y, float? maxWidth = null)
     {
-        if (_state.IsSingular || string.IsNullOrEmpty(text) || !float.IsFinite(x) || !float.IsFinite(y) || _state.GlobalAlpha <= 0f)
+        if (!CanDraw || string.IsNullOrEmpty(text) || !float.IsFinite(x) || !float.IsFinite(y))
             return;
         if (maxWidth is { } mw && mw <= 0f) return;
         DrawTextCore(text, x, y, maxWidth, ResolveTextBrush(_state.FillStyle));
@@ -768,7 +780,7 @@ internal sealed class Canvas2DContext
 
     public void StrokeText(string text, float x, float y, float? maxWidth = null)
     {
-        if (_state.IsSingular || string.IsNullOrEmpty(text) || !float.IsFinite(x) || !float.IsFinite(y) || _state.GlobalAlpha <= 0f)
+        if (!CanDraw || string.IsNullOrEmpty(text) || !float.IsFinite(x) || !float.IsFinite(y))
             return;
         if (maxWidth is { } mw && mw <= 0f) return;
 
@@ -808,7 +820,7 @@ internal sealed class Canvas2DContext
     public void DrawImage(Bitmap image, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh)
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
-        if (_state.IsSingular || _state.GlobalAlpha <= 0f) return;
+        if (!CanDraw) return;
         var src = NormalizeRect(sx, sy, sw, sh);
         var dst = NormalizeRect(dx, dy, dw, dh);
         if (src.IsEmpty || dst.IsEmpty) return;
@@ -827,14 +839,29 @@ internal sealed class Canvas2DContext
 
     // ------------------------------------------------------------ Internals
 
-    bool HasActiveShadow =>
+    internal bool HasActiveShadow =>
         !_state.ShadowColor.IsTransparent && (_state.ShadowBlur > 0f || _state.ShadowOffsetX != 0f || _state.ShadowOffsetY != 0f);
+
+    internal bool HasEffects => HasActiveShadow || _state.Filter!=null;
+    internal string FilterText
+    {
+        get => _state.FilterText ?? "none";
+        set
+        {
+            if (value.Length>1024) return;
+            string text=value.Trim().ToLowerInvariant();
+            var filter=text=="none" ? null : CssCascade.ParseDrawingFilter(text);
+            if (text!="none" && filter==null) return;
+            _state.FilterText=text;
+            _state.Filter=filter;
+        }
+    }
 
     bool TryGetFastSolidColor(in CanvasStyle style, out Color color)
     {
         if (style.Kind == CanvasStyleKind.Color
             && _state.Composite == CanvasCompositeOperation.SourceOver
-            && !HasActiveShadow)
+            && !HasEffects)
         {
             var c = style.ColorValue;
             if (_state.GlobalAlpha < 0.9999f)
@@ -983,6 +1010,9 @@ internal sealed class Canvas2DContext
     {
         var bmp = pattern.Image;
         if (bmp.IsDisposed || bmp.Width <= 0 || bmp.Height <= 0) return;
+        if (!Matrix3x2.Invert(pattern.Transform,out var inverse)) return;
+        var local=rect.TransformBounds(inverse);
+        if (!local.IsFinite || local.IsEmpty) return;
 
         var sampling = _state.ImageSmoothingEnabled ? ImageSampling.Linear : ImageSampling.Nearest;
         _dc.Save();
@@ -993,6 +1023,7 @@ internal sealed class Canvas2DContext
             _dc.Transform(in m);
         }
 
+        rect=local;
         if (pattern.Repetition == CanvasPatternRepetition.NoRepeat)
         {
             _dc.DrawImage(bmp, new AwAUI.Rect(0, 0, bmp.Width, bmp.Height), sampling, 1f);
@@ -1014,6 +1045,7 @@ internal sealed class Canvas2DContext
                 ? (int)MathF.Ceiling(rect.Bottom / tileH)
                 : 1;
 
+            if (endCol<=startCol || endRow<=startRow) { _dc.Restore();return; }
             int drawn = 0;
             for (int r = startRow; r < endRow && drawn < 4096; r++)
             {
@@ -1027,20 +1059,20 @@ internal sealed class Canvas2DContext
         _dc.Restore();
     }
 
-    bool BeginShadowAndAlphaLayer(AwAUI.Rect bounds)
+    internal bool BeginShadowAndAlphaLayer(AwAUI.Rect bounds, bool isolate = false)
     {
         bool hasShadow = HasActiveShadow;
         bool needsAlphaLayer = _state.GlobalAlpha < 0.9999f;
         var blend = MapBlendMode(_state.Composite);
 
-        if (!hasShadow && !needsAlphaLayer && blend == BlendMode.SrcOver)
+        if (!isolate && !hasShadow && _state.Filter==null && !needsAlphaLayer && blend == BlendMode.SrcOver)
             return false;
 
-        Filter? filter = hasShadow ? BuildDropShadowFilter() : null;
+        Filter? filter = hasShadow ? BuildDropShadowFilter() : _state.Filter;
 
         // Porter-Duff modes where a transparent source alters destination pixels outside the drawn shape
         // must composite across the full clipped canvas rather than clipping the layer to the shape bounds.
-        AwAUI.Rect? layerBounds = !hasShadow && AffectsOutsideBounds(blend)
+        AwAUI.Rect? layerBounds = AffectsOutsideBounds(blend)
             ? null
             : bounds;
 
@@ -1052,11 +1084,11 @@ internal sealed class Canvas2DContext
     {
         bool hasShadow = HasActiveShadow;
         var blend = MapBlendMode(_state.Composite);
-        if (!hasShadow && blend == BlendMode.SrcOver) return false;
+        if (!hasShadow && _state.Filter==null && blend == BlendMode.SrcOver) return false;
 
-        Filter? filter = hasShadow ? BuildDropShadowFilter() : null;
+        Filter? filter = hasShadow ? BuildDropShadowFilter() : _state.Filter;
 
-        AwAUI.Rect? layerBounds = !hasShadow && AffectsOutsideBounds(blend)
+        AwAUI.Rect? layerBounds = AffectsOutsideBounds(blend)
             ? null
             : bounds;
 
@@ -1083,10 +1115,9 @@ internal sealed class Canvas2DContext
                 sigma /= detScale;
         }
 
-        return new Filter(new FilterOperation[]
-        {
-            FilterOperation.DropShadow(dx, dy, sigma, _state.ShadowColor),
-        });
+        var shadow=FilterOperation.DropShadow(dx,dy,sigma,_state.ShadowColor);
+        FilterOperation[] operations=_state.Filter==null ? [shadow] : [.._state.Filter.Operations, shadow];
+        return new Filter(operations);
     }
 
     static bool AffectsOutsideBounds(BlendMode blend) =>

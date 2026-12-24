@@ -2,6 +2,7 @@ using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Text;
 using AwAUI.Graphics.Text;
+using System.Numerics;
 
 namespace Shone.Html5;
 
@@ -11,11 +12,26 @@ internal sealed partial class LayoutTree
     private int _rectCount;
     private Color _ink, _backdrop;
     private float _paintedBottom;
-    private int CanvasBackground => _html >= 0 && (!_boxes[_html].Style.Background.IsTransparent || _boxes[_html].Style.Image != null) ? _html : _body;
+    private readonly List<int> _fixedPaint = [];
+    private void OrderFixed()
+    {
+        _fixedPaint.Clear();
+        foreach (int id in _fixed)
+            if (FixedVisible(id)) _fixedPaint.Add(id);
+        if (_fixedPaint.Count < 2) return;
+        _fixedPaint.Sort((a, b) =>
+        {
+            int order = Layer(_boxes[a].Style).CompareTo(Layer(_boxes[b].Style));
+            if (order != 0) return order;
+            int scopeA = _dom.ShadowScope(a), scopeB = _dom.ShadowScope(b);
+            return scopeA != scopeB ? scopeA.CompareTo(scopeB) : _dom.Compare(new(a, 0), new(b, 0));
+        });
+    }
+    private int CanvasBackground => _html >= 0 && (!_boxes[_html].Style.Background.IsTransparent || _boxes[_html].Style.Image != null || _boxes[_html].Style.Backdrop!=null) ? _html : _body;
 
     private bool FixedVisible(int id)
     {
-        if (!_dom.ComposedConnected(id) || !_boxes[id].Measured) return false;
+        if (!(_documentRoot == 0 ? _dom.ComposedConnected(id) : InViewportTree(id)) || !_boxes[id].Measured) return false;
         for (int i = id; i > 0; i = _dom.FlatParent(i))
             if (_boxes[i].Style.Display == BoxDisplay.None) return false;
         return true;
@@ -23,29 +39,92 @@ internal sealed partial class LayoutTree
 
     internal Rect Geometry(int id)
     {
+        var viewport = ViewFor(id);
+        if (viewport != this) return viewport.Geometry(id);
         Ensure(true);
         var bounds = Bounds(id);
         if (bounds != default && Slices(id) is { } slices)
         {
             Rect union = default;
             foreach (var part in slices) union = union.Union(part);
-            return union.Offset(bounds.X, bounds.Y);
+            return VisualBounds(id, union.Offset(bounds.X, bounds.Y));
         }
         // CSSOM View includes the caption boxes, while the table background covers only the grid.
-        return bounds != default && _boxes[id].Flow is TableFlow table
-            ? new Rect(bounds.X, bounds.Y - table.CaptionAbove, bounds.Width, bounds.Height + table.CaptionHeight)
-            : bounds;
+        if (bounds == default) return default;
+        if (_boxes[id].Flow is TableFlow table)
+            bounds = new Rect(bounds.X, bounds.Y - table.CaptionAbove, bounds.Width, bounds.Height + table.CaptionHeight);
+        return VisualBounds(id, bounds);
+    }
+
+    // Bounds stays in the same coordinate system as the drawing commands.
+    // Translations take the existing fast path. Other transforms are applied
+    // around the already translated box and composed before projecting corners.
+    private static Matrix3x2 BoxMatrix(in BoxStyle style, Rect rect)
+    {
+        var m = style.Transform.Resolve(rect);
+        m.M31 -= style.TranslateX + style.TranslateXFraction * rect.Width;
+        m.M32 -= style.TranslateY + style.TranslateYFraction * rect.Height;
+        var origin = style.TransformOrigin;
+        var pivot = new Vector2(rect.X + origin.X + rect.Width * origin.Fx, rect.Y + origin.Y + rect.Height * origin.Fy);
+        m.Translation += pivot - Vector2.TransformNormal(pivot, m);
+        return m;
+    }
+
+    private Matrix3x2 LocalMatrix(int id, Rect rect)
+    {
+        ref readonly var box = ref _boxes[id];
+        ref readonly var s = ref box.Style;
+        var matrix = BoxMatrix(s, rect);
+        if (s.Motion?.Path == null) return matrix;
+        bool viewport = box.Owner == _documentRoot || box.Owner == id || s.Fixed;
+        var reference = viewport ? Screen : Bounds(box.Owner).Offset(-ScrollLeft(box.Owner), -ScrollOffset(box.Owner));
+        return matrix * PathMatrix(s, rect, reference, viewport ? default : _boxes[box.Owner].Style.Radius);
+    }
+
+    private static Matrix3x2 PathMatrix(in BoxStyle s, Rect rect, Rect reference, BoxSize radius)
+    {
+        var origin = rect.Offset(-s.TranslateX - s.TranslateXFraction * rect.Width,
+            -s.TranslateY - s.TranslateYFraction * rect.Height);
+        return s.Motion!.Path!.Matrix(reference, radius, origin, s.Motion);
+    }
+
+    private Matrix3x2 VisualMatrix(int id)
+    {
+        var m = Matrix3x2.Identity;
+        for (int i = 0; i < _boxes.Length && (uint)id < _boxes.Length; i++)
+        {
+            ref readonly var b = ref _boxes[id];
+            if (b.Style.MatrixRequired) m *= LocalMatrix(id, Bounds(id));
+            if (id == _documentRoot || b.Style.Fixed || id == b.Owner) return m;
+            id = b.Owner;
+        }
+        return m;
+    }
+
+    private Rect VisualBounds(int id, Rect rect)
+    {
+        var m = VisualMatrix(id);
+        return m.IsIdentity ? rect : rect.TransformBounds(m);
+    }
+
+    private static bool InversePoint(in Matrix3x2 matrix, ref Point p)
+    {
+        if (matrix.IsIdentity) return true;
+        if (!Matrix3x2.Invert(matrix, out var inverse)) return false;
+        var value = Vector2.Transform(new Vector2(p.X, p.Y), inverse);
+        p = new Point(value.X, value.Y);
+        return float.IsFinite(value.X) && float.IsFinite(value.Y);
     }
 
     private Rect[]? Slices(int id)
     {
         ref var box = ref _boxes[id];
-        return !box.Inline && !box.Style.Fixed && id != 0 && _boxes[box.Owner].Flow is FragmentFlow f ? f.Slices(box.Slot) : null;
+        return !box.Inline && !box.Style.Fixed && id != _documentRoot && _boxes[box.Owner].Flow is FragmentFlow f ? f.Slices(box.Slot) : null;
     }
 
     private Rect Bounds(int id)
     {
-        if (!_dom.InComposition(id) || id >= _boxes.Length || _boxes[id].Style.Display == BoxDisplay.None) return default;
+        if (!InViewportTree(id) || id >= _boxes.Length || _boxes[id].Style.Display == BoxDisplay.None) return default;
         Rect result = _boxes[id].Local;
         while (true)
         {
@@ -53,17 +132,19 @@ internal sealed partial class LayoutTree
             result = result.Offset(box.Style.TranslateX + box.Style.TranslateXFraction * box.Local.Width,
                 box.Style.TranslateY + box.Style.TranslateYFraction * box.Local.Height);
             if (box.Style.Fixed) return FixedVisible(id) ? result : default;
-            if (id == 0) return result.Offset(-ScrollX, -ScrollY);
+            if (id == _documentRoot) return result.Offset(-ScrollX, -ScrollY);
+            if (id == box.Owner || (uint)box.Owner >= _boxes.Length) return default;
             id = box.Owner;
             ref var parent = ref _boxes[id];
             if (parent.Style.Display == BoxDisplay.None || parent.Flow is not { } flow || box.Slot >= flow.Rows.Count) return default;
             float top = flow.Top(box.Slot);
-            if (flow is FragmentFlow or FlexFlow && Position(box.Style) == BoxPosition.Sticky)
+            if (flow is IndexedFlow && Position(box.Style) == BoxPosition.Sticky)
             {
                 var containing = Bounds(id);
                 float origin = containing.Y + parent.Style.PaddingTop + flow.ContentOffset - ScrollOffset(id);
-                return result.Offset(containing.X + parent.Style.PaddingLeft + flow.Left(box.Slot) - ScrollLeft(id),
-                    origin + top + StickyShift(flow.Rows[box.Slot].Node, flow, top, origin));
+                float x = containing.X + parent.Style.PaddingLeft - ScrollLeft(id);
+                var shift = StickyShift(flow.Rows[box.Slot].Node, flow, x, origin);
+                return result.Offset(x + flow.Left(box.Slot) + shift.X, origin + top + shift.Y);
             }
             result = result.Offset(parent.Local.X + parent.Style.PaddingLeft + flow.Left(box.Slot) - ScrollLeft(id),
                 parent.Local.Y + parent.Style.PaddingTop + flow.ContentOffset + top - ScrollOffset(id));
@@ -72,6 +153,8 @@ internal sealed partial class LayoutTree
 
     internal List<Rect> ClientRects(int id)
     {
+        var viewport = ViewFor(id);
+        if (viewport != this) return viewport.ClientRects(id);
         var bounds = Geometry(id);
         List<Rect> result = [];
         if (bounds == default) return result;
@@ -79,13 +162,14 @@ internal sealed partial class LayoutTree
         if (Slices(id) is { } slices)
         {
             var origin = Bounds(id);
-            foreach (var part in slices) result.Add(part.Offset(origin.X, origin.Y));
+            foreach (var part in slices) result.Add(VisualBounds(id, part.Offset(origin.X, origin.Y)));
         }
         else if (box.Inline && _boxes[box.Owner].Flow is { } flow && box.Slot < flow.Rows.Count &&
             flow.Rows[box.Slot].Inline is { } text)
         {
+            var origin = Bounds(id);
             foreach (var part in text.Fragments)
-                if (part.Node == id) result.Add(part.Bounds.Offset(bounds.X - box.Local.X, bounds.Y - box.Local.Y));
+                if (part.Node == id) result.Add(VisualBounds(id, part.Bounds.Offset(origin.X - box.Local.X, origin.Y - box.Local.Y)));
         }
         if (result.Count == 0) result.Add(bounds);
         return result;
@@ -97,8 +181,8 @@ internal sealed partial class LayoutTree
         List<int> hits = [];
         if (!Screen.Contains(point)) return hits;
         // Traverse in paint order, including underlying boxes and fixed overlays.
-        int top = HitBox(0, point, hits);
-        foreach (int id in _fixed)
+        int top = HitBox(_documentRoot, point, hits);
+        foreach (int id in _fixedPaint)
             if (FixedVisible(id) && HitBox(id, point, hits) is >= 0 and var hit) top = hit;
         // A spanning table cell can cover a later row's background.
         if (top > 0 && (hits.Count == 0 || hits[^1] != top)) hits.Add(top);
@@ -108,7 +192,7 @@ internal sealed partial class LayoutTree
             hits.RemoveAll(id => !_dom.FlatContains(ActiveModal, id));
             if (hits.Count == 0) hits.Add(ActiveModal);
         }
-        else if (_dom.DocumentElement > 0) hits.Add(_dom.DocumentElement);
+        else if (_html > 0) hits.Add(_html);
         return hits;
     }
 
@@ -119,13 +203,13 @@ internal sealed partial class LayoutTree
         Ensure(true);
         if (!Screen.Contains(point)) return -1;
         int top = -1;
-        foreach (int fixedId in _fixed)
+        foreach (int fixedId in _fixedPaint)
         {
             if (!FixedVisible(fixedId)) continue;
             int hit = HitBox(fixedId, point);
             if (hit >= 0) top = hit;
         }
-        if (top < 0) top = HitBox(0, point);
+        if (top < 0) top = HitBox(_documentRoot, point);
         if (ActiveModal > 0 && !_dom.FlatContains(ActiveModal, top)) return ElementsAt(point)[0];
         return top;
     }
@@ -134,6 +218,8 @@ internal sealed partial class LayoutTree
     {
         ref var box = ref _boxes[id];
         var rect = Bounds(id);
+        if (box.Style.MatrixRequired && !InversePoint(LocalMatrix(id, rect), ref p)) return -1;
+        if (box.Style.ClipPath is { } shape && !shape.Contains(rect, p)) return -1;
         if (Slices(id) is { } slices)
         {
             if (!AcceptsPointer(id)) return -1;
@@ -141,10 +227,13 @@ internal sealed partial class LayoutTree
                 if (part.Offset(rect.X, rect.Y).Contains(p)) { hits?.Add(id); return id; }
             return -1;
         }
-        bool inside = rect.Contains(p);
+        bool inside = rect.Contains(p) && (box.Style.Radius.Unit == SizeUnit.Auto ||
+            CssClip.Contains(CssMotion.RoundBox(rect, box.Style.Radius), p));
         if (box.Style.Display == BoxDisplay.None || (!inside && box.Style.Clip)) return -1;
         if (box.Style.Display is BoxDisplay.Column or BoxDisplay.ColumnGroup) return -1;
         int result = inside && AcceptsPointer(id) ? (_dom.Tag(id) == "#text" ? _dom.FlatParent(id) : id) : -1;
+        bool hitAfter = _generatedBoxes.Count != 0 && ContainsPseudo(id, false, rect, p);
+        if (hitAfter || _generatedBoxes.Count != 0 && ContainsPseudo(id, true, rect, p)) result = id;
         if (result > 0) hits?.Add(result);
         if (box.Flow is not { } flow || box.Style.Clip && box.Style.Flow?.Edges != null && !ScrollPort(id).Contains(p)) return result;
         float local = p.Y - rect.Y - box.Style.PaddingTop - flow.ContentOffset + ScrollOffset(id);
@@ -203,6 +292,7 @@ internal sealed partial class LayoutTree
                 if (h >= 0 && !(h == row.Node && _boxes[h].Style.Display == BoxDisplay.Row && result != id && result >= 0)) result = h;
             }
         }
+        if (hitAfter && result != id) { hits?.Add(id); return id; }
         return result;
     }
 
@@ -229,8 +319,9 @@ internal sealed partial class LayoutTree
                 dc.FillRect(Screen, new Paint(canvasImage.BrushFor(Screen)));
                 _paintedBottom = Screen.Bottom;
             }
-            PaintBox(dc, 0, -ScrollX, -ScrollY, clip);
-            foreach (int id in _fixed)
+            if(background>=0 && _boxes[background].Style.Backdrop!=null)PaintBackdrop(dc,background,Screen,clip);
+            PaintBox(dc, _documentRoot, -ScrollX, -ScrollY, clip);
+            foreach (int id in _fixedPaint)
                 if (FixedVisible(id)) PaintBox(dc, id, 0, 0, clip);
             Flush(dc);
         }
@@ -262,12 +353,14 @@ internal sealed partial class LayoutTree
     {
         ref var b = ref _boxes[id];
         ref readonly var style = ref b.Style;
-        if (_dom.Selected is { Collapsed: false } || !_backdrop.IsOpaque || rect.Y < _paintedBottom || !style.Background.IsOpaque || style.Clip || style.Flow?.Edges != null ||
-            id == CanvasBackground || style.Image != null || style.Fixed || b.Inline || b.Flow is IndexedFlow || style.Decoration != 0 || rect.IsEmpty) return false;
+        if (_dom.Selected is { Collapsed: false } || !_backdrop.IsOpaque || rect.Y < _paintedBottom || !style.Background.IsOpaque || style.Clip ||
+            style.ClipPath != null || style.Radius.Unit != SizeUnit.Auto || style.Flow?.Edges != null ||
+            _generatedBoxes.Count != 0 && (_generatedBoxes.ContainsKey((id,true)) || _generatedBoxes.ContainsKey((id,false))) ||
+            id == CanvasBackground || style.Image != null || style.Backdrop!=null || style.Fixed || b.Inline || b.Flow is IndexedFlow || style.Decoration != 0 || rect.IsEmpty) return false;
         int leaf = _dom.FlatFirst(id);
         if (leaf < 0 || _dom.FlatNext(leaf) >= 0 || _dom.Tag(leaf) != "#text" ||
             b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { } paragraph ||
-            !style.Foreground.IsOpaque || style.Shadow.Enabled || !System.Text.Ascii.IsValid(_dom.TextContent(leaf))) return false;
+            style.TextShadow.Enabled || style.OutlineWidth > 0 || !style.Foreground.IsOpaque || style.Shadow.Enabled || !System.Text.Ascii.IsValid(_dom.TextContent(leaf))) return false;
         Fill(dc, rect, Color.Lerp(_backdrop, style.Background, style.Opacity));
         Flush(dc);
         paragraph.Layout.Paint(dc, new Point(rect.X + style.PaddingLeft, rect.Y + style.PaddingTop),
@@ -303,23 +396,80 @@ internal sealed partial class LayoutTree
         if (s.Display is BoxDisplay.None or BoxDisplay.Column or BoxDisplay.ColumnGroup) return;
         var rect = box.Local.Offset(originX + s.TranslateX + s.TranslateXFraction * box.Local.Width,
             originY + s.TranslateY + s.TranslateYFraction * box.Local.Height);
+        if (s.MatrixRequired)
+        {
+            var matrix = LocalMatrix(id, rect);
+            if (!Matrix3x2.Invert(matrix, out var inverse)) return;
+            var localClip = clip.TransformBounds(inverse);
+            if (!localClip.IsFinite) return;
+            Flush(dc);
+            _paintedBottom = float.PositiveInfinity;
+            dc.Save();
+            try
+            {
+                dc.Transform(matrix);
+                PaintBoxContents(dc, id, rect, localClip);
+                Flush(dc);
+            }
+            finally { dc.Restore(); }
+            return;
+        }
+        PaintBoxContents(dc, id, rect, clip);
+    }
+
+    private void PaintBoxContents(DrawingContext dc, int id, Rect rect, Rect clip)
+    {
+        if (_boxes[id].Style.ClipPath is not { } path)
+        {
+            PaintBoxLayer(dc, id, rect, clip);
+            return;
+        }
+        var shape = path.Resolve(rect);
+        if (!shape.Rect.IsFinite || shape.Rect.IsEmpty || !shape.Rect.Intersects(clip)) return;
+        Flush(dc);
+        dc.Save();
+        try
+        {
+            if (shape.IsRect) dc.ClipRect(shape.Rect);
+            else dc.ClipRoundRect(shape);
+            PaintBoxLayer(dc, id, rect, clip.Intersect(shape.Rect));
+            Flush(dc);
+        }
+        finally { dc.Restore(); }
+    }
+
+    private void PaintBoxLayer(DrawingContext dc, int id, Rect rect, Rect clip)
+    {
+        ref var box = ref _boxes[id];
+        ref readonly var s = ref box.Style;
         var paintBounds = s.Shadow.Enabled
             ? rect.Union(new Rect(rect.X + s.Shadow.X, rect.Y + s.Shadow.Y, rect.Width, rect.Height)) : rect;
+        if (s.OutlineWidth > 0) paintBounds = paintBounds.Inflate(s.OutlineWidth);
+        if (s.TextShadow.Enabled) paintBounds = paintBounds.Union(rect.Offset(s.TextShadow.X, s.TextShadow.Y));
         if (s.Filter != null) paintBounds = s.Filter.Inflate(paintBounds);
-        if (!paintBounds.Intersects(clip) && (s.Clip || box.Flow == null)) return;
-        if (s.Filter != null) clip = s.Filter.Inflate(clip);
-        if (s.Invisible && box.Flow == null) return;
+        if (!paintBounds.Intersects(clip) && (s.Clip || box.Flow == null && (_generatedBoxes.Count == 0 ||
+            !_generatedBoxes.ContainsKey((id, true)) && !_generatedBoxes.ContainsKey((id, false))))) return;
+        if (s.Filter != null)
+        {
+            // Reverse the outsets when finding source pixels. A shadow cast
+            // to the right requires input from beyond the left clip edge.
+            var expanded = s.Filter.Inflate(clip);
+            clip = new Rect(clip.X - (expanded.Right - clip.Right), clip.Y - (expanded.Bottom - clip.Bottom),
+                expanded.Width, expanded.Height);
+        }
+        if (s.Invisible && box.Flow == null && _generatedBoxes.Count == 0) return;
         if (!s.Invisible && s.Display == BoxDisplay.Cell && _boxes[box.Owner].Flow is { Horizontal: true }) CellBackdrop(dc, box, rect);
         if (s.Opacity <= 0) return;
         bool mask = s.Mask != null && !rect.IsEmpty;
+        if (mask && !rect.Intersects(clip)) return;
         bool layer = s.Opacity < 1 || mask || s.Filter != null;
         if (layer)
         {
             if (!s.Invisible && !mask && s.Filter == null && PaintFlatOpacity(dc, id, rect)) return;
             _paintedBottom = float.PositiveInfinity;
             Flush(dc);
-            dc.PushLayer(new LayerOptions(s.Opacity, BlendMode.SrcOver, mask ? rect : null, mask ? null : s.Filter));
-            if (mask && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, null, s.Filter));
+            dc.PushLayer(new LayerOptions(s.Opacity, BlendMode.SrcOver, mask ? rect.Intersect(clip) : clip, mask ? null : s.Filter));
+            if (mask && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, clip, s.Filter));
         }
         if (!s.Invisible)
         {
@@ -328,15 +478,27 @@ internal sealed partial class LayoutTree
             if (id != CanvasBackground && !s.Background.IsTransparent && s.Display is not (BoxDisplay.Row or BoxDisplay.RowGroup or BoxDisplay.HeaderGroup or BoxDisplay.FooterGroup))
             {
                 _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);
-                Fill(dc, rect, s.Background);
+                if (s.Radius.Unit == SizeUnit.Auto) Fill(dc, rect, s.Background);
+                else { Flush(dc); dc.FillRoundRect(CssMotion.RoundBox(rect, s.Radius), s.Background); }
             }
             if (id != CanvasBackground && s.Image is { } image && !rect.IsEmpty)
             {
                 Flush(dc);
-                dc.FillRect(rect, new Paint(image.BrushFor(rect)));
+                if (s.Radius.Unit == SizeUnit.Auto) dc.FillRect(rect, new Paint(image.BrushFor(rect)));
+                else dc.FillRoundRect(CssMotion.RoundBox(rect, s.Radius), new Paint(image.BrushFor(rect)));
                 _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);
             }
-            if (s.Flow?.Edges is { } edges) PaintBorder(dc, rect, edges);
+            if (s.Backdrop!=null && id!=CanvasBackground)PaintBackdrop(dc,id,rect,clip);
+            if (s.Flow?.Edges is { } edges && !CollapsedPart(id)) PaintStyledBorder(dc, rect, s, edges);
+            if (s.OutlineWidth > 0)
+            {
+                float w = s.OutlineWidth;
+                Rect outer = rect.Inflate(w);
+                Fill(dc, new Rect(outer.Left, outer.Top, outer.Width, w), s.OutlineColor);
+                Fill(dc, new Rect(outer.Left, rect.Bottom, outer.Width, w), s.OutlineColor);
+                Fill(dc, new Rect(outer.Left, rect.Top, w, rect.Height), s.OutlineColor);
+                Fill(dc, new Rect(rect.Right, rect.Top, w, rect.Height), s.OutlineColor);
+            }
             if (s.Marker != MarkerType.None && _dom.Tag(id) == "li") PaintMarker(dc, id, rect, s);
         }
         if (s.Clip)
@@ -346,8 +508,10 @@ internal sealed partial class LayoutTree
                 Math.Max(0, rect.Width - border.Left - border.Right), Math.Max(0, rect.Height - border.Top - border.Bottom)) : rect;
             clip = clip.Intersect(port);
             dc.Save();
-            dc.ClipRect(port);
+            if (s.Radius.Unit == SizeUnit.Auto) dc.ClipRect(port);
+            else dc.ClipRoundRect(CssMotion.RoundBox(port, s.Radius));
         }
+        PaintPseudoBox(dc, id, true, rect, clip);
         float x = rect.X + s.PaddingLeft, y = rect.Y + s.PaddingTop;
         if (!s.Invisible && _dom.Tag(id) == "details") PaintDisclosure(dc, id, new Point(x, y - s.LineHeight), s);
         if (box.Flow is { } flow)
@@ -375,8 +539,13 @@ internal sealed partial class LayoutTree
                         Fill(dc, bounds, color.WithAlpha(color.A * child.Style.Opacity));
                     }
                 }
-                else PaintBox(dc, row.Node, left, top + StickyShift(row.Node, flow, offset, y), clip);
+                else
+                {
+                    var shift = StickyShift(row.Node, flow, x, y);
+                    PaintBox(dc, row.Node, left + shift.X, top + shift.Y, clip);
+                }
             }
+            if (flow is TableFlow { Borders.Count: > 0 } table) PaintCollapsedBorders(dc, table.Borders, x, y, clip);
         }
         else if (_dom.Tag(id) is "input" or "textarea" or "select" or "progress")
         {
@@ -390,6 +559,7 @@ internal sealed partial class LayoutTree
             if (_dom.Tag(id) == "canvas") _canvas.Paint(id, dc, inner);
             else PaintImage(id, dc, inner, s.Foreground);
         }
+        PaintPseudoBox(dc, id, false, rect, clip);
         if (!s.Invisible && _focus == id && Focused == id) FocusRing(dc, rect);
         if (s.Clip) { Flush(dc); dc.Restore(); }
         if (layer)
@@ -457,6 +627,7 @@ internal sealed partial class LayoutTree
                 if (span.Invisible) continue;
                 var bounds = part.Bounds.Offset(x, y);
                 Fill(dc, bounds, span.Background);
+                if(span.Backdrop!=null)PaintBackdrop(dc,part.Node,bounds,bounds);
                 if (span.Image is { } image && !bounds.IsEmpty)
                 {
                     Flush(dc);
@@ -476,6 +647,13 @@ internal sealed partial class LayoutTree
                 if (paragraph.Generated != null && paragraph.Generated.TryGetValue(index, out var generated)) return generated;
                 ref readonly var style = ref _boxes[ids[index]].Style;
                 return (style.Foreground, style.Invisible);
+            }
+            for (int i = 0; i < ids.Length; i++)
+            {
+                var shadow = _boxes[ids[i]].Style.TextShadow;
+                if (!shadow.Enabled || RunColor(i).Hidden) continue;
+                paragraph.Layout.Paint(dc, new Point(x + shadow.X, y + shadow.Y), paragraph.Breaks,
+                    paragraph.Labels, i, new Paint(shadow.Color));
             }
             var (ink, hidden) = RunColor(0);
             int same = 1;
@@ -518,11 +696,11 @@ internal sealed partial class LayoutTree
             float size = style.FontSize, thickness = Math.Max(1, size / 16);
             var lines = style.Decoration & phase;
             if ((lines & TextDecorationLine.Underline) != 0)
-                Fill(dc, new Rect(left + x, y + baseline + size * .1f, width, thickness), style.Foreground);
+                Fill(dc, new Rect(left + x, y + baseline + size * .1f, width, thickness), style.DecorationColor);
             if ((lines & TextDecorationLine.Overline) != 0)
-                Fill(dc, new Rect(left + x, y + baseline - size * .8f, width, thickness), style.Foreground);
+                Fill(dc, new Rect(left + x, y + baseline - size * .8f, width, thickness), style.DecorationColor);
             if ((lines & TextDecorationLine.LineThrough) != 0)
-                Fill(dc, new Rect(left + x, y + baseline - size * .3f, width, thickness), style.Foreground);
+                Fill(dc, new Rect(left + x, y + baseline - size * .3f, width, thickness), style.DecorationColor);
         }
     }
 }

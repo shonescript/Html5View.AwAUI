@@ -24,9 +24,9 @@ internal sealed partial class PageScript
         engine.SetFunction<int, bool>("__page_isModal", layout.IsModal);
         engine.SetFunction<int>("__page_topDialog", () => layout.ActiveModal);
         engine.SetFunction<int>("__page_activate", activate);
-        engine.SetFunction<int, int, float>("__page_scrollMetric", layout.ScrollMetric);
-        engine.SetFunction<int, float, float, bool>("__page_scrollElement", layout.ScrollElement);
-        engine.SetFunction<int>("__page_reveal", id => layout.RevealElement(id, true));
+        engine.SetFunction<int, int, float>("__page_scrollMetric", (id, key) => layout.ViewFor(id).ScrollMetric(id, key));
+        engine.SetFunction<int, float, float, bool>("__page_scrollElement", (id, x, y) => layout.ViewFor(id).ScrollElement(id, x, y));
+        engine.SetFunction<int>("__page_reveal", id => layout.ViewFor(id).RevealElement(id, true));
         engine.SetFunction<int, bool, bool>("__page_focus", layout.FocusLink);
         engine.SetFunction("__page_takeFocus", (ref JsCallContext c) =>
             _focusEvents.TryDequeue(out var e) ? c.CreateArray([e.Old, e.Next, e.EndComposition, e.Change]) : JsValue.Null);

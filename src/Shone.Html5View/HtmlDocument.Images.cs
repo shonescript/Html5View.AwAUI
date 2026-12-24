@@ -5,7 +5,7 @@ using AwAUI.Imaging;
 
 namespace Shone.Html5;
 
-/// <summary>An opaque, single-use request for a host-owned PNG asset. Never interpret Source as a file or URL.</summary>
+/// <summary>An opaque, single-use request for a host-owned image. Never interpret Source as a file or URL.</summary>
 public sealed class HtmlImageRequest
 {
     private readonly CancellationTokenSource _cancellation = new();
@@ -47,7 +47,8 @@ public sealed partial class HtmlDocument
     private readonly List<(WeakReference<Bitmap> Bitmap, int Pixels)> _inFlight = [];
     private Action<HtmlImageRequest>? _loader;
     private long _pixels;
-    internal int ImageVersions => _images.Count + _borrowed.Count;
+    internal int ImageVersions => _images.Count + _borrowed.Count + _animationFrames + _vectorSources.Count;
+    private readonly HashSet<int> _vectorSources = [];
 
     /// <summary>Opt in before first layout. Only asset:NAME keys are forwarded. Start nonblocking work,
     /// then call CompleteImage on the document thread. There is no built-in file or network loader.</summary>
@@ -65,7 +66,17 @@ public sealed partial class HtmlDocument
         {
             if (_unsent.GetValueOrDefault(request.Id) != request) continue;
             _unsent.Remove(request.Id);
-            _loader!(request);
+            try { _loader!(request); }
+            catch
+            {
+                if (_requests.GetValueOrDefault(request.Id) == request)
+                {
+                    _requests.Remove(request.Id);
+                    request.Finish(cancel:true);
+                    FinishImage(request.Id,null);
+                }
+                throw;
+            }
         }
     }
 
@@ -94,6 +105,8 @@ public sealed partial class HtmlDocument
         _unsent.Remove(id);
         if (_requests.Remove(id, out var request)) request.Finish(cancel: true);
         _dom.ImageEvents.Remove(id);
+        if (_vectorSources.Remove(id)) Tree.ForgetImage(id);
+        StopAnimation(id);
         if (_dom.ImageStates.Remove(id, out var previous) && !previous.Complete) _dom.PendingImages--;
         if (_images.Remove(id, out var image))
         {
@@ -135,7 +148,8 @@ public sealed partial class HtmlDocument
         var candidate = ImageCandidate.Select(_dom, id, Tree.Media);
         if (_dom.ImageInfo(id)?.Candidate == candidate) return;
         RemoveSource(id);
-        if (candidate.Source.Length == 0 && _dom.Attribute(id, "src") == null && _dom.Attribute(id, "srcset") == null)
+        if (candidate.Source.Length == 0 && (_dom.Tag(id)=="video" ||
+            _dom.Attribute(id, "src") == null && _dom.Attribute(id, "srcset") == null))
         {
             Tree.Image(id, null);
             return;
@@ -149,21 +163,44 @@ public sealed partial class HtmlDocument
             return;
         }
         StartImage(id, candidate);
-        const string prefix = "data:image/png;base64,";
-        string source = candidate.Source;
+        LoadImageSource(id,candidate.Source);
+    }
+
+    private void LoadImageSource(int id,string source)
+    {
         if (_loader != null && source.Length is > 6 and <= 128 && source.StartsWith("asset:", StringComparison.Ordinal) &&
             !source.AsSpan(6).ContainsAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") && _requests.Count < MaxRequests)
         {
             _unsent[id] = NewRequest(id, source);
-            Tree.Image(id, null);
+            if(id>=0)Tree.Image(id, null);
             return;
         }
-        byte[]? png = null;
-        if (source.Length <= MaxBytes && source.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        if (source.Length <= MaxBytes && source.StartsWith("data:image/",StringComparison.OrdinalIgnoreCase) &&
+            source.IndexOf(',') is > 10 and <= 80 and var comma)
         {
-            if (DataUrl.TryBase64(source.AsSpan(prefix.Length), MaxBytes, out var decoded)) png = decoded;
+            var header=source[5..comma].ToLowerInvariant();
+            if (header is "image/svg+xml" or "image/svg+xml;charset=utf-8" or "image/svg+xml;utf8" && source.Length<=3*131072)
+            {
+                FinishImage(id,null,Uri.UnescapeDataString(source[(comma+1)..]));
+                return;
+            }
+            if (header is "image/png;base64" or "image/jpeg;base64" or "image/gif;base64" or "image/webp;base64" or
+                "image/svg+xml;base64" or "image/svg+xml;charset=utf-8;base64" &&
+                DataUrl.TryBase64(source.AsSpan(comma+1),MaxBytes,out var bytes))
+            {
+                string media=header[..header.IndexOf(';')];
+                if (media=="image/svg+xml")
+                {
+                    if(bytes.Length<=131072)
+                    {
+                        try { FinishImage(id,null,new System.Text.UTF8Encoding(false,true).GetString(bytes));return; }
+                        catch(System.Text.DecoderFallbackException) { }
+                    }
+                }
+                else if (MatchesMedia(bytes,media)) { FinishImage(id,bytes);return; }
+            }
         }
-        FinishImage(id, png);
+        FinishImage(id,null);
     }
 
     private void StartImage(int id, ImageCandidate candidate)
@@ -195,8 +232,15 @@ public sealed partial class HtmlDocument
         return _requests.TryGetValue(_dom.ById(elementId), out var request) && request.Token == token && CompleteImage(request, png);
     }
 
-    /// <summary>Return false for a stale, cancelled or already consumed request. A null or invalid PNG signals error.</summary>
+    /// <summary>Return false for a stale or consumed request. Accepts PNG, JPEG, GIF and WebP assets.</summary>
     public bool CompleteImage(HtmlImageRequest request, byte[]? png)
+        => CompleteImageCore(request,png,null);
+
+    /// <summary>Completes an authorized asset request using a self-contained SVG image.</summary>
+    public bool CompleteSvgImage(HtmlImageRequest request,string? svg)
+        => CompleteImageCore(request,null,svg is { Length: <=131072 } ? svg : null);
+
+    private bool CompleteImageCore(HtmlImageRequest request,byte[]? png,string? svg)
     {
         if (_disposed) return false;
         Check();
@@ -205,26 +249,42 @@ public sealed partial class HtmlDocument
         if (_requests.GetValueOrDefault(id) != request) return false;
         _requests.Remove(id);
         request.Finish(cancel: false);
-        FinishImage(id, png);
+        FinishImage(id, png,svg);
         Request();
         return true;
     }
 
-    private void FinishImage(int id, byte[]? png)
+    private void FinishImage(int id, byte[]? png,string? svg=null)
     {
+        if(id<0){FinishBackground(id,png,svg);return;}
         var state = _dom.ImageStates[id];
-        var image = png == null ? null : Decode(png);
+        var image = png == null || _dom.Tag(id)=="img" && !_canvas!.AcceptsImage(id)
+            ? null : DecodeAsset(id,png,state.Candidate.Source);
+        PageSvg? vector=null;
+        if (svg!=null && ReserveVersion(0) && _vectorSources.Count<64)
+        {
+            vector=SvgImage.LoadImage(svg,_embeddedText!);
+            if(vector!=null)
+            {
+                _vectorSources.Add(id);
+                state.Natural = new Size(vector.IntrinsicSize.Width/state.Candidate.Density,vector.IntrinsicSize.Height/state.Candidate.Density);
+            }
+        }
         if (image != null)
         {
-            _images[id] = image;
-            _pixels += (long)image.Width * image.Height;
-            _canvas!.SetImage(id, image);
+            if(!_animatedSources.ContainsKey(id))
+            {
+                _images[id] = image;
+                _pixels += (long)image.Width * image.Height;
+            }
+            if(_dom.Tag(id)=="img")_canvas!.SetImage(id, image);
             state.Natural = new Size(image.Width / state.Candidate.Density, image.Height / state.Candidate.Density);
         }
         state.Complete = true;
         _dom.PendingImages--;
-        if (_trusted) _dom.ImageEvents[id] = state;
-        Tree.Image(id, image);
+        if (_trusted && _dom.Tag(id)=="img") _dom.ImageEvents[id] = state;
+        if(vector!=null)Tree.ImageVector(id,vector);
+        else Tree.Image(id, image);
     }
 
     private Bitmap? Decode(byte[] png)
@@ -243,9 +303,13 @@ public sealed partial class HtmlDocument
             var kind = png.AsSpan(offset + 4, 4);
             if (length < 0 || length > png.Length - offset - 12 || kind.SequenceEqual("IHDR"u8)) return null;
             offset += length + 12;
-            if (kind.SequenceEqual("IEND"u8)) break;
+            if (kind.SequenceEqual("IEND"u8))
+            {
+                if(length!=0 || offset!=png.Length)return null;
+                break;
+            }
         }
-        try { return PngCodec.Decode(png); }
+        try { return ImageDecoder.Decode(png,(long)w*h); }
         catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or ArgumentException or OverflowException) { return null; }
     }
 
@@ -260,9 +324,9 @@ public sealed partial class HtmlDocument
         }
     }
 
-    private bool ReserveVersion(int pixels)
+    private bool ReserveVersion(int pixels,int count=1)
     {
-        if (ImageVersions + _inFlight.Count < MaxVersions && _pixels + pixels <= MaxPixels) return true;
+        if (ImageVersions + _inFlight.Count + count <= MaxVersions && _pixels + pixels <= MaxPixels) return true;
         CollectImages();
         for (int i = _inFlight.Count - 1; i >= 0; i--)
         {
@@ -271,7 +335,7 @@ public sealed partial class HtmlDocument
             _pixels -= entry.Pixels;
             _inFlight.RemoveAt(i);
         }
-        return ImageVersions + _inFlight.Count < MaxVersions && _pixels + pixels <= MaxPixels;
+        return ImageVersions + _inFlight.Count + count <= MaxVersions && _pixels + pixels <= MaxPixels;
     }
 
     private void Release(Bitmap image)
@@ -294,11 +358,20 @@ public sealed partial class HtmlDocument
         _requests.Clear();
         _unsent.Clear();
         _loader = null;
+        foreach (var playback in _playbacks)
+            foreach(var frame in playback.Frames) Release(frame);
+        _playbacks.Clear();
+        _animatedSources.Clear();
+        _vectorSources.Clear();
+        _animationFrames=_playingImages=0;
         foreach (var image in _images.Values) Release(image);
         foreach (var image in _borrowed) Release(image);
         _images.Clear();
         _borrowed.Clear();
+        _published.Clear();
+        _responsive.Clear();
         _inFlight.Clear();
+        _pixels=0;
         _dom.DeferredImages.Clear();
         _dom.ImageStates.Clear();
         _dom.ImageEvents.Clear();

@@ -16,10 +16,14 @@ internal sealed partial class PageScript
             }
             return collectionView(read,nodesOnly);
           }
-          function collectionView(read,nodesOnly){
+          function collectionView(read,nodesOnly,resolveName){
             function namedItem(name){
               name=semanticString(name);
               if(!name)return null;
+              if(resolveName){
+                const entry=resolveName(name);
+                return node(typeof entry==='number'?entry:entry[0]);
+              }
               for(const id of read()){
                 if(host.attr(id,'id')===name||(!host.svg(id)&&host.attr(id,'name')===name))return node(id);
               }
@@ -60,18 +64,69 @@ internal sealed partial class PageScript
             });
           }
           const formLists=new WeakMap();
-          function formList(form){
-            if(!formLists.has(form))formLists.set(form,liveQuery(()=>host.formControls(idOf(form))));
-            return formLists.get(form);
+          function formIndex(form){
+            let index=formLists.get(form);
+            if(!index){
+              const id=idOf(form);
+              let revision=-1,controls,names;
+              function read(){
+                const version=host.queryRevision();
+                if(revision!==version){
+                  controls=host.formControls(id);
+                  revision=version;
+                  names=undefined;
+                }
+                return controls;
+              }
+              function named(key){
+                const items=read();
+                if(!names){
+                  const map=new Map();
+                  function add(name,id){
+                    if(!name)return;
+                    const before=map.get(name);
+                    if(before===undefined)map.set(name,id);
+                    else if(typeof before==='number')map.set(name,[before,id]);
+                    else before.push(id);
+                  }
+                  for(const control of items){
+                    const id=host.attr(control,'id'),name=host.attr(control,'name');
+                    add(id,control);
+                    if(name!==id)add(name,control);
+                  }
+                  names=map;
+                }
+                return names.get(key)??-1;
+              }
+              formLists.set(form,index={list:collectionView(read,false,named),named});
+            }
+            return index;
           }
-          function lookupName(owner,key){
-            if(typeof key!=='string'||!key)return;
+          function formList(form){return formIndex(form).list}
+          function lookupName(owner,key,windowName=false){
+            if(typeof key!=='string'||!key||owner instanceof XMLDocument)return;
             const form=owner instanceof HTMLFormElement;
             if(form&&String(key>>>0)===key)return formList(owner).item(key)??undefined;
-            const select=form?()=>host.formControls(idOf(owner)).filter(id=>host.attr(id,'name')===key||host.attr(id,'id')===key):
-              ()=>host.collect(idOf(owner),'*',true).filter(id=>['form','img','embed','object','iframe'].includes(host.tag(id))&&host.attr(id,'name')===key);
-            const group=liveQuery(select,form);
-            return group.length>1?group:group[0];
+            const root=idOf(owner);
+            const select=form?formIndex(owner).named:null;
+            let values=form?select(key):host.namedNodes(root,key,windowName);
+            if(typeof values==='number'){
+              if(values<0)return;
+              const result=node(values);
+              if(!form&&result instanceof HTMLIFrameElement&&(!windowName||host.attr(values,'name')===key))
+                return frameView(result)??undefined;
+              return result;
+            }
+            let revision=host.queryRevision();
+            return collectionView(()=>{
+              const version=host.queryRevision();
+              if(version!==revision){
+                values=form?select(key):host.namedNodes(root,key,windowName);
+                if(typeof values==='number')values=values<0?[]:[values];
+                revision=version;
+              }
+              return values;
+            },form);
           }
           function namedWrapper(target){
             const proxy=new Proxy(target,{

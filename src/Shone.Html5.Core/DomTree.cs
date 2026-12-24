@@ -29,6 +29,7 @@ internal sealed partial class DomTree
 
     private readonly List<Node[]> _pages = [];
     private readonly Dictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
+    private List<string>? _provisionalNames;
     private readonly Dictionary<string, int> _ids = new(StringComparer.Ordinal);
     private long _order, _attributeRevision;
     internal double QueryRevision => _order + _attributeRevision;
@@ -66,16 +67,15 @@ internal sealed partial class DomTree
         var result = new StringBuilder();
         for (int id = FirstChild(0); id >= 0; id = NextWithin(0, id))
         {
-            if (Tag(id) != "style" || IsSvg(id)) continue;
+            if (!SheetOwner(id)) continue;
             int p = Parent(id);
             while (p > 0 && Tag(p) != "template") p = Parent(p);
             if (p > 0) continue;
             if (result.Length > 0) result.Append('\n');
-            AppendSheet(result, id, TextContent(id));
+            AppendSheet(result, id, SheetText(id));
             if (result.Length > 2_097_152) throw new InvalidOperationException("Stylesheet budget exceeded.");
         }
-        AppendAdopted(result, 0);
-        StyleText = result.ToString();
+        StyleText = FinishStyleText(result, 0);
     }
     internal int Count { get; private set; }
     internal bool HasFrames { get; private set; }
@@ -115,6 +115,7 @@ internal sealed partial class DomTree
         if (name.Length > MaxNameChars - _nameChars) throw new InvalidOperationException("DOM name budget exceeded.");
         var lower = name.ToString().ToLowerInvariant();
         _names.Add(lower, lower);
+        _provisionalNames?.Add(lower);
         _nameChars += lower.Length;
         return lower;
     }
@@ -157,14 +158,16 @@ internal sealed partial class DomTree
                 x.Depth - At(left).Depth != y.Depth - At(right).Depth ||
                 (x.Attributes?.Length ?? 0) != (y.Attributes?.Length ?? 0)) return false;
             if (x.Attributes != null)
-                foreach (var attr in x.Attributes) if (Attribute(b, attr.Name) != attr.Value) return false;
+                foreach (var attr in x.Attributes)
+                    if (Attribute(b, attr.Name) != attr.Value ||
+                        AttributeNamespace(a,attr.Name) != AttributeNamespace(b,attr.Name)) return false;
             a = NextWithin(left, a);
             b = NextWithin(right, b);
         }
         return a < 0 && b < 0;
     }
 
-    internal void SetAttribute(int id, string name, string? value)
+    internal void SetAttribute(int id, string name, string? value, string? attributeNamespace = null)
     {
         if (!IsElement(id)) throw new ArgumentException("Expected an element.", nameof(id));
         ArgumentException.ThrowIfNullOrEmpty(name);
@@ -175,9 +178,15 @@ internal sealed partial class DomTree
         while (index < attributes.Length && !string.Equals(attributes[index].Name, name, comparison)) index++;
         bool adding = index == attributes.Length;
         string? previous = adding ? null : attributes[index].Value;
+        if (!adding && attributeNamespace == null && _attributeNamespaces.Count != 0)
+            attributeNamespace = AttributeNamespace(id, attributes[index].Name);
         if (value == previous)
         {
-            if (!adding) Mutations?.Attribute(id, attributes[index].Name, previous);
+            if (!adding)
+            {
+                if (attributeNamespace != null) _attributeNamespaces[(id,attributes[index].Name)] = attributeNamespace;
+                Mutations?.Attribute(id, attributes[index].Name, previous, attributeNamespace);
+            }
             // Writing either canvas dimension resets its bitmap, even without a size change.
             if (!adding && node.Tag == "canvas" && attributes[index].Name is "width" or "height")
             {
@@ -210,14 +219,20 @@ internal sealed partial class DomTree
                 _attributeCount++;
             }
             attributes[index] = new Attr(name, value);
+            if (attributeNamespace != null) _attributeNamespaces[(id,name)] = attributeNamespace;
         }
         node.Attributes = attributes.Length == 0 ? null : attributes;
         _attributeRevision++;
-        Mutations?.Attribute(id, name, previous);
-        if (!node.Connected && !node.Svg && (node.Tag == "img" && name is "src" or "srcset" or "sizes" || node.Tag == "canvas" && name is "width" or "height"))
+        Mutations?.Attribute(id, name, previous, attributeNamespace);
+        if (node.Tag == "iframe" && name is "src" or "srcdoc" or "sandbox") RetireFrame(id);
+        if (!node.Connected && !node.Svg && (node.Tag == "img" && name is "src" or "srcset" or "sizes" ||
+            node.Tag == "video" && name == "poster" || node.Tag == "canvas" && name is "width" or "height"))
             node.PendingResource = true;
-        if (name == "name" && node.Connected && node.Tag is "form" or "iframe" or "img" or "embed" or "object")
-            QueueWindowKey(value);
+        if (Scripting && node.Connected && name == "name" && NamedTag(id))
+        {
+            TrackName(id, previous, false);
+            TrackName(id, value, true);
+        }
         if (name == "id" && node.Connected)
         {
             Unindex(id, previous);
@@ -242,30 +257,10 @@ internal sealed partial class DomTree
 
     // Only connected elements participate. Duplicate IDs form an intrusive list;
     // their tree order is decided on lookup, not by touching unrelated siblings.
-    private HashSet<string>? _windowKeys;
-    internal bool HasWindowKeys => _windowKeys is { Count: > 0 };
-    internal string[] TakeWindowKeys()
-    {
-        if (!HasWindowKeys) return [];
-        var keys = _windowKeys!.ToArray();
-        _windowKeys!.Clear();
-        return keys;
-    }
-
-    private void QueueWindowKey(string? key)
-    {
-        if (Scripting && key is { Length: > 0 and <= 256 } && _windowKeys?.Count is not >= 4096)
-            (_windowKeys ??= new(StringComparer.Ordinal)).Add(key);
-    }
-
     private void Index(int id, string? key)
     {
-        if (Scripting)
-        {
-            QueueWindowKey(key);
-            if (Tag(id) is "form" or "iframe" or "img" or "embed" or "object") QueueWindowKey(Attribute(id,"name"));
-        }
         if (string.IsNullOrEmpty(key)) return;
+        if (Scripting) QueueWindowKey(key);
         if (_ids.TryGetValue(key, out int head))
         {
             At(head).PreviousId = id;
@@ -277,6 +272,7 @@ internal sealed partial class DomTree
     private void Unindex(int id, string? key)
     {
         if (string.IsNullOrEmpty(key)) return;
+        if (Scripting) QueueWindowKey(key);
         ref var node = ref At(id);
         if (node.NextId >= 0) At(node.NextId).PreviousId = node.PreviousId;
         if (node.PreviousId >= 0) At(node.PreviousId).NextId = node.NextId;
@@ -508,7 +504,7 @@ internal sealed partial class DomTree
         if (StyleSheetsChanged != null && (node.Connected || connected))
         {
             for (int i = child; i >= 0; i = NextWithin(child, i))
-                if (At(i).Tag == "style") { StyleSheetsChanged(); break; }
+                if (At(i).Tag == "style" || _linkSheets.ContainsKey(i)) { StyleSheetsChanged(); break; }
         }
         if (delta == 0 && node.Connected == connected) return;
         for (int i = child; i >= 0; i = NextWithin(child, i))
@@ -517,13 +513,16 @@ internal sealed partial class DomTree
             current.Depth += delta;
             if (current.Connected == connected) continue;
             current.Connected = connected;
+            if (current.Tag == "link" && !current.Svg) ResetStyleLink(i);
+            if (current.Tag == "iframe" && !connected) RetireFrame(i);
+            if (Scripting) TrackNamedElement(i, connected);
             if (!connected && current.Tag is "input" or "textarea" or "option" or "select") ControlDetached?.Invoke(i);
             if (current.Tag == "details")
             {
                 if (connected) JoinGroup(i, opening: false);
                 else LeaveGroup(i, Attribute(i, "name"));
             }
-            if (!connected && (current.Tag == "img" && !current.Svg || current.Tag == "svg" && current.Svg))
+            if (!connected && (current.Tag is "img" or "video" && !current.Svg || current.Tag == "svg" && current.Svg))
             {
                 current.PendingResource = !current.Svg;
                 ImageDisconnected?.Invoke(i);

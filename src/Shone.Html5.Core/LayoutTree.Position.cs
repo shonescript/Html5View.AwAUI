@@ -6,6 +6,8 @@ namespace Shone.Html5;
 internal sealed partial class LayoutTree
 {
     private static BoxPosition Position(in BoxStyle style) => style.Flow?.Position ?? BoxPosition.Static;
+    private static bool PositionedContainer(in BoxStyle style) => Position(style) != BoxPosition.Static ||
+        style.HasTransform || style.Motion?.Path != null || style.Filter != null;
     private static bool Floating(in BoxStyle style) => style.Flow is { Float: FloatSide.Left or FloatSide.Right,
         Position: not (BoxPosition.Absolute or BoxPosition.Fixed) };
 
@@ -16,7 +18,7 @@ internal sealed partial class LayoutTree
         {
             // Only flag ancestors between the placeholder and its containing block.
             // A static, even padded, wrapper is not the basis of percentage insets.
-            while (parent > 0 && Position(_boxes[parent].Style) == BoxPosition.Static)
+            while (parent > 0 && parent != _documentRoot && !PositionedContainer(_boxes[parent].Style))
             {
                 _boxes[parent].AbsolutePath = true;
                 parent = _dom.FlatParent(parent);
@@ -28,7 +30,8 @@ internal sealed partial class LayoutTree
 
     private static long Layer(in BoxStyle s) => Position(s) != BoxPosition.Static
         ? s.Grid?.ZIndex is < 0 and int z ? z : 3L + (s.Grid?.ZIndex ?? 0)
-        : Floating(s) ? 1 : 0;
+        : s.HasTransform || s.Motion?.Path != null || s.Filter != null || s.ClipPath != null || s.Mask != null || s.Opacity < 1 ? 3 :
+            Floating(s) ? 1 : 0;
 
     private float ShrinkToFit(int id, float available)
     {
@@ -105,7 +108,7 @@ internal sealed partial class LayoutTree
             else if (!b.Style.Fixed && source != null && b.Slot < source.Rows.Count)
             {
                 float top = source.Top(b.Slot);
-                if (b.AbsolutePath && position == BoxPosition.Static)
+                if (b.AbsolutePath && !PositionedContainer(b.Style))
                     CollectAbsolute(owner, n, target, x + source.Left(b.Slot), y + top);
                 if (!Floating(b.Style)) cursor = top + source.Rows[b.Slot].Height;
             }
@@ -116,7 +119,7 @@ internal sealed partial class LayoutTree
     {
         ref readonly var parent = ref _boxes[owner].Style;
         float cw = width + parent.PaddingLeft + parent.PaddingRight;
-        float ch = owner == 0 ? _viewport.Height : height + parent.PaddingTop + parent.PaddingBottom;
+        float ch = owner == _documentRoot ? _viewport.Height : height + parent.PaddingTop + parent.PaddingBottom;
         var offsets = CollectionsMarshal.AsSpan(flow.Offsets);
         for (int i = 0; i < offsets.Length; i++)
         {
@@ -139,24 +142,40 @@ internal sealed partial class LayoutTree
     }
 
     // Clamp at consumption time. Scrolling does not mutate layout or rebuild the index.
-    private float StickyShift(int id, FlowIndex flow, float offset, float origin)
+    private Point StickyShift(int id, FlowIndex flow, float x, float y)
     {
-        if (_boxes[id].Style.Flow is not { Position: BoxPosition.Sticky } sticky || flow is not (FragmentFlow or FlexFlow)) return 0;
-        float height = flow is FragmentFlow f ? f.ContentHeight : flow.Total;
-        if (flow is FlexFlow) offset = _boxes[id].Local.Y - _boxes[id].Style.MarginTop;
         ref var box = ref _boxes[id];
-        float y = origin + (flow is FlexFlow ? 0 : offset) + box.Local.Y;
-        float shift = 0;
+        if (box.Style.Flow is not { Position: BoxPosition.Sticky } sticky || flow is not IndexedFlow) return default;
+        ref var owner = ref _boxes[box.Owner];
+        float width = owner.Local.Width - owner.Style.PaddingLeft - owner.Style.PaddingRight;
+        float height = owner.Local.Height - owner.Style.PaddingTop - owner.Style.PaddingBottom;
+        // A scroll container's content extends past its own padding box.
+        if (flow is FragmentFlow fragments) height = Math.Max(height, fragments.ContentHeight);
+        else height = Math.Max(height, flow.Total);
+        if (sticky.Left.Unit != SizeUnit.Auto || sticky.Right.Unit != SizeUnit.Auto)
+            width = Math.Max(width, flow is FragmentFlow f ? f.ContentWidth : width);
         var port = Screen;
-        for (int p = box.Owner; p > 0 && p != _html; p = _boxes[p].Owner)
+        for (int p = box.Owner; p > 0 && p != _html && p != _documentRoot; p = _boxes[p].Owner)
         {
-            if (_boxes[p].Style.Overflow >= OverflowMode.Hidden) { port = Bounds(p); break; }
-            if (_boxes[p].Style.Fixed) break;
+            if (_boxes[p].Style.Overflow >= OverflowMode.Hidden) { port = ScrollPort(p); break; }
+            if (_boxes[p].Style.Fixed || _boxes[p].Owner == p) break;
         }
-        if (sticky.Bottom.Resolve(port.Height) is float bottom)
-            shift = Math.Max(-offset, Math.Min(0, port.Bottom - bottom - y - box.Local.Height));
-        if (sticky.Top.Resolve(port.Height) is float top)
-            shift = Math.Min(Math.Max(0, height - offset - OuterHeight(box)), Math.Max(shift, port.Top + top - y));
-        return shift;
+        float left = flow.Left(box.Slot) + box.Local.X, top = flow.Top(box.Slot) + box.Local.Y;
+        return new Point(
+            ClampSticky(sticky.Left, sticky.Right, port.Left, port.Width, x + left, box.Local.Width,
+                box.Style.MarginLeft - left, width - left - box.Local.Width - box.Style.MarginRight),
+            ClampSticky(sticky.Top, sticky.Bottom, port.Top, port.Height, y + top, box.Local.Height,
+                box.Style.MarginTop - top, height - top - box.Local.Height - box.Style.MarginBottom));
+
+        static float ClampSticky(BoxSize start, BoxSize end, float edge, float length, float position,
+            float size, float minimum, float maximum)
+        {
+            float shift = 0;
+            if (end.Resolve(length) is float after)
+                shift = Math.Min(0, edge + length - after - position - size);
+            if (start.Resolve(length) is float before)
+                shift = Math.Max(shift, edge + before - position);
+            return Math.Clamp(shift, Math.Min(0, minimum), Math.Max(0, maximum));
+        }
     }
 }
