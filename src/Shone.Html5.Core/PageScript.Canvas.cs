@@ -224,11 +224,18 @@ internal sealed partial class PageScript
                 if(!Number.isInteger(h) || w*h*4!==data.length) throw new DOMException('Invalid size','IndexSizeError');
               } else { w=w>>>0; h=h>>>0; }
               pixelSize(w,h);
-              Object.defineProperties(this,{width:{value:w},height:{value:h},data:{value:data ?? new Uint8ClampedArray(w*h*4)}});
+              Object.defineProperties(this,{width:{value:w},height:{value:h},colorSpace:{value:'srgb'},data:{value:data ?? new Uint8ClampedArray(w*h*4)}});
             }
           }
+          const readHints=new WeakMap();
           class CanvasRenderingContext2D {
-            constructor(canvas) { Object.defineProperty(this, 'canvas', { value: canvas }); }
+            constructor(canvas,options) {
+              Object.defineProperty(this, 'canvas', { value: canvas });
+              readHints.set(this,!!options?.willReadFrequently);
+            }
+            getContextAttributes(){
+              return {alpha:true,colorSpace:'srgb',desynchronized:false,willReadFrequently:readHints.get(this)};
+            }
             setLineDash(values) { host.setDash.call(this,...values); }
             setTransform(a,b,c,d,e,f) {
               if (arguments.length<=1) {

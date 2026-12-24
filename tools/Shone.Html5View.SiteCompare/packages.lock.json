@@ -2,6 +2,25 @@
   "version": 1,
   "dependencies": {
     "net11.0": {
+      "AwAUI.Headless": {
+        "type": "Direct",
+        "requested": "[0.2.25, )",
+        "resolved": "0.2.25",
+        "contentHash": "hWbvg1u8Mu9bmzAKdkS5Te/q0YeTekDB+ZQ9/7XZVu4pyaxrtJoz0sWb/1umkqu/iILPrZL1rDMpulmsqGBQOA==",
+        "dependencies": {
+          "AwAUI.Platform": "0.2.25"
+        }
+      },
+      "AwAUI.Render": {
+        "type": "Direct",
+        "requested": "[0.2.25, )",
+        "resolved": "0.2.25",
+        "contentHash": "B72+AjEwBCKoSxj/JeonDiA1VDUAhU2j6qvJKb7Y6nUOAOh9CXQhOhpo7sR2vS+yIIatBUU4CitaNDGXh85KYg==",
+        "dependencies": {
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Scene": "0.2.25"
+        }
+      },
       "Acornima": {
         "type": "Transitive",
         "resolved": "1.9.1",

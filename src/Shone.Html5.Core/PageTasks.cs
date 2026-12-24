@@ -4,9 +4,9 @@ namespace Shone.Html5;
 
 // Per-realm, owner-thread only. Entries are removed eagerly, so repeatedly scheduling
 // and cancelling future timers cannot leave an unbounded tail of stale heap records.
-internal sealed class PageTasks
+internal sealed class PageTasks(int maximum = PageTasks.Capacity)
 {
-    private const int MaxTimers = 4096;
+    internal const int Capacity = 4096;
     private sealed class Entry(int handle, JsFunction callback, int interval)
     {
         internal readonly int Handle = handle;
@@ -24,7 +24,7 @@ internal sealed class PageTasks
 
     internal int Schedule(double now, int delay, bool repeat, JsFunction callback)
     {
-        if (_active.Count >= MaxTimers) return 0;
+        if (_active.Count >= maximum) return maximum < Capacity ? -1 : 0;
         delay = Math.Max(repeat ? 1 : 0, delay);
         int handle = checked(++_nextHandle);
         var entry = new Entry(handle, callback, repeat ? delay : 0) { Key = (now + delay, ++_sequence) };

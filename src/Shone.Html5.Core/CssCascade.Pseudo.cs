@@ -75,7 +75,7 @@ internal sealed partial class CssCascade
         {
             foreach (var rule in candidates)
             {
-                if (rule.Target != target || !rule.HasContent || !MediaActive(rule.Rank) ||
+                if (rule.Target != target || !rule.HasContent || !ConditionsMatch(rule.Rank, id) ||
                     !Matches(_dom, rule.Parts, id, ref budget)) continue;
                 ulong rank = rule.ContentImportant ? Important | rule.Rank : rule.Rank;
                 if (found && rank < winningRank) continue;

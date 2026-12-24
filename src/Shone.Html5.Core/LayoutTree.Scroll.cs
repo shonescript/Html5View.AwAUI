@@ -6,8 +6,9 @@ internal sealed partial class LayoutTree
 {
     // The overwhelmingly common case is document-only scrolling. Do not enlarge
     // every layout box just to retain offsets for a few active scroll ports.
-    private Dictionary<int, float>? _scrolled;
-    private float ScrollOffset(int id) => _scrolled?.GetValueOrDefault(id) ?? 0;
+    private Dictionary<int, Point>? _scrolled;
+    private float ScrollOffset(int id) => _scrolled?.GetValueOrDefault(id).Y ?? 0;
+    private float ScrollLeft(int id) => _scrolled?.GetValueOrDefault(id).X ?? 0;
     internal event Action<int>? Scrolled;
 
     private Rect ScrollPort(int id)
@@ -37,10 +38,17 @@ internal sealed partial class LayoutTree
         if (!_dom.ComposedConnected(id)) return 0;
         if (id == _html) return metric switch
         {
-            0 => ScrollY, 1 => _viewport.Height, _ => Math.Max(_viewport.Height, ContentHeight)
+            0 => ScrollY, 1 => _viewport.Height, 3 => ScrollX, 4 => _viewport.Width,
+            5 => Math.Max(_viewport.Width, _horizontalExtent ??= RightEdge(0, 0)), _ => Math.Max(_viewport.Height, ContentHeight)
         };
         if (!HasBox(id)) return 0;
         ref readonly var box = ref _boxes[id];
+        if (metric == 3) return ScrollLeft(id);
+        if (metric is 4 or 5)
+        {
+            float edgesX = box.Style.Flow?.Edges is { } e ? e.Left + e.Right : 0;
+            return (metric == 4 ? box.Local.Width : RightEdge(id, 0, true)) - edgesX;
+        }
         float border = box.Style.Flow?.Edges is { } edges ? edges.Top + edges.Bottom : 0;
         return metric switch { 0 => ScrollOffset(id), 1 => box.Local.Height - border, _ => ScrollExtent(id) - border };
     }
@@ -60,47 +68,66 @@ internal sealed partial class LayoutTree
         return Math.Min(value, ScrollExtent(id) - b.Local.Height);
     }
 
+    private Point ClampScroll(int id, Point offset)
+    {
+        float x = 0;
+        if (offset.X > 0 && float.IsFinite(offset.X) && HasBox(id) && _boxes[id].Style.Overflow >= OverflowMode.Hidden)
+            x = Math.Min(offset.X, Math.Max(0, RightEdge(id, 0, true) - _boxes[id].Local.Width));
+        return new Point(x, ClampScroll(id, offset.Y));
+    }
+
     private void ClampScrolled()
     {
         foreach (var (id, current) in _scrolled!)
         {
-            float next = ClampScroll(id, current);
+            var next = ClampScroll(id, current);
             if (current == next) continue;
-            if (next == 0) _scrolled.Remove(id); else _scrolled[id] = next;
+            if (next == default) _scrolled.Remove(id); else _scrolled[id] = next;
             _refreshVisible = true;
             ChangedPixels(id);
             Scrolled?.Invoke(id);
         }
     }
 
-    internal bool ScrollElement(int id, float y)
+    internal bool ScrollElement(int id, float y) =>
+        ScrollElement(id, id == _html || id == 0 ? ScrollX : ScrollLeft(id), y);
+
+    internal bool ScrollElement(int id, float x, float y)
     {
         Ensure(true);
         if (id == _html || id == 0)
         {
-            float old = ScrollY;
-            Scroll(y);
-            return old != ScrollY;
+            float oldX = ScrollX, oldY = ScrollY;
+            Scroll(x,y);
+            return oldX != ScrollX || oldY != ScrollY;
         }
         if (!_dom.ComposedConnected(id)) return false;
-        float current = ScrollOffset(id), next = ClampScroll(id, y);
+        Point current = _scrolled?.GetValueOrDefault(id) ?? default;
+        var next = ClampScroll(id, new Point(x,y));
         if (next == current) return false;
         _scrolled ??= [];
-        if (current == 0 && _scrolled.Count >= 4096) throw new InvalidOperationException("Active scroll container limit exceeded.");
-        if (next != 0) _scrolled[id] = next; else _scrolled.Remove(id);
+        if (current == default && _scrolled.Count >= 4096) throw new InvalidOperationException("Active scroll container limit exceeded.");
+        if (next != default) _scrolled[id] = next; else _scrolled.Remove(id);
         ChangedPixels(id);
         RevealViewport();
         Scrolled?.Invoke(id);
         return true;
     }
 
-    internal bool ScrollChain(int hit, float delta)
+    internal bool ScrollChain(int hit, float delta, float horizontal = 0, bool pages = false)
     {
         Ensure(true);
         if (!_dom.ComposedConnected(hit)) return false;
         for (int id = hit; id > 0 && id != _html; id = _dom.FlatParent(id))
-            if (_boxes[id].Style.Overflow == OverflowMode.Scroll && ScrollElement(id, ScrollOffset(id) + delta)) return true;
-        return ScrollElement(0, ScrollY + delta);
+        {
+            if (_boxes[id].Style.Overflow != OverflowMode.Scroll) continue;
+            var port = pages ? ScrollPort(id) : default;
+            float dx = pages ? horizontal * port.Width * .875f : horizontal;
+            float dy = pages ? delta * port.Height * .875f : delta;
+            if (ScrollElement(id, ScrollLeft(id) + dx, ScrollOffset(id) + dy)) return true;
+        }
+        return ScrollElement(0, ScrollX + (pages ? horizontal * _viewport.Width * .875f : horizontal),
+            ScrollY + (pages ? delta * _viewport.Height * .875f : delta));
     }
 
     internal void RevealElement(int id, bool alignTop)

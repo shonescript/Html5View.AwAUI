@@ -21,7 +21,9 @@ internal sealed partial class PageScript
 
     private const string NavigationBindings = """
           class Location {
-            get href(){return this.hash}
+            get href(){return host.environment('href')}
+            get origin(){return host.environment('origin')}
+            get hostname(){return host.environment('domain')}
             set href(value){this.assign(value)}
             assign(value){
               const url=String(value);
@@ -31,7 +33,7 @@ internal sealed partial class PageScript
             replace(value){host.navigate(String(value),'GET','',true)}
             get hash() { return host.locationHash(); }
             set hash(value) { host.navigateFragment(String(value)); }
-            toString() { return this.hash; }
+            toString() { return this.href; }
           }
           class History {
             get length() { return host.historyLength(); }

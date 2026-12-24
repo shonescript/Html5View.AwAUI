@@ -6,6 +6,17 @@ namespace Shone.Html5;
 
 internal sealed partial class RetainedCanvas
 {
+    internal byte[]? Snapshot(int id, int maximumBytes)
+    {
+        if (!_surfaces.TryGetValue(id, out var surface)) return null;
+        var size = surface.Size;
+        long pixels = (long)size.Width * size.Height;
+        if (pixels is <= 0 or > MaxPixelsPerCall || pixels * 4 > maximumBytes) return null;
+        surface.Seal();
+        if (surface.Sealed.Count == 0 && (surface.Replace || surface.Segments.Count == 0)) return null;
+        return Read(id, 0, 0, size.Width, size.Height);
+    }
+
     // No GPU synchronization, software page backing or new renderer. Resolve only integral solid
     // rectangles from our immutable lists into a small requested window. Never read borrowed images
     // or return invented pixels for unsupported primitives, fractional coverage, paths or layers.

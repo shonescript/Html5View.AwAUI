@@ -15,6 +15,7 @@ internal sealed partial class DomTree
     };
 
     private HtmlParser? _parser;
+    internal List<string>? InlineModules { get; private set; }
 
     internal static DomTree Parse(string html, bool pauseForScripts = false, bool document = false,
         bool trustedDocumentNodes = false)
@@ -22,6 +23,8 @@ internal sealed partial class DomTree
         html = NormalizeInput(html);
         if (LooksLikeDocNodes(html, trustedDocumentNodes)) html = JauntToHtml(html, trustedDocumentNodes);
         var tree = new DomTree();
+        html = NormalizeInput(html);
+        if (document && html is ['\uFEFF', ..]) html = html[1..];
         var parser = new HtmlParser(tree, html, document);
         if (parser.Read(pauseForScripts)) tree._parser = parser;
         return tree;
@@ -44,7 +47,7 @@ internal sealed partial class DomTree
 
     private static bool IsVoid(string tag) => tag is "area" or "base" or "br" or "col" or "embed" or "hr" or "img" or
         "input" or "link" or "meta" or "param" or "source" or "track" or "wbr";
-    private static bool IsRaw(string tag) => tag is "script" or "style" or "noscript" or "iframe" or "noembed" or
+    private static bool IsRaw(string tag) => tag is "script" or "js" or "lua" or "py" or "cs" or "lisp" or "style" or "noscript" or "iframe" or "noembed" or
         "noframes" or "xmp" or "plaintext";
 
     private sealed class HtmlParser(DomTree tree, string html, bool document = false, int root = 0, string context = "", bool svgContext = false)
@@ -759,7 +762,13 @@ internal sealed partial class DomTree
                 if (_styles.Length != 0) _styles.Append('\n');
                 _styles.Append(text);
             }
-            else if (tag == "script" && closed && IsInlineClassic(id))
+            else if (tag == "script" && closed && tree.Attribute(id,"src") == null &&
+                string.Equals(tree.Attribute(id,"type")?.Trim(), "module", StringComparison.OrdinalIgnoreCase))
+            {
+                if (tree.InlineModules?.Count >= 256) throw new InvalidOperationException("Inline module count exceeded.");
+                (tree.InlineModules ??= []).Add(text);
+            }
+            else if (tag is "script" or "js" && closed && IsInlineClassic(id))
             {
                 if (_scripts?.Count >= 1024) throw new InvalidOperationException("Inline script count exceeded.");
                 (_scripts ??= []).Add(text);
@@ -772,7 +781,7 @@ internal sealed partial class DomTree
             string? type = tree.Attribute(id, "type");
             if (type == null && tree.Attribute(id, "language") is { Length: > 0 } language)
                 type = "text/" + language;
-            return type?.Trim().ToLowerInvariant() is null or "" or "text/javascript" or "application/javascript" or
+            return type?.Trim().ToLowerInvariant() is null or "" or "text/rms" or "text/javascript" or "application/javascript" or
                 "text/ecmascript" or "application/ecmascript" or "application/x-javascript" or "text/x-javascript";
         }
     }

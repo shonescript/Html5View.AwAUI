@@ -112,6 +112,7 @@ internal sealed partial class LayoutTree
     private (float Min, float Max) IntrinsicChildren(int parent)
     {
         if (IsFlex(_boxes[parent].Style.Display)) return FlexIntrinsicRange(parent);
+        if (IsGrid(_boxes[parent].Style.Display)) return GridIntrinsicRange(parent);
         float min = 0, max = 0, run = 0;
         for (int n = _dom.FlatFirst(parent); n >= 0; n = _dom.FlatNext(n))
         {

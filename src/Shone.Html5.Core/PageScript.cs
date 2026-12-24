@@ -14,7 +14,12 @@ internal sealed partial class PageScript : IDisposable
     {
         Timeout = Deadline, MaxSourceLength = 128 * 1024, MaxNodes = 64 * 1024, MaxNestingDepth = 128
     };
-    private static readonly JsScript Bindings = JsCompiler.CompileScript(Bootstrap, CompileOptions);
+    // The built-in bindings are a fixed assembly constant. Page sources still use
+    // CompileOptions above, including the independent 128 KiB per-script cap.
+    private static readonly JsScript Bindings = JsCompiler.CompileScript(Bootstrap, new JsCompileOptions
+    {
+        Timeout = Deadline, MaxSourceLength = Bootstrap.Length, MaxNodes = 64 * 1024, MaxNestingDepth = 128
+    });
 
     private readonly int _owner = Environment.CurrentManagedThreadId;
     private Action? _requestFrame;
@@ -22,11 +27,13 @@ internal sealed partial class PageScript : IDisposable
     private JsEngine? _engine;
     private JsFunction? _dispatch;
     private JsValue _window;
-    private readonly PageTasks _tasks = new();
+    private readonly PageTasks _tasks;
     private double _now;
     private string? _lastSource;
     private JsScript? _lastScript;
     private Exception? _reported;
+    private string? _reportedSource;
+    internal Action<string, Exception>? OnError { get; set; }
     private bool _running, _hashChangePending;
     private string _hashOld = "", _hashNew = "";
     private long _start, _work;
@@ -35,20 +42,25 @@ internal sealed partial class PageScript : IDisposable
     private List<(int Handle, JsFunction? Callback)> _snapshot = [];
 
     internal PageScript(DomTree dom, Func<int, Rect> geometry, PageCanvas canvas, Action requestFrame,
-        Action<float> scrollTo, Func<float> scrollY, Action<double?>? requestTask, MediaViewport viewport,
+        Action<double?>? requestTask, MediaViewport viewport,
         LayoutTree layout, Action<int> activate,
         Func<string, string, string, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? fetchRequest = null,
         Func<string, bool>? navigateFragment = null, Func<bool>? historyBack = null,
         Func<bool>? historyForward = null, Func<string>? locationHash = null, Func<int>? historyLength = null,
         Func<HtmlHostRequestToken, bool>? cancelFetch = null,
-        Action<string, string, string, bool>? navigate = null, PageChannels? channels = null)
+        Action<string, string, string, bool>? navigate = null, PageChannels? channels = null,
+        Func<string, string>? environment = null, int timerLimit = PageTasks.Capacity, Func<int, bool>? picker = null, bool inlineModules = false)
     {
+        _tasks = new(timerLimit);
+        if (inlineModules) _modules = new();
         _imageDom = dom;
         _startFetch = fetchRequest;
         _requestFrame = requestFrame;
         _requestTask = requestTask;
         var engine = _engine = new JsEngine(new JsEngineOptions
         {
+            TimeZone = TimeZoneInfo.Local,
+            ModuleResolver = _modules,
             CompileOptions = CompileOptions,
             Limits = new JsLimits
             {
@@ -61,9 +73,29 @@ internal sealed partial class PageScript : IDisposable
         {
             engine.SetFunction<string, int>("__page_byId", dom.ById);
             BindTree(engine, dom);
+            BindLanguage(engine);
+            if (inlineModules)
+            {
+                engine.SetFunction("__page_moduleDone", ModuleDone);
+                engine.SetFunction<JsValue>("__page_importHook", callback => _importInline = JsFunction.FromValue(engine, callback));
+            }
+            BindBinary(engine);
+            engine.SetFunction("__page_random", (ref JsCallContext c) =>
+            {
+                int count = c.GetInt32(0);
+                if ((uint)count > 65536) throw c.TypeError("Invalid random byte count.");
+                var bytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(count);
+                var values = new JsValue[count];
+                for (int i = 0; i < count; i++) values[i] = (int)bytes[i];
+                return c.CreateArray(values);
+            });
+            engine.SetFunction<string, string>("__page_environment", key => environment?.Invoke(key) ?? "");
+            engine.SetFunction<int, bool>("__page_picker", id => picker?.Invoke(id) == true);
             BindChannels(engine, channels);
             BindInteraction(engine, dom, layout, activate);
             engine.SetFunction<double>("__page_now", () => _now);
+            long origin = Stopwatch.GetTimestamp();
+            engine.SetFunction<double>("__page_elapsed", () => Stopwatch.GetElapsedTime(origin).TotalMilliseconds);
             engine.SetFunction<string,float,float>("__page_ease", (name,t)=>CssAnimation.Ease(name switch
             {
                 "ease-in"=>CssTiming.EaseIn, "ease-out"=>CssTiming.EaseOut, "ease-in-out"=>CssTiming.EaseInOut,
@@ -136,6 +168,12 @@ internal sealed partial class PageScript : IDisposable
                 dom.SetAttribute(id, name, value);
                 return default;
             });
+            engine.SetFunction<int, int, string>("__page_styleName", (id, index) =>
+            {
+                var names = CssCascade.InlineNames(dom.Attribute(id, "style"));
+                return index < 0 ? names.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) :
+                    index < names.Length ? names[index] : "";
+            });
             engine.SetFunction<int, string, string>("__page_style", (id, name) =>
                 CssCascade.GetProperty(dom.Attribute(id, "style"), name) ?? "");
             engine.SetFunction<int, string, string>("__page_priority", (id, name) =>
@@ -164,14 +202,25 @@ internal sealed partial class PageScript : IDisposable
                 c.SetProperty(result, "bottom", r.Y + r.Height);
                 return result;
             });
-            engine.SetFunction<float>("__page_scrollY", scrollY);
-            engine.SetFunction<float>("__page_scroll", y => scrollTo(float.IsFinite(y) ? y : 0));
+            engine.SetFunction<float>("__page_scrollY", () => layout.ScrollY);
+            engine.SetFunction<float>("__page_scrollX", () => layout.ScrollX);
+            engine.SetFunction("__page_scroll", (ref JsCallContext c) =>
+            {
+                layout.Scroll((float)c.GetNumber(0), (float)c.GetNumber(1));
+                return default;
+            });
             engine.SetFunction<JsValue, int>("__page_request", Request);
             engine.SetFunction<int>("__page_cancel", Cancel);
             engine.SetFunction<JsValue, int, int>("__page_timeout", (callback, delay) => ScheduleTimer(callback, delay, false));
             engine.SetFunction<JsValue, int, int>("__page_interval", (callback, delay) => ScheduleTimer(callback, delay, true));
             engine.SetFunction<int>("__page_clearTimer", ClearTimer);
             engine.SetFunction<JsValue>("__page_report", value => _reported ??= JsException.FromThrownValue(value));
+            engine.SetFunction<JsValue>("__page_reportJob", value =>
+            {
+                if (_reported != null) return;
+                _reported = JsException.FromThrownValue(value);
+                _reportedSource = "queueMicrotask";
+            });
             BindCanvas(engine, canvas);
             BindMedia(engine, viewport);
             BindObservers(engine, dom);
@@ -193,7 +242,7 @@ internal sealed partial class PageScript : IDisposable
         return (float)c.Call(number, default, [value]).AsNumber();
     }
 
-    internal void Evaluate(string source)
+    internal void Evaluate(string source, string? origin = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var engine = Enter();
@@ -207,12 +256,12 @@ internal sealed partial class PageScript : IDisposable
             }
             engine.Evaluate(_lastScript!);
             Checkpoint(engine);
-            ReportErrors();
+            ReportErrors(origin);
         }
         finally { Exit(engine); }
     }
 
-    internal bool HasFrameWork => _channels?.Pending == true || _pending.Count != 0 || _lifecyclePending || ImagesReady || _scrollPending || _hashChangePending ||
+    internal bool HasFrameWork => _channels?.Pending == true || _pending.Count != 0 || _lifecyclePending && _openModules == 0 || ImagesReady || _scrollPending || _hashChangePending ||
         _elementScroll is { Count: > 0 } || _toggles is { Count: > 0 } || MutationsPending || _intersectionTask != null;
     internal double? NextTaskDue => _tasks.NextDue;
     internal void SetTime(double now) => _now = now;
@@ -240,7 +289,7 @@ internal sealed partial class PageScript : IDisposable
         var engine = Enter();
         try
         {
-            if (_lifecyclePending)
+            if (_lifecyclePending && _openModules == 0)
             {
                 _lifecyclePending = false;
                 DispatchEvent(engine, "DOMContentLoaded", 0);
@@ -271,7 +320,10 @@ internal sealed partial class PageScript : IDisposable
                 _snapshot[i] = default;
                 // Each Invoke is a short root, so Promise jobs can cancel a later snapshot entry.
                 try { engine.InvokeWithThis(callback, _window, [timestamp]); }
-                catch (JsException error) { _reported ??= error; }
+                catch (JsException error)
+                {
+                    if (_reported == null) { _reported = error; _reportedSource = "requestAnimationFrame"; }
+                }
                 Checkpoint(engine);
             }
             ReportErrors();
@@ -305,14 +357,17 @@ internal sealed partial class PageScript : IDisposable
         throw new TimeoutException("Page script turn exceeded its cumulative work or time budget.");
     }
 
-    private void ReportErrors()
+    private void ReportErrors(string? source = null)
     {
-        if (_reported is { } error) throw error;
+        if (_reported is not { } error) return;
+        if (OnError == null) throw error;
+        OnError(_reportedSource ?? source ?? "script", error);
     }
 
     private void Exit(JsEngine engine)
     {
         _reported = null;
+        _reportedSource = null;
         _running = false;
         if (engine.IsFaulted) Dispose();
     }
@@ -348,6 +403,7 @@ internal sealed partial class PageScript : IDisposable
         _notifyMedia = null;
         ReleaseObservers();
         _window = default;
+        _importInline = null;
         _reported = null;
         _tables?.Dispose();
         _tables = null;
@@ -367,6 +423,7 @@ internal sealed partial class PageScript : IDisposable
               delete globalThis[key];
             }
           }
+          if(host.importHook)host.importHook(id=>import(id).then(()=>host.moduleDone(),error=>host.moduleDone(error)));
           const nodes = new Map(), ids = new WeakMap(), styles = new WeakMap(), contexts = new WeakMap();
           function node(id) {
             if (id < 0) return null;
@@ -413,7 +470,10 @@ internal sealed partial class PageScript : IDisposable
             list.splice(list.indexOf(r), 1);
             count--;
           }
+          let trustedActivation = false;
+          const trustedEvents = new WeakSet();
           class Event {
+            get isTrusted() { return trustedEvents.has(this); }
             constructor(type, options = {}) {
               this.type = String(type); this.bubbles = !!options.bubbles; this.cancelable = !!options.cancelable;
               this.composed=!!options.composed;
@@ -427,6 +487,7 @@ internal sealed partial class PageScript : IDisposable
           }
           class EventTarget {
             addEventListener(type, callback, options) {
+              if (this!==globalThis&&!(this instanceof EventTarget))throw new TypeError('Illegal invocation');
               if (callback == null) return;
               add(this, callback, String(type), typeof options === 'boolean' ? options : !!options?.capture, !!options?.once, false, options?.signal);
             }
@@ -437,6 +498,7 @@ internal sealed partial class PageScript : IDisposable
             dispatchEvent(event) {
               if (!(event instanceof Event)) throw new TypeError('Expected an Event');
               if (event._path) throw new DOMException('Event is already being dispatched', 'InvalidStateError');
+              trustedEvents.delete(event);
               const steps = dispatch(event.type, this === globalThis ? -1 : ids.get(this), event.bubbles, event.cancelable, event, this);
               while (!steps.next().done) {}
               return !event.defaultPrevented;
@@ -444,9 +506,8 @@ internal sealed partial class PageScript : IDisposable
             get onClick() { return this.onclick; }
             set onClick(value) { this.onclick = value; }
           }
-          // A host event unwinds to Jaunt after each listener. Element.click() consumes the same
-          // iterator synchronously while the outer script still occupies the JS stack.
-          function* dispatch(type, id, bubbles = true, cancelable = true, supplied = null, self = null, deltaY = 0, inputType = null, data = null) {
+          // Both click entry points consume this iterator on the same JS stack.
+          function* dispatch(type, id, bubbles = true, cancelable = true, supplied = null, self = null, deltaY = 0, inputType = null, data = null, trusted = false) {
             const path = [];
             let boundaries;
             if (id === undefined) path.push(self);
@@ -468,6 +529,7 @@ internal sealed partial class PageScript : IDisposable
             }
             let stopped = false, immediate = false;
             const event = supplied || new Event(type, {bubbles, cancelable,composed:true});
+            if (trusted) trustedEvents.add(event);
             if (!supplied && type === 'wheel') event.deltaY = deltaY;
             if (!supplied && (type === 'beforeinput' || type === 'input')) {
               event.inputType=inputType||''; event.data=data===''?null:data; event.isComposing=inputType==='insertCompositionText';
@@ -508,7 +570,10 @@ internal sealed partial class PageScript : IDisposable
                 if (r.once) drop(list, r);
                 try {
                   if (typeof r.callback === 'function') {
-                    if (r.callback.call(current, event) === false && r.handler) event.preventDefault();
+                    if (r.handler && type==='error' && current===globalThis && event instanceof ErrorEvent) {
+                      if (r.callback.call(current,event.message,event.filename,event.lineno,event.colno,event.error)===true)
+                        event.preventDefault();
+                    } else if (r.callback.call(current, event) === false && r.handler) event.preventDefault();
                   } else r.callback.handleEvent(event);
                 } catch (error) { host.report(error); }
                 if (event.cancelBubble) stopped = true;
@@ -581,6 +646,12 @@ internal sealed partial class PageScript : IDisposable
             get localName() { return host.tag(idOf(this)); }
             get innerHTML() { return host.html(idOf(this)); }
             set innerHTML(value) { host.setHtml(idOf(this), value === null ? '' : String(value)); }
+            get outerHTML() { return host.outerHtml(idOf(this)); }
+            set outerHTML(value) {
+              const html = value === null ? '' : String(value);
+              if (this.parentNode === document) throw new DOMException('Document root', 'NoModificationAllowedError');
+              host.setOuterHtml(idOf(this), html);
+            }
             hasAttribute(name) { return this.getAttribute(name) !== null; }
             toggleAttribute(name, force) {
               name = String(name);
@@ -607,13 +678,22 @@ internal sealed partial class PageScript : IDisposable
             get clientHeight() { return Math.round(host.scrollMetric(idOf(this),1)); }
             get scrollHeight() { return Math.round(host.scrollMetric(idOf(this),2)); }
             get scrollTop() { return host.scrollMetric(idOf(this),0); }
-            set scrollTop(y) { host.scrollElement(idOf(this),+y); }
-            scrollTo(x,y) { this.scrollTop=typeof x==='object'?x.top??this.scrollTop:y; }
-            scrollBy(x,y) { this.scrollTop+=typeof x==='object'?+(x.top??0):+y; }
+            set scrollTop(y) { host.scrollElement(idOf(this),this.scrollLeft,+y); }
+            get scrollLeft() { return host.scrollMetric(idOf(this),3); }
+            set scrollLeft(x) { host.scrollElement(idOf(this),+x,this.scrollTop); }
+            get clientWidth() { return Math.round(host.scrollMetric(idOf(this),4)); }
+            get scrollWidth() { return Math.round(host.scrollMetric(idOf(this),5)); }
+            scrollTo(x,y) { moveViewport(x,y,false,this); }
+            scrollBy(x,y) { moveViewport(x,y,true,this); }
             scrollIntoView() { host.reveal(idOf(this)); }
             focus() { host.focus(idOf(this)); }
             blur() { if(host.active()===idOf(this))host.focus(-1); }
-            getBoundingClientRect() { return host.rect(idOf(this)); }
+            getBoundingClientRect() {
+              const values=host.rect(idOf(this)), snapshot={};
+              for(const key of Object.keys(values))Object.defineProperty(snapshot,key,{get:()=>values[key]});
+              Object.defineProperty(snapshot,'toJSON',{value:()=>({...values})});
+              return snapshot;
+            }
             get style() {
               let style = styles.get(this);
               if (!style) styles.set(this, style = new CSSStyleDeclaration(this));
@@ -626,32 +706,37 @@ internal sealed partial class PageScript : IDisposable
               finally { clicking.delete(this); }
             }
           }
-        """ + SemanticBindings + TreeBindings + TableBindings + FormBindings + """
+        """ + SemanticBindings + TreeBindings + AttributeBindings + TableBindings + FormBindings + """
+          function cssName(name) {
+            return String(name).replace(/^-(?:webkit|moz|ms|o)-(transform(?:-origin)?|user-select|filter)$/i,'$1');
+          }
           class CSSStyleDeclaration {
             #id;
             constructor(element) { this.#id = idOf(element); }
+            get length() { return Number(host.styleName(this.#id, -1)); }
+            item(i) { i = i >>> 0; return i > 65536 ? '' : host.styleName(this.#id, i); }
             get cssText() { return host.attr(this.#id, 'style') ?? ''; }
             set cssText(value) { host.setAttr(this.#id, 'style', String(value)); }
-            getPropertyValue(name) { return host.style(this.#id, String(name)); }
-            getPropertyPriority(name) { return host.priority(this.#id, String(name)); }
+            getPropertyValue(name) { return host.style(this.#id, cssName(name)); }
+            getPropertyPriority(name) { return host.priority(this.#id, cssName(name)); }
             setProperty(name, value, priority = '') {
               value = String(value ?? '');
               if (value && priority != null && priority !== '') {
                 if (String(priority).toLowerCase() !== 'important') return;
                 value += ' !important';
               }
-              host.setStyle(this.#id, String(name), value);
+              host.setStyle(this.#id, cssName(name), value);
             }
             removeProperty(name) {
               const old = this.getPropertyValue(name);
-              host.setStyle(this.#id, String(name), null);
+              host.setStyle(this.#id, cssName(name), null);
               return old;
             }
           }
           for (const name of ['width','height','color','backgroundColor','background','opacity','transform',
             'backgroundImage','animation','animationName','animationDuration','animationIterationCount','animationFillMode',
             'animationDelay','animationDirection','animationTimingFunction',
-            'filter','mask','maskImage',
+            'transformOrigin','userSelect','borderTopLeftRadius','offsetPath','filter','mask','maskImage','visibility','aspectRatio','container','containerName','containerType',
             'display','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
             'textDecorationLine','listStyleType','overflow','overflowY','position','top','left','boxSizing',
             'tableLayout','borderSpacing','borderCollapse','verticalAlign','textAlign','captionSide',
@@ -672,8 +757,19 @@ internal sealed partial class PageScript : IDisposable
               set(value) { this.setProperty(css, value); }
             });
           }
+          for (const key of ['transform','transformOrigin','filter','userSelect']) {
+            const descriptor=Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype,key);
+            for(const prefix of ['Webkit','webkit','Moz','ms','O'])
+              Object.defineProperty(CSSStyleDeclaration.prototype,prefix+key[0].toUpperCase()+key.slice(1),descriptor);
+          }
+          for(const key of Object.keys(CSSStyleDeclaration.prototype)){
+            if(!/[A-Z]/.test(key)||/^(Webkit|webkit|Moz|ms|O)/.test(key))continue;
+            Object.defineProperty(CSSStyleDeclaration.prototype,key.replace(/[A-Z]/g,c=>'-'+c.toLowerCase()),
+              Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype,key));
+          }
           function setAttr(target, name, value) {
             if (!host.svg(idOf(target))) name = name.toLowerCase();
+            if (value === null) detachAttribute(target,name);
             host.setAttr(idOf(target), name, value);
           }
           class HTMLCanvasElement extends HTMLElement {
@@ -681,12 +777,12 @@ internal sealed partial class PageScript : IDisposable
             set width(value) { this.setAttribute('width', value >>> 0); }
             get height() { return Number(this.getAttribute('height') ?? 150); }
             set height(value) { this.setAttribute('height', value >>> 0); }
-            getContext(type) {
+            getContext(type,options) {
               if (type !== '2d') return null;
               let context = contexts.get(this);
               if (!context) {
                 host.prepareCanvas(idOf(this));
-                context = new CanvasRenderingContext2D(this);
+                context = new CanvasRenderingContext2D(this,options);
                 host.context(context, idOf(this));
                 contexts.set(this, context);
               }
@@ -694,13 +790,13 @@ internal sealed partial class PageScript : IDisposable
             }
           }
         """ + CanvasBindings + """
-          for (const type of [Node, Element, Document, DocumentType, DocumentFragment, Text, Comment, HTMLTemplateElement,
+          for (const type of [Node, Attr, NamedNodeMap, Element, Document, DocumentType, DocumentFragment, Text, Comment, HTMLTemplateElement,
             HTMLCanvasElement, HTMLTitleElement, Event, EventTarget, CSSStyleDeclaration, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, ImageData])
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
           const doc = new Document();
           nodes.set(0, doc);
           ids.set(doc, 0);
-        """ + TimerBindings + SelectionBindings + """
+        """ + TimerBindings + SelectionBindings + LanguageBindings + """
           Object.assign(globalThis, {
             window: globalThis, document: doc,
             requestAnimationFrame(callback) {
@@ -708,22 +804,39 @@ internal sealed partial class PageScript : IDisposable
               return host.request(callback);
             },
             cancelAnimationFrame(handle) { host.cancel(handle | 0); },
-            scrollTo(x,y) { host.scroll(+y); },
             addEventListener: EventTarget.prototype.addEventListener.bind(globalThis),
             removeEventListener: EventTarget.prototype.removeEventListener.bind(globalThis),
             dispatchEvent: EventTarget.prototype.dispatchEvent.bind(globalThis)
           });
-        """ + HandlerBindings + MediaBindings + ObserverBindings + URLBlobBindings + FetchBindings + NavigationBindings +
-            ShadowBindings + WebAnimationBindings + ChannelBindings + """
-          Object.defineProperty(globalThis, 'scrollY', { get: host.scrollY });
+        """ + HandlerBindings + MediaBindings + ObserverBindings + DataBindings + StreamBindings + URLBlobBindings + FetchBindings + NavigationBindings +
+            ShadowBindings + WebAnimationBindings + ChannelBindings + EnvironmentBindings + CollectionBindings + TimingBindings + InputEventBindings + """
           return (type, id, deltaY, inputType=null, data=null) => {
             if (type === 'DOMContentLoaded') readyState = 'interactive';
             if (type === 'load' && id === -1) readyState = 'complete';
             const input = type === 'click' || type === 'wheel' || type === 'keydown';
             const cancelable = input || type === 'beforeinput';
             const bubbles = input || cancelable || type === 'input' || type.startsWith('composition') || type === 'DOMContentLoaded' || (type === 'scroll' && id === 0);
-            const steps = dispatch(type, id, bubbles, cancelable, null, null, deltaY, inputType, data);
-            return () => { const step = steps.next(); return !step.done ? 1 : step.value ? 0 : -1; };
+            const steps = dispatch(type, id, bubbles, cancelable, null, null, deltaY, inputType, data, true);
+            // Keep host activation on one JS stack until currentTarget is cleared.
+            if (type === 'click') {
+              trustedActivation = true;
+              try {
+                let step;
+                do { step = steps.next(); } while (!step.done);
+                return step.value;
+              } finally { trustedActivation = false; }
+            }
+            return () => {
+              const step=steps.next();
+              if(!step.done)return 1;
+              if(type==='load'&&id===-1){
+                try {
+                  const bus=globalThis.sj_evt;
+                  if(typeof bus?.fire==='function')bus.fire('onP1');
+                } catch(error){host.report(error)}
+              }
+              return step.value?0:-1;
+            };
           };
         })();
         """;

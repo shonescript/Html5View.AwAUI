@@ -26,10 +26,13 @@ internal sealed partial class CssCascade
     private enum PseudoTarget : byte { None, Before, After, Invalid }
     private sealed record Rule(Part[] Parts, ulong Rank, Declaration[] Values, VariableBlock? Variables,
         PseudoTarget Target, string? Content, bool HasContent, bool ContentImportant);
-    private sealed record Part(string? Tag, Test[] Tests, bool Direct, bool Adjacent);
+    private sealed record Part(string? Tag, Test[] Tests, bool Direct, bool Adjacent, bool General);
+    internal bool Relational { get; private set; }
+    private static readonly Group Anchor = new([], 0);
     internal bool Structural { get; private set; }
     internal int AdjacentDepth { get; private set; }
-    private readonly record struct Test(string Name, char Op, string Value, bool Negated = false);
+    private readonly record struct Test(string Name, char Op, string Value, bool Negated = false, Group? Options = null);
+    private sealed record Group(Part[][] Alternatives, ulong Specificity);
 
     private readonly Func<int, BoxStyle> _containerStyleAt;
 
@@ -44,106 +47,99 @@ internal sealed partial class CssCascade
         ReadOnlySpan<char> css = WithoutComments(sheet);
         int order = 0;
         Span<Declaration> block = stackalloc Declaration[(int)Property.Count];
-        ParseRules(css, block, ref order, false);
+        ParseRules(css, block, ref order);
     }
 
-    private void ParseRules(ReadOnlySpan<char> css, Span<Declaration> block, ref int order, bool inMedia)
+    // A group shares its compiled parent across every occurrence of &. Only the
+    // source selectors are stored, even for deep rules containing && or & + &.
+    private void ParseRules(ReadOnlySpan<char> css, Span<Declaration> block, ref int order,
+        int depth = 0, ReadOnlySpan<char> scope = default, Group? parent = null)
     {
-        while (!css.IsEmpty)
-        {
-            int open = FindTopLevel(css, "{;");
-            if (open == css.Length) break;
-            var selectors = css[..open].Trim();
-            char boundary = css[open];
-            css = css[(open + 1)..];
-            if (boundary != '{') continue;
-            int end = MatchingBrace(css);
-            if (end < 0) break;
-            var body = css[..end];
-            css = css[(end + 1)..];
-            if (selectors.IsEmpty) continue;
-            if (selectors[0] == '@')
-            {
-                if (!inMedia)
-                {
-                    if (selectors.StartsWith("@media", StringComparison.OrdinalIgnoreCase)) ParseMedia(selectors, body, block, ref order);
-                    else if (selectors.StartsWith("@container", StringComparison.OrdinalIgnoreCase)) ParseContainer(selectors, body, block, ref order);
-                    else if (selectors.StartsWith("@keyframes", StringComparison.OrdinalIgnoreCase) &&
-                        selectors.Length > 10 && char.IsWhiteSpace(selectors[10])) ParseKeyframes(selectors, body);
-                }
-                continue;
-            }
-            if (HasTopLevelBrace(body))
-                ParseNested(selectors, body, block, ref order);
-            else
-                Emit(selectors, body, block, ref order);
-        }
-    }
-
-    private void ParseNested(ReadOnlySpan<char> parents, ReadOnlySpan<char> body,
-        Span<Declaration> buffer, ref int order)
-    {
-        // A nested rule with a parent selector list has non-trivial max-specificity
-        // semantics; reject it instead of silently flattening it incorrectly.
-        int parentComma = FindTopLevel(parents, ",");
-        if (parentComma != parents.Length || parents.IsEmpty || parents[0] == '@') return;
-        int runStart = 0;
+        if (depth > 32) return;
         int cursor = 0;
-        while (cursor < body.Length)
+        Group? group = null;
+        while (cursor < css.Length)
         {
-            int boundary = FindTopLevel(body[cursor..], ";{}");
-            int at = cursor + boundary;
-            if (boundary == body.Length - cursor)
+            int open = cursor + FindTopLevel(css[cursor..], "{;");
+            if (open == css.Length) break;
+            if (css[open] == ';') { cursor = open + 1; continue; }
+            if (cursor != 0 && !scope.IsEmpty) Emit(scope, css[..cursor], block, ref order, parent);
+            var header = css[cursor..open].Trim();
+            int length = MatchingBrace(css[(open + 1)..]);
+            if (length < 0) return;
+            var body = css.Slice(open + 1, length);
+            css = css[(open + 2 + length)..];
+            cursor = 0;
+            if (header.IsEmpty) continue;
+            if (header[0] == '@')
             {
-                var tail = body[runStart..].Trim();
-                if (!tail.IsEmpty) Emit(parents, tail, buffer, ref order);
-                break;
-            }
-            char token = body[at];
-            if (token == ';')
-            {
-                cursor = at + 1;
+                ParseConditional(header, body, block, ref order, depth, scope, parent);
                 continue;
             }
-            if (token == '}') break;
-
-            var declarations = body[runStart..at].Trim();
-            if (!declarations.IsEmpty) Emit(parents, declarations, buffer, ref order);
-            var nested = body[cursor..at].Trim();
-            int close = MatchingBrace(body[(at + 1)..]);
-            if (close < 0) return; // malformed child: do not consume following top-level rules
-            var childBody = body.Slice(at + 1, close);
-            if (!nested.IsEmpty && nested[0] != '@' && !HasTopLevelBrace(childBody))
-            {
-                int childStart = 0;
-                while (childStart <= nested.Length)
-                {
-                    int comma = FindTopLevel(nested[childStart..], ",");
-                    var child = nested.Slice(childStart, comma).Trim();
-                    if (!child.IsEmpty && ExpandSelector(parents, child) is { } expanded)
-                        Emit(expanded, childBody, buffer, ref order);
-                    if (comma == nested.Length - childStart) break;
-                    childStart += comma + 1;
-                }
-            }
-            cursor = at + close + 2;
-            runStart = cursor;
+            if (!scope.IsEmpty) group ??= CompileGroup(scope, parent, 0);
+            if (group is { Alternatives.Length: 0 }) continue;
+            if (group != null) header = RelativeSelectors(header);
+            if (HasTopLevelBrace(body)) ParseRules(body, block, ref order, depth + 1, header, group);
+            else Emit(header, body, block, ref order, group);
         }
+        if (!scope.IsEmpty && !css.Trim().IsEmpty) Emit(scope, css, block, ref order, parent);
     }
 
-    private string? ExpandSelector(ReadOnlySpan<char> parent, ReadOnlySpan<char> child)
+    private static string RelativeSelectors(ReadOnlySpan<char> list)
     {
-        int amp = child.IndexOf('&');
-        if (amp < 0) return parent.ToString() + " " + child.ToString();
-        if (child[(amp + 1)..].Contains('&')) return null;
-        // The supported subset is a single parent reference followed by a supported
-        // descendant or child selector; unsupported pseudo/compound syntax is rejected
-        // later by ParseSelector rather than broadening the match.
-        return child[..amp].ToString() + parent.ToString() + child[(amp + 1)..].ToString();
+        var result = new System.Text.StringBuilder();
+        while (!list.IsEmpty)
+        {
+            int comma = FindTopLevel(list, ",");
+            var selector = list[..comma].Trim();
+            list = comma == list.Length ? default : list[(comma + 1)..];
+            if (selector.IsEmpty) continue;
+            if (result.Length != 0) result.Append(',');
+            bool relative = false;
+            char quote = '\0';
+            for (int i = 0; i < selector.Length; i++)
+            {
+                char c = selector[i];
+                if (c == '\\') { i++; continue; }
+                if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+                if (c is '\'' or '"') quote = c;
+                if (c == '&') { relative = true; break; }
+            }
+            if (!relative) result.Append("& ");
+            result.Append(selector);
+        }
+        return result.ToString();
     }
+
+    private static Group CompileGroup(ReadOnlySpan<char> list, Group? parent, int depth)
+    {
+        Require(depth <= 16);
+        ulong maximum = 0;
+        List<Part[]> options = [];
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        while (!list.IsEmpty)
+        {
+            int comma = FindTopLevel(list, ",");
+            var selector = list[..comma].Trim();
+            list = comma == list.Length ? default : list[(comma + 1)..];
+            if (!seen.Add(selector.ToString())) continue;
+            Require(seen.Count <= 1024);
+            ulong rank = 0;
+            var parts = ParseSelector(selector, ref rank, out _, out _, out _, parent, depth);
+            if (parts == null) continue;
+            options.Add(parts);
+            maximum = Math.Max(maximum, rank);
+        }
+        return new(options.ToArray(), maximum);
+    }
+
+    private static ulong AddSpecificity(ulong value, ulong extra) =>
+        (value & 65535) | (Math.Min(65535UL, ((value >> 16) & 65535) + ((extra >> 16) & 65535)) << 16) |
+        (Math.Min(65535UL, ((value >> 32) & 65535) + ((extra >> 32) & 65535)) << 32) |
+        (Math.Min(16383UL, (value >> 48) + (extra >> 48)) << 48);
 
     private void Emit(ReadOnlySpan<char> selectors, ReadOnlySpan<char> declarations,
-        Span<Declaration> buffer, ref int order)
+        Span<Declaration> buffer, ref int order, Group? parent)
     {
         int count = Prepare(declarations, buffer, out var variables);
         ReadContent(declarations, out bool hasContent, out string? content, out bool contentImportant);
@@ -157,8 +153,9 @@ internal sealed partial class CssCascade
             PseudoTarget target = StripPseudoTarget(ref selector);
             if (target == PseudoTarget.Invalid || target == PseudoTarget.None && count == 0 && variables == null) continue;
             Require(++order <= 32_768);
+            if (_guard != null) (_guards ??= []).Add(order, _guard);
             Index(selector, (ulong)order, values, variables, target,
-                target == PseudoTarget.None ? null : content, target != PseudoTarget.None && hasContent, contentImportant);
+                target == PseudoTarget.None ? null : content, target != PseudoTarget.None && hasContent, contentImportant, parent);
         }
     }
 
@@ -223,17 +220,30 @@ internal sealed partial class CssCascade
 
     internal BoxStyle Compute(int id, BoxStyle inherited) => Compute(id, inherited, out _);
 
-    internal BoxStyle Compute(int id, BoxStyle inherited, out bool variablesChanged)
+    private Dictionary<string, int>? _svgPaintValues;
+    private List<string>? _svgPaints;
+    internal readonly record struct SvgPaint(string? Fill, string? Stroke, string? Width);
+    internal SvgPaint VectorPaint(int id)
     {
+        Compute(id, default, out _, out var paint);
+        return paint;
+    }
+
+    internal BoxStyle Compute(int id, BoxStyle inherited, out bool variablesChanged) =>
+        Compute(id, inherited, out variablesChanged, out _);
+
+    private BoxStyle Compute(int id, BoxStyle inherited, out bool variablesChanged, out SvgPaint paint)
+    {
+        paint = default;
         variablesChanged = false;
         if (id == 0) return new() { Display = BoxDisplay.Block };
         string tag = _dom.Tag(id);
         if (tag is "#comment" or "#doctype") return new() { Display = BoxDisplay.None };
         if (tag == "#text") return new()
         {
-            Display = BoxDisplay.Inline, Foreground = inherited.Foreground,
+            Display = BoxDisplay.Inline, Invisible = inherited.Invisible, Foreground = inherited.Foreground,
             FontSize = inherited.FontSize, LineHeight = inherited.LineHeight, LineScale = inherited.LineScale,
-            Bold = inherited.Bold, FontStyle = inherited.FontStyle, Family = inherited.Family, WhiteSpace = inherited.WhiteSpace
+            FontWeight = inherited.FontWeight, FontList = inherited.FontList, FontStyle = inherited.FontStyle, Family = inherited.Family, WhiteSpace = inherited.WhiteSpace
         };
         Span<Declaration> winners = stackalloc Declaration[(int)Property.Count];
         winners.Clear();
@@ -266,9 +276,16 @@ internal sealed partial class CssCascade
         if (_environments != null || work.Defines || work.Deferred != null)
             variablesChanged = ResolveVariables(id, ref work, winners);
         if (tag is "table" or "td" or "th" or "tr" or "col" or "colgroup" or "thead" or "tbody" or "tfoot") TableHints(id, tag, winners);
+        if (_svgPaints != null && _dom.IsSvg(id))
+        {
+            string? Read(Declaration value) => value.Number > 0 ? _svgPaints[(int)value.Number - 1] : null;
+            paint = new(Read(winners[(int)Property.SvgFill]), Read(winners[(int)Property.SvgStroke]),
+                Read(winners[(int)Property.SvgStrokeWidth]));
+        }
+        _element = id;
         return Resolve(tag, _dom.Attribute(id, "hidden") != null, inherited, winners,
             tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null,
-            tag == "a" && _dom.Attribute(id, "href") != null);
+            tag == "a" && _dom.Attribute(id, "href") != null, tag == "html" && _dom.Parent(id) == 0);
     }
 
     // HTML presentational hints have lower priority than any author declaration, including auto.
@@ -311,6 +328,12 @@ internal sealed partial class CssCascade
                 ParseDeclaration("white-space", "nowrap", 0, winners);
             int ancestor = _dom.Parent(id);
             while (ancestor > 0 && _dom.Tag(ancestor) != "table") ancestor = _dom.Parent(ancestor);
+            if (ancestor > 0 && int.TryParse(_dom.Attribute(ancestor, "border"), out int border) && border > 0)
+            {
+                _mayHaveEdges = true;
+                Hint(winners, Property.BorderStyle, "1", false);
+                for (var p = Property.BorderTop; p <= Property.BorderLeft; p++) Hint(winners, p, "1", false);
+            }
             if (ancestor > 0 && _dom.Attribute(ancestor, "cellpadding") is { } padding)
                 for (var p = Property.PaddingTop; p <= Property.PaddingLeft; p++) Hint(winners, p, padding, false);
         }
@@ -335,7 +358,7 @@ internal sealed partial class CssCascade
     {
         foreach (var rule in rules)
         {
-            if (rule.Target != PseudoTarget.None || !MediaActive(rule.Rank) || !ContainerActive(rule.Rank, id)) continue;
+            if (rule.Target != PseudoTarget.None || !ConditionsMatch(rule.Rank, id)) continue;
             if (!Matches(_dom, rule.Parts, id, ref budget)) continue;
             Apply(rule.Values, rule.Rank, winners);
             if (rule.Variables != null) work.Add(rule.Variables, rule.Rank);
@@ -364,7 +387,7 @@ internal sealed partial class CssCascade
 
     // One bit per pending compound, rightmost first. Keep descendant alternatives
     // alive when a nearer ancestor matches but its own parent later fails a '>' test.
-    private static bool Matches(DomTree dom, Part[] parts, int id, ref int budget, int start = 0)
+    private static bool Matches(DomTree dom, Part[] parts, int id, ref int budget, int start = 0, int anchor = -1)
     {
         uint active = 1u << start;
         while (active != 0 && dom.IsElement(id))
@@ -377,12 +400,17 @@ internal sealed partial class CssCascade
                 var part = parts[index];
                 if (!part.Direct) next |= 1u << index;
                 if (part.Tag != null && dom.Tag(id) != part.Tag) continue;
-                if (!TestAttributes(dom, part.Tests, id, ref budget)) continue;
+                if (!TestAttributes(dom, part.Tests, id, ref budget, anchor)) continue;
                 if (index + 1 == parts.Length) return true;
                 if (parts[index + 1].Adjacent)
                 {
                     int previous = ElementSibling(dom, id, true, ref budget);
-                    if (previous >= 0 && Matches(dom, parts, previous, ref budget, index + 1)) return true;
+                    while (previous >= 0)
+                    {
+                        if (Matches(dom, parts, previous, ref budget, index + 1, anchor)) return true;
+                        if (!parts[index + 1].General) break;
+                        previous = ElementSibling(dom, previous, true, ref budget);
+                    }
                 }
                 else next |= 1u << (index + 1);
             }
@@ -392,10 +420,53 @@ internal sealed partial class CssCascade
         return false;
     }
 
-    private static bool TestAttributes(DomTree dom, Test[] tests, int id, ref int budget)
+    private static bool RelativeMatch(DomTree dom, Part[] parts, int anchor, ref int budget)
+    {
+        if (parts.Length < 2) return false;
+        var relation = parts[^1];
+        int node = relation.Adjacent ? ElementSibling(dom, anchor, false, ref budget) : dom.FirstChild(anchor);
+        while (node >= 0)
+        {
+            int root = node;
+            while (true)
+            {
+                Require(--budget >= 0);
+                if (dom.IsElement(node) && Matches(dom, parts, node, ref budget, anchor: anchor)) return true;
+                if (parts.Length > 2 || !relation.Direct)
+                {
+                    int child = dom.FirstChild(node);
+                    if (child >= 0) { node = child; continue; }
+                }
+                while (node != root && dom.NextSibling(node) < 0) node = dom.Parent(node);
+                if (node == root) break;
+                node = dom.NextSibling(node);
+            }
+            if (relation.Adjacent && !relation.General && parts.Length == 2) break;
+            node = dom.NextSibling(root);
+        }
+        return false;
+    }
+
+    private static bool TestAttributes(DomTree dom, Test[] tests, int id, ref int budget, int anchor)
     {
         foreach (var test in tests)
         {
+            if (test.Options is { } group)
+            {
+                if (ReferenceEquals(group, Anchor))
+                {
+                    if (id != anchor) return false;
+                    continue;
+                }
+                bool found = false;
+                foreach (var option in group.Alternatives)
+                {
+                    if (test.Op == 'H' ? RelativeMatch(dom, option, id, ref budget) :
+                        Matches(dom, option, id, ref budget, anchor: anchor)) { found = true; break; }
+                }
+                if (found == test.Negated) return false;
+                continue;
+            }
             if (test.Op == ':')
             {
                 bool matched = StructuralMatch(dom, id, test, ref budget);
@@ -427,24 +498,16 @@ internal sealed partial class CssCascade
     }
 
     private void Index(ReadOnlySpan<char> selector, ulong rank, Declaration[] values, VariableBlock? variables,
-        PseudoTarget target, string? content, bool hasContent, bool contentImportant)
+        PseudoTarget target, string? content, bool hasContent, bool contentImportant, Group? parent)
     {
-        var parts = ParseSelector(selector, ref rank, out string? id, out string? cls, out string? attribute);
+        var parts = ParseSelector(selector, ref rank, out string? id, out string? cls, out string? attribute, parent);
         if (parts == null) return;
         if (target is PseudoTarget.Before or PseudoTarget.After)
         {
             rank += 1UL << 16;
             HasPseudoRules = true;
         }
-        for (int i = 0; i < parts.Length; i++)
-        {
-            int first = i;
-            while (first > 0 && parts[first].Adjacent) first--;
-            AdjacentDepth = Math.Max(AdjacentDepth, i - first);
-            foreach (var test in parts[i].Tests)
-                if (test.Op == ':') Structural |= test.Name != "root";
-                else if (i > 0) _ancestorAttributes.Add(test.Name);
-        }
+        RegisterDependencies(parts, false);
         var rule = new Rule(parts, rank, values, variables, target, content, hasContent, contentImportant);
         bool pseudo = target != PseudoTarget.None;
         if (id != null) Add(pseudo ? _pseudoIds : _ids, id, rule);
@@ -459,8 +522,32 @@ internal sealed partial class CssCascade
         else (pseudo ? _pseudoUniversal : _universal).Add(rule);
     }
 
+    private readonly HashSet<Group> _registered = new(ReferenceEqualityComparer.Instance);
+
+    private void RegisterDependencies(Part[] parts, bool nested)
+    {
+        for (int i = 0; i < parts.Length; i++)
+        {
+            int first = i;
+            while (first > 0 && parts[first].Adjacent) first--;
+            AdjacentDepth = parts[i].General || nested && parts[i].Adjacent
+                ? int.MaxValue : Math.Max(AdjacentDepth, i - first);
+            foreach (var test in parts[i].Tests)
+            {
+                if (test.Options is { } group)
+                {
+                    Relational |= test.Op == 'H';
+                    if (_registered.Add(group))
+                        foreach (var option in group.Alternatives) RegisterDependencies(option, true);
+                }
+                else if (test.Op == ':') Structural |= test.Name != "root";
+                else if (nested || i > 0) _ancestorAttributes.Add(test.Name);
+            }
+        }
+    }
+
     private static Part[]? ParseSelector(ReadOnlySpan<char> selector, ref ulong rank,
-        out string? id, out string? cls, out string? attribute)
+        out string? id, out string? cls, out string? attribute, Group? parent = null, int depth = 0)
     {
         id = cls = attribute = null;
         if (selector.IsEmpty) return null;
@@ -477,14 +564,35 @@ internal sealed partial class CssCascade
                 rank += 1UL << 16;
             }
             var tests = new List<Test>();
-            while (!selector.IsEmpty && selector[0] is '#' or '.' or '[' or ':')
+            while (!selector.IsEmpty && selector[0] is '#' or '.' or '[' or ':' or '&')
             {
                 Require(tests.Count < 32);
                 char kind = selector[0];
                 selector = selector[1..];
-                rank += kind == '#' ? 1UL << 48 : 1UL << 32;
+                if (kind == '&')
+                {
+                    if (parent == null) return null;
+                    rank = AddSpecificity(rank, parent.Specificity);
+                    if (!tests.Exists(t => ReferenceEquals(t.Options, parent))) tests.Add(new("", '&', "", Options: parent));
+                    continue;
+                }
                 if (kind == '[') selector = selector.TrimStart();
                 if (Identifier(ref selector) is not { } name) return null;
+                if (kind == ':' && name is "is" or "where" or "not" or "has" && Take(ref selector, '('))
+                {
+                    int end = FindTopLevel(selector, ")");
+                    if (end == selector.Length) return null;
+                    bool has = name == "has";
+                    if (has && ReferenceEquals(parent, Anchor)) return null;
+                    var group = has ? CompileGroup(RelativeSelectors(selector[..end]), Anchor, depth + 1) :
+                        CompileGroup(selector[..end], parent, depth + 1);
+                    if (group.Alternatives.Length == 0) return null;
+                    if (name != "where") rank = AddSpecificity(rank, group.Specificity);
+                    tests.Add(new("", has ? 'H' : ':', "", name == "not", group));
+                    selector = selector[(end + 1)..];
+                    continue;
+                }
+                rank = AddSpecificity(rank, kind == '#' ? 1UL << 48 : 1UL << 32);
                 if (kind == ':')
                 {
                     if (!ReadPseudo(name, ref selector, out var pseudo)) return null;
@@ -503,7 +611,8 @@ internal sealed partial class CssCascade
             bool space = !selector.IsEmpty && char.IsWhiteSpace(selector[0]);
             selector = selector.TrimStart();
             bool direct = selector.IsEmpty;
-            bool adjacent = Take(ref selector, '+');
+            bool general = Take(ref selector, '~');
+            bool adjacent = general || Take(ref selector, '+');
             if (!direct && (adjacent || Take(ref selector, '>')))
             {
                 selector = selector.TrimStart();
@@ -511,7 +620,7 @@ internal sealed partial class CssCascade
                 direct = true;
             }
             if (!direct && !space) return null;
-            parts.Add(new(tag, tests.ToArray(), direct, adjacent));
+            parts.Add(new(tag, tests.ToArray(), direct, adjacent, general));
         }
         parts.Reverse();
         return parts.ToArray();
@@ -557,6 +666,19 @@ internal sealed partial class CssCascade
     {
         int i = 0;
         while (i < s.Length && (char.IsAsciiLetterOrDigit(s[i]) || s[i] is '-' or '_' or >= '\u0080')) i++;
+        if (i < s.Length && s[i] == '\\')
+        {
+            var token = new System.Text.StringBuilder(s[..i].ToString());
+            while (i < s.Length)
+            {
+                if (s[i] == '\\' && i + 1 < s.Length) i++;
+                else if (!(char.IsAsciiLetterOrDigit(s[i]) || s[i] is '-' or '_' or >= '\u0080')) break;
+                token.Append(s[i++]);
+            }
+            if (i == 0) return null;
+            s = s[i..];
+            return token.ToString();
+        }
         if (i == 0) return null;
         var result = s[..i].ToString();
         s = s[i..];

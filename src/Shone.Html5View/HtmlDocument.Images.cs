@@ -134,8 +134,7 @@ public sealed partial class HtmlDocument
         byte[]? png = null;
         if (source.Length <= MaxBytes && source.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
-            try { png = Convert.FromBase64String(source[prefix.Length..]); }
-            catch (FormatException) { }
+            if (DataUrl.TryBase64(source.AsSpan(prefix.Length), MaxBytes, out var decoded)) png = decoded;
         }
         FinishImage(id, png);
     }

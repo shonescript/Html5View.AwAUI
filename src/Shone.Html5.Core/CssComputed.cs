@@ -11,9 +11,9 @@ internal sealed partial class CssCascade
     internal bool FlowMayInherit { get; private set; }
     private bool _mayHaveFlow, _mayHaveEdges;
 
-    private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, ReadOnlySpan<Declaration> values, string? listType, bool link)
+    private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, Span<Declaration> values, string? listType, bool link, bool root)
     {
-        bool special = tag is "head" or "style" or "script" or "title" or "meta" or "link" or "base" or "template" or "noscript";
+        bool special = tag is "head" or "style" or "script" or "js" or "lua" or "py" or "cs" or "lisp" or "title" or "meta" or "link" or "base" or "template" or "noscript";
         BoxDisplay display = tag switch
         {
             "html" or "body" or "div" or "section" or "article" or "aside" or "header" or "footer" or "nav" or "main" or
@@ -47,7 +47,12 @@ internal sealed partial class CssCascade
             "pre" or "p" or "blockquote" or "ol" or "ul" or "menu" or "dl" or "figure" => (1f, 1f),
             _ => (1f, 0f)
         };
+        if (_relativeLengths) ResolveLength(ref values[(int)Property.FontSize], parent.FontSize, root ? 16 : _rootFont);
         float font = Scalar(values, Property.FontSize, Math.Min(16_777_216, parent.FontSize * scale), parent.FontSize, 16, parent.FontSize);
+        if (root) _rootFont = font;
+        if (_relativeLengths)
+            foreach (ref var value in values)
+                if (value.Unit >= Unit.Rem) ResolveLength(ref value, font, _rootFont);
         float vertical = spacing != 0 ? font * spacing : margin;
         float horizontal = tag is "blockquote" or "figure" ? 40 : margin;
         MarkerType marker = listType switch
@@ -62,7 +67,11 @@ internal sealed partial class CssCascade
             lh.Unit == Unit.Initial ? 1.25f : lh.Unit == Unit.Multiple ? lh.Number : -1;
         float line = lineScale >= 0 ? Math.Min(16_777_216, lineScale * font) :
             Scalar(values, Property.LineHeight, parent.LineHeight, parent.LineHeight, em: font);
-        bool bold = Flag(values, Property.Bold, parent.Bold, parent.Bold || tag is "th" or "strong" or "b" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6");
+        int defaultWeight = tag is "th" or "strong" or "b" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" ? 700 : parent.FontWeight;
+        int weight = (int)Scalar(values, Property.Bold, defaultWeight, parent.FontWeight, 400);
+        ref readonly var faces = ref values[(int)Property.Family];
+        var list = faces.Rank == 0 || faces.Unit == Unit.Inherit ? parent.FontList :
+            faces.Y > 0 ? _families[(int)faces.Y - 1] : null;
         var style = tag is "em" or "i" or "cite" or "var" or "dfn" or "address" ? FontStyle.Italic : parent.FontStyle;
         var family = tag is "code" or "pre" or "kbd" or "samp" ? GenericFamily.Monospace : parent.Family;
         var space = tag == "pre" ? WhiteSpace.Pre : parent.WhiteSpace;
@@ -103,13 +112,18 @@ internal sealed partial class CssCascade
             var unit = values[(int)Property.MarginTop + i].Unit;
             if (unit == Unit.Auto || unit == Unit.Inherit && (parent.AutoMargins & side) != 0) autoMargins |= side;
         }
+        var width = Size(values[(int)Property.Width], font, parent.WidthSize);
+        var height = Size(values[(int)Property.Height], font, parent.HeightSize);
+        float ratio = values[(int)Property.AspectRatio].Number;
+        if (ratio > 0 && height.Unit == SizeUnit.Auto && width.Unit == SizeUnit.Pixels)
+            height = new(width.Value / ratio, SizeUnit.Pixels);
         return new()
         {
             Display = special ? BoxDisplay.None : display,
             Grid = values[(int)Property.Grid].Rank != 0 ? _grid!.Resolve(parent.Grid, parent.FontSize) :
                 display is BoxDisplay.Grid or BoxDisplay.InlineGrid ? GridStyle.Default : null,
-            WidthSize = Size(values[(int)Property.Width], font, parent.WidthSize),
-            HeightSize = Size(values[(int)Property.Height], font, parent.HeightSize),
+            WidthSize = width,
+            HeightSize = height,
             AutoMargins = autoMargins,
             MarginTop = Scalar(values, Property.MarginTop, vertical, parent.MarginTop, em: font),
             MarginRight = Scalar(values, Property.MarginRight, horizontal, parent.MarginRight, em: font),
@@ -127,7 +141,7 @@ internal sealed partial class CssCascade
             SpacingX = Scalar(values, Property.SpacingX, tag == "table" ? 2 : parent.SpacingX, parent.SpacingX, em: font),
             SpacingY = Scalar(values, Property.SpacingY, tag == "table" ? 2 : parent.SpacingY, parent.SpacingY, em: font),
             Marker = (MarkerType)Scalar(values, Property.Marker, (int)marker, (int)parent.Marker, (int)MarkerType.Disc),
-            FontSize = font, LineHeight = line, LineScale = lineScale, Bold = bold, Foreground = foreground, Background = background, Shadow = shadow,
+            FontSize = font, LineHeight = line, LineScale = lineScale, FontWeight = weight, FontList = list, Foreground = foreground, Background = background, Shadow = shadow,
             FontStyle = (FontStyle)Scalar(values, Property.FontStyle, (int)style, (int)parent.FontStyle),
             Family = (GenericFamily)Scalar(values, Property.Family, (int)family, (int)parent.Family),
             WhiteSpace = (WhiteSpace)Scalar(values, Property.WhiteSpace, (int)space, (int)parent.WhiteSpace),
@@ -135,6 +149,8 @@ internal sealed partial class CssCascade
             Opacity = Scalar(values, Property.Opacity, 1, parent.Opacity, 1),
             TranslateX = transform.Unit == Unit.Inherit ? parent.TranslateX : transform.Number,
             TranslateY = transform.Unit == Unit.Inherit ? parent.TranslateY : transform.Y,
+            TranslateXFraction = transform.Unit == Unit.Inherit ? parent.TranslateXFraction : transform.FractionX,
+            TranslateYFraction = transform.Unit == Unit.Inherit ? parent.TranslateYFraction : transform.FractionY,
             TransitionProperties = (byte)Scalar(values, Property.TransitionProperty, 0, 0),
             TransitionDuration = Scalar(values, Property.TransitionDuration, 0, 0),
             Animation = Animation(values),
@@ -146,6 +162,8 @@ internal sealed partial class CssCascade
                 values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
             Overflow = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.Overflow), Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table"),
+            Invisible = Flag(values, Property.Visibility, parent.Invisible, parent.Invisible),
+            ContainerName = values[(int)Property.ContainerName].Number is > 0 and var key ? _containerNames![(int)key - 1] : null,
             ContainerInline = Scalar(values, Property.ContainerType, 0, 0) != 0
         };
     }
@@ -223,7 +241,7 @@ internal sealed partial class CssCascade
     private static BoxSize Size(Declaration value, float font, BoxSize parent) => value.Unit switch
     {
         Unit.Inherit => parent,
-        Unit.Fraction => new(value.Number, SizeUnit.Fraction),
+        Unit.Fraction => new(value.Number, SizeUnit.Fraction, value.Y),
         Unit.Em => new(value.Number * font, SizeUnit.Pixels),
         Unit.Px when value.Rank != 0 => new(value.Number, SizeUnit.Pixels),
         _ => default

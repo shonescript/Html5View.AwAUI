@@ -13,7 +13,7 @@ internal sealed partial class CssCascade
         Display, Width, Height, PaddingTop, PaddingRight, PaddingBottom, PaddingLeft,
         MarginTop, MarginRight, MarginBottom, MarginLeft, FontSize, LineHeight, Bold,
         FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, BorderBox,
-        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid, ContainerType,
+        FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid, ContainerType, ContainerName, AspectRatio, SvgFill, SvgStroke, SvgStrokeWidth, Visibility,
         Float, Clear, Position, Top, Right, Bottom, Left, ColumnCount, ColumnWidth, ColumnFill, ColumnSpan,
         BreakBefore, BreakAfter, BreakInside, MinWidth, MinHeight, MaxWidth, MaxHeight,
         TransitionProperty, TransitionDuration, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, BoxShadow,
@@ -21,14 +21,14 @@ internal sealed partial class CssCascade
         AnimationDelay, AnimationDirection, AnimationTiming, Filter, Mask, Count
     }
 
-    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor }
+    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression }
 
     private struct Declaration
     {
         internal ulong Rank;
         internal Property Key;
         internal Unit Unit;
-        internal float Number, Y;
+        internal float Number, Y, FractionX, FractionY;
         internal Color Color;
     }
 
@@ -41,14 +41,14 @@ internal sealed partial class CssCascade
         slot = value;
     }
 
-    private static void ParseDeclaration(ReadOnlySpan<char> name, ReadOnlySpan<char> s, ulong rank, Span<Declaration> block)
+    private static void ParseDeclaration(ReadOnlySpan<char> name, ReadOnlySpan<char> s, ulong rank, Span<Declaration> block, CssCascade? owner = null)
     {
         Unit wide = s switch
         {
             "initial" => Unit.Initial,
             "inherit" => Unit.Inherit,
             "unset" => name is "font" or "font-size" or "line-height" or "font-weight" or "font-style" or "font-family" or
-                "white-space" or "color" or "list-style-type" or "list-style" or "border-spacing" or "border-collapse" or
+                "white-space" or "visibility" or "color" or "list-style-type" or "list-style" or "border-spacing" or "border-collapse" or
                 "text-align" or "caption-side" ? Unit.Inherit : Unit.Initial,
             _ => Unit.Px
         };
@@ -66,9 +66,31 @@ internal sealed partial class CssCascade
             Put(block, Property.SpacingY, rank, y);
             return;
         }
+        if (name is "border-top" or "border-right" or "border-bottom" or "border-left" && s is "none" or "hidden")
+        {
+            Put(block, name switch { "border-top" => Property.BorderTop, "border-right" => Property.BorderRight,
+                "border-bottom" => Property.BorderBottom, _ => Property.BorderLeft }, rank, default);
+            return;
+        }
         if (name is "border" or "border-style" or "border-color")
         {
             ParseBorder(name, s, wide, rank, block);
+            return;
+        }
+        if (name is "margin-block" or "margin-inline" or "padding-block" or "padding-inline")
+        {
+            var start = name.StartsWith("margin") ? Property.MarginTop : Property.PaddingTop;
+            bool horizontal = name.EndsWith("inline");
+            Declaration a = new() { Unit = wide }, b = a;
+            if (wide == Unit.Px)
+            {
+                int split = FindTopLevel(s, Whitespace);
+                if (!Length(s[..split], start, out a, owner)) return;
+                if (split == s.Length) b = a;
+                else if (!Length(s[split..].Trim(), start, out b, owner)) return;
+            }
+            Put(block, horizontal ? start + 3 : start, rank, a);
+            Put(block, horizontal ? start + 1 : start + 2, rank, b);
             return;
         }
         if (name is "padding" or "margin" or "inset" or "border-width")
@@ -77,11 +99,13 @@ internal sealed partial class CssCascade
             Span<Declaration> edges = stackalloc Declaration[4];
             int count = 0;
             if (wide != Unit.Px) edges[count++] = new() { Unit = wide };
-            else foreach (var range in s.SplitAny(Whitespace))
+            else while (!s.IsEmpty)
             {
-                var token = s[range];
+                int end = FindTopLevel(s, Whitespace);
+                var token = s[..end];
+                s = s[end..].TrimStart();
                 if (token.IsEmpty) continue;
-                if (count == 4 || !Length(token, first, out edges[count])) return;
+                if (count == 4 || !Length(token, first, out edges[count], owner)) return;
                 count++;
             }
             if (count == 0) return;
@@ -117,10 +141,19 @@ internal sealed partial class CssCascade
             Put(block, Property.ColumnWidth, rank, width);
             return;
         }
+        if (name is "aspect-ratio")
+        {
+            int slash = s.IndexOf('/');
+            float divisor = 1;
+            if (slash >= 0 && (!Number(s[(slash + 1)..].Trim(), out divisor) || divisor <= 0)) return;
+            if (Number(slash < 0 ? s : s[..slash].Trim(), out float ratio) && ratio > 0 && float.IsFinite(ratio / divisor))
+                Put(block, Property.AspectRatio, rank, new() { Number = ratio / divisor });
+            return;
+        }
         if (name is "container-type")
         {
-            if (wide == Unit.Px && s is "inline-size" or "normal")
-                Put(block, Property.ContainerType, rank, new() { Number = s == "inline-size" ? 1 : 0, Unit = Unit.Px });
+            if (wide == Unit.Px && s is "inline-size" or "size" or "normal")
+                Put(block, Property.ContainerType, rank, new() { Number = s == "normal" ? 0 : 1, Unit = Unit.Px });
             else if (wide != Unit.Px)
                 Put(block, Property.ContainerType, rank, new() { Unit = wide });
             return;
@@ -128,7 +161,7 @@ internal sealed partial class CssCascade
         if (name is "font")
         {
             Declaration size = new() { Unit = wide }, height = size, weight = size, style = size, family = size;
-            if (wide == Unit.Px && !Font(s, out size, out height, out weight, out style, out family)) return;
+            if (wide == Unit.Px && !Font(s, out size, out height, out weight, out style, out family, owner)) return;
             Put(block, Property.FontSize, rank, size);
             Put(block, Property.LineHeight, rank, height);
             Put(block, Property.Bold, rank, weight);
@@ -154,15 +187,16 @@ internal sealed partial class CssCascade
             "padding-right" => Property.PaddingRight,
             "padding-bottom" => Property.PaddingBottom,
             "padding-left" => Property.PaddingLeft,
-            "margin-top" => Property.MarginTop,
+            "margin-top" or "margin-block-start" => Property.MarginTop,
             "margin-right" => Property.MarginRight,
-            "margin-bottom" => Property.MarginBottom,
+            "margin-bottom" or "margin-block-end" => Property.MarginBottom,
             "margin-left" => Property.MarginLeft,
             "font-size" => Property.FontSize,
             "line-height" => Property.LineHeight,
             "font-weight" => Property.Bold,
             "font-style" => Property.FontStyle,
             "font-family" => Property.Family,
+            "visibility" => Property.Visibility,
             "white-space" => Property.WhiteSpace,
             "text-decoration" or "text-decoration-line" => Property.Decoration,
             "list-style-type" or "list-style" => Property.Marker,
@@ -216,7 +250,7 @@ internal sealed partial class CssCascade
                     if (!TransitionDuration(s, out value.Number)) return;
                     break;
                 case Property.Transform:
-                    if (!Translate(s, out value.Number, out value.Y)) return;
+                    if (!Translate(s, out value.Number, out value.Y, out value.FractionX, out value.FractionY)) return;
                     break;
                 case Property.Opacity:
                     if (!Channel(s, 1, out value.Number)) return;
@@ -248,7 +282,7 @@ internal sealed partial class CssCascade
                     value.Number = (int)Family(s);
                     break;
                 case Property.FixedTable or Property.Collapse or Property.CaptionBelow or Property.Vertical or Property.Align:
-                case Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Clip or Property.Position or Property.BorderBox:
+                case Property.Visibility or Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Clip or Property.Position or Property.BorderBox:
                 case Property.Float or Property.Clear or Property.ColumnFill or Property.ColumnSpan or Property.BreakBefore or Property.BreakAfter or Property.BreakInside:
                     int code = key switch
                     {
@@ -259,6 +293,7 @@ internal sealed partial class CssCascade
                             "oblique" => (int)FontStyle.Oblique,
                             _ => -1
                         },
+                        Property.Visibility => s switch { "visible" => 0, "hidden" or "collapse" => 1, _ => -1 },
                         Property.WhiteSpace => s switch
                         {
                             "normal" => (int)WhiteSpace.Normal,
@@ -359,7 +394,7 @@ internal sealed partial class CssCascade
                     else value.Number = columns;
                     break;
                 default:
-                    if (!Length(s, key, out value)) return;
+                    if (!Length(s, key, out value, owner)) return;
                     break;
             }
         }
@@ -889,7 +924,7 @@ internal sealed partial class CssCascade
         return Number(token, out value) && (pixels || value == 0);
     }
 
-    private static bool Length(ReadOnlySpan<char> s, Property key, out Declaration result)
+    private static bool Length(ReadOnlySpan<char> s, Property key, out Declaration result, CssCascade? owner = null)
     {
         result = default;
         if (s is "none" && key is Property.MaxWidth or Property.MaxHeight) { result.Unit = Unit.Auto; return true; }
@@ -903,12 +938,16 @@ internal sealed partial class CssCascade
             result.Unit = Unit.Initial;
             return true;
         }
+        if (owner != null && (s.StartsWith("calc(") || s.StartsWith("clamp(") || s.StartsWith("max(") || s.StartsWith("min(")))
+            return owner.Expression(s, key, out result);
         float scale = 1;
         bool unitless = false;
         if (s.EndsWith("px")) s = s[..^2];
-        else if (s.EndsWith("rem")) { scale = 16; s = s[..^3]; }
+        else if (s.EndsWith("rem")) { result.Unit = Unit.Rem; s = s[..^3]; }
         else if (s.EndsWith("em")) { result.Unit = Unit.Em; s = s[..^2]; }
         else if (s.EndsWith("pt")) { scale = 96f / 72; s = s[..^2]; }
+        else if (s.EndsWith("cqw") || s.EndsWith("cqi")) { result.Unit = Unit.Cqi; s = s[..^3]; }
+        else if (ViewportUnit(ref s, out var unit)) result.Unit = unit;
         else if (s.EndsWith("%") && key is >= Property.MinWidth and <= Property.MaxHeight or >= Property.PaddingTop and <= Property.MarginLeft or Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.FontSize or Property.LineHeight)
         {
             result.Unit = Unit.Fraction;
@@ -924,11 +963,11 @@ internal sealed partial class CssCascade
 
     private static bool Weight(ReadOnlySpan<char> s, out float bold)
     {
-        bold = 0;
+        bold = 400;
         if (s is "normal" or "lighter") return true;
-        if (s is "bold" or "bolder") { bold = 1; return true; }
+        if (s is "bold" or "bolder") { bold = 700; return true; }
         if (!Number(s, out float weight) || weight is < 1 or > 1000) return false;
-        bold = weight >= 600 ? 1 : 0;
+        bold = weight;
         return true;
     }
 
@@ -980,14 +1019,15 @@ internal sealed partial class CssCascade
     }
 
     private static bool Font(ReadOnlySpan<char> s, out Declaration size, out Declaration height, out Declaration weight,
-        out Declaration style, out Declaration family)
+        out Declaration style, out Declaration family, CssCascade? owner)
     {
         size = weight = style = family = default;
+        weight.Number = 400;
         height = new() { Unit = Unit.Initial };
         while (!s.IsEmpty)
         {
-            int end = s.IndexOfAny(" \t\n\r\f/");
-            if (end < 0) return false;
+            int end = FindTopLevel(s, Whitespace + "/");
+            if (end == s.Length) return false;
             var token = s[..end];
             s = s[end..].TrimStart();
             if (token is "normal") continue;
@@ -997,7 +1037,7 @@ internal sealed partial class CssCascade
                 continue;
             }
             if (Weight(token, out float bold)) { weight.Number = bold; continue; }
-            if (!Length(token, Property.FontSize, out size)) return false;
+            if (!Length(token, Property.FontSize, out size, owner)) return false;
             if (Take(ref s, '/'))
             {
                 s = s.TrimStart();
@@ -1006,14 +1046,15 @@ internal sealed partial class CssCascade
                 s = s[end..].TrimStart();
             }
             family.Number = (int)Family(s);
+            family.Y = s.Length;
             return !s.IsEmpty;
         }
         return false;
     }
 
-    private static bool Translate(ReadOnlySpan<char> s, out float x, out float y)
+    private static bool Translate(ReadOnlySpan<char> s, out float x, out float y, out float xFraction, out float yFraction)
     {
-        x = y = 0;
+        x = y = xFraction = yFraction = 0;
         if (s is "none") return true;
         while (!s.IsEmpty)
         {
@@ -1022,22 +1063,32 @@ internal sealed partial class CssCascade
             var function = s[..open];
             var args = s[(open + 1)..close].Trim();
             s = s[(close + 1)..].TrimStart();
+            if (function is not ("translate" or "translatex" or "translatey")) return false;
             int comma = args.IndexOf(',');
-            var first = comma < 0 ? args : args[..comma].TrimEnd();
-            if (!Pixels(first, out float a)) return false;
+            if (!Term(comma < 0 ? args : args[..comma].TrimEnd(), out float a, out float af)) return false;
+            if (function is "translatey") { y += a; yFraction += af; }
+            else { x += a; xFraction += af; }
             if (comma >= 0)
             {
-                if (function is not "translate" || !Pixels(args[(comma + 1)..].TrimStart(), out float b)) return false;
+                if (function is not "translate" || !Term(args[(comma + 1)..].TrimStart(), out float b, out float bf)) return false;
                 y += b;
+                yFraction += bf;
             }
-            if (function is "translatey") y += a;
-            else if (function is "translatex" or "translate") x += a;
-            else return false;
         }
         return true;
 
-        static bool Pixels(ReadOnlySpan<char> s, out float n) => s.EndsWith("px")
-            ? Number(s[..^2], out n) : Number(s, out n) && n == 0;
+        static bool Term(ReadOnlySpan<char> value, out float pixels, out float fraction)
+        {
+            pixels = fraction = 0;
+            if (value.EndsWith("%"))
+            {
+                if (!Number(value[..^1], out float percent)) return false;
+                fraction = Math.Clamp(percent / 100, -10000, 10000);
+                return true;
+            }
+            if (value.EndsWith("px")) return Number(value[..^2], out pixels);
+            return Number(value, out pixels) && pixels == 0;
+        }
     }
 
     private static bool TransitionProperties(ReadOnlySpan<char> s, out float mask)
@@ -1079,9 +1130,12 @@ internal sealed partial class CssCascade
         return true;
     }
 
-    private static bool TryColor(ReadOnlySpan<char> s, out Color color)
+    private static bool TryColor(ReadOnlySpan<char> s, out Color color, int depth = 0)
     {
         color = default;
+        if (depth > 12) return false;
+        if (s.StartsWith("oklab(") || s.StartsWith("oklch(")) return LabColor(s, out color);
+        if (s.StartsWith("color-mix(")) return MixColors(s, depth, out color);
         if (s is "transparent") return true;
         if (s.StartsWith("#")) return Color.TryParse(s, out color);
         if ((s.StartsWith("rgb(") || s.StartsWith("rgba(")) && s.EndsWith(")"))

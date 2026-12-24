@@ -46,7 +46,12 @@ internal sealed partial class PageScript
             if (!_fetches.TryGetValue(state.Token.Request.Generation, out var current) || current != state) continue;
             _fetches.Remove(state.Token.Request.Generation);
             if (error != null) engine.Invoke(state.Reject, error.Message, error is OperationCanceledException);
-            else engine.Invoke(state.Resolve, response!.StatusCode, System.Text.Encoding.UTF8.GetString(response.Body.Span));
+            else
+            {
+                _responseBytes = response!.Body;
+                try { engine.Invoke(state.Resolve, response.StatusCode, _responseBytes.Length); }
+                finally { _responseBytes = default; }
+            }
             Checkpoint(engine);
         }
         ReportErrors();
@@ -85,14 +90,37 @@ internal sealed partial class PageScript
             }
           }
           class Response {
-            constructor(text, status) { this._text=String(text); this.status=status|0; this.ok=this.status>=200&&this.status<300; this.headers=Object.freeze({get(){return null},has(){return false},entries(){return [][Symbol.iterator]()}}); this.bodyUsed=false; }
-            text(){if(this.bodyUsed)return Promise.reject(new TypeError('Body already consumed'));this.bodyUsed=true;return Promise.resolve(this._text)}
-            json(){return this.text().then(text=>JSON.parse(text))}
-            clone(){if(this.bodyUsed)throw new TypeError('Body already consumed');return new Response(this._text,this.status)}
+            constructor(body=null,init={}){
+              this.status=init.status??200;
+              if(this.status<200||this.status>599)throw new RangeError('Invalid status');
+              if(body!=null&&[204,205,304].includes(this.status))throw new TypeError('Body forbidden');
+              this.ok=this.status>=200&&this.status<300;
+              this.headers=new Headers(init.headers);
+              this.bodyUsed=false;
+              this._bytes=body==null?null:typeof body==='string'?new TextEncoder().encode(body):byteView(body).slice();
+              this.body=this._bytes===null?null:new ReadableStream({
+                pull:controller=>{
+                  if(this.bodyUsed)throw new TypeError('Body already consumed');
+                  this.bodyUsed=true;controller.enqueue(this._bytes.slice());controller.close();
+                }
+              });
+            }
+            async arrayBuffer(){
+              if(this.bodyUsed||this.body?.locked)throw new TypeError('Body already consumed');
+              if(!this._bytes)return new ArrayBuffer(0);
+              this.bodyUsed=true;
+              return this._bytes.slice().buffer;
+            }
+            async text(){return new TextDecoder().decode(await this.arrayBuffer())}
+            async json(){return JSON.parse(await this.text())}
+            clone(){
+              if(this.bodyUsed||this.body?.locked)throw new TypeError('Body already consumed');
+              return new Response(this._bytes,this);
+            }
           }
           function fetch(input, init={}) {
             let url;
-            try { url=input instanceof URL?input.href:new URL(String(input)).href; }
+            try { url=input instanceof URL?input.href:new URL(String(input),host.environment('href')).href; }
             catch(error) { return Promise.reject(error); }
             const method=String(init.method??'GET').toUpperCase();
             if(!/^[A-Z][A-Z0-9!#$%&'*+.^_`|~-]{0,31}$/.test(method))return Promise.reject(new TypeError('Invalid fetch method'));
@@ -106,7 +134,14 @@ internal sealed partial class PageScript
             return new Promise((resolve,reject)=>{
               let generation;
               const cancel=()=>{host.abortFetch(generation);reject(s.reason)};
-              const ok=(status,text)=>{s?.actions.delete(cancel);resolve(new Response(text,status))};
+              const ok=(status,size)=>{
+                s?.actions.delete(cancel);
+                try{
+                  const bytes=method==='HEAD'||[204,205,304].includes(status)?null:new Uint8Array(size);
+                  if(bytes)for(let i=0;i<size;i+=196608)bytes.set(Uint8Array.fromBase64(host.bodyChunk(i)),i);
+                  resolve(new Response(bytes,{status}));
+                }catch(error){reject(error)}
+              };
               const fail=(message,aborted)=>{
                 s?.actions.delete(cancel);
                 reject(aborted?new DOMException(message,'AbortError'):new TypeError(String(message)));
@@ -139,7 +174,7 @@ internal sealed partial class PageScript
             set withCredentials(value){if(Boolean(value))throw new TypeError('XHR credentials are unsupported')}
             open(method,url,async=true){
               if(async===false)throw new TypeError('Synchronous XHR is unsupported');
-              const target=new URL(String(url)).href;
+              const target=new URL(String(url),host.environment('href')).href;
               clearTimeout(this._timer);
               if(this._sent)this._controller.abort();
               this._controller=null;this._sent=false;this.status=0;this.responseText='';this.response=null;
@@ -153,14 +188,14 @@ internal sealed partial class PageScript
               const c=this._controller=new AbortController();
               this._started=host.now();this._armTimeout();
               fetch(this._url,{method:this._method,body,signal:c.signal}).then(
-                response=>this._finish(c,'load',response),
+                response=>response.text().then(text=>this._finish(c,'load',{status:response.status,text})),
                 error=>this._finish(c,error?.name==='AbortError'?'abort':'error'));
             }
             _finish(c,type,response){
               if(this._controller!==c||!this._sent)return;
               clearTimeout(this._timer);
               this._sent=false;this.status=response?.status??0;
-              this.responseText=response?._text??'';this.response=this.responseText;
+              this.responseText=response?.text??'';this.response=this.responseText;
               this.readyState=4;
               for(const name of ['readystatechange',type,'loadend']){
                 if(this._controller!==c)return;

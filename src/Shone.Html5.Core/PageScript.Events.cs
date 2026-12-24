@@ -77,7 +77,7 @@ internal sealed partial class PageScript
         try
         {
             bool allowed = DispatchEvent(engine, type, target, deltaY);
-            ReportErrors();
+            ReportErrors(type);
             return allowed;
         }
         finally { Exit(engine); }
@@ -89,7 +89,7 @@ internal sealed partial class PageScript
         try
         {
             bool allowed = DispatchEvent(engine, type, target, 0, inputType, data);
-            ReportErrors();
+            ReportErrors(type);
             return allowed;
         }
         finally { Exit(engine); }
@@ -100,8 +100,9 @@ internal sealed partial class PageScript
     {
         JsValue result = inputType == null ? engine.Invoke(_dispatch!, type, target, deltaY) :
             engine.Invoke(_dispatch!, new JsValue[] { type, target, deltaY, inputType, data ?? "" });
-        var step = JsFunction.FromValue(engine, result);
         Checkpoint(engine);
+        if (type == "click") return result.AsBoolean();
+        var step = JsFunction.FromValue(engine, result);
         double state;
         do
         {

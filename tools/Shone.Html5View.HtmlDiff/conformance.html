@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Html5View static conformance sample</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px sans-serif; color: #1b2430; background: #f2f5f9; }
+  header { padding: 24px 32px; color: white; background: #183a61; }
+  main { padding: 24px 32px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  article { padding: 16px; border: 1px solid #c5ced9; border-radius: 8px; background: white; }
+  .swatch { width: 100%; height: 44px; margin: 12px 0; background: linear-gradient(90deg,#2767b1,#66b88a); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border: 1px solid #b7c1cd; padding: 7px 9px; text-align: left; }
+  th { background: #e7edf4; }
+  .note { border-left: 4px solid #ed9b31; padding: 8px 12px; background: #fff6e8; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } header, main { padding: 16px; } }
+</style>
+</head>
+<body>
+<header><h1>Static rendering checks</h1><p>Text, CSS, layout, forms and tables</p></header>
+<main>
+  <section class="grid">
+    <article><h2>Layout and color</h2><div class="swatch"></div><p class="note">An explicit accent region with visible contrast.</p></article>
+    <article><h2>Form controls</h2><label for="name">Name</label><input id="name" value="Ada"><button type="button">Review</button></article>
+    <article><h2>Table</h2><table><thead><tr><th>Feature</th><th>Status</th></tr></thead><tbody><tr><td>Grid</td><td>Rendered</td></tr><tr><td>Responsive</td><td>Rendered</td></tr></tbody></table></article>
+    <article><h2>Lists and text</h2><ul><li>Normal flow</li><li>Nested <strong>emphasis</strong></li><li><a href="#summary">Anchor target</a></li></ul><p id="summary">Static fragment target.</p></article>
+  </section>
+</main>
+</body>
+</html>

@@ -8,63 +8,108 @@ internal sealed partial class CssCascade
         internal bool Active;
     }
     private List<Condition>? _conditions;
-    private Dictionary<int, Condition>? _conditionalRules;
-    private Dictionary<int, ContainerQuery>? _containerRules;
+    private sealed record Guard(Guard? Outer, Condition? Media, ContainerQuery? Container);
+    private Guard? _guard;
+    private Dictionary<int, Guard>? _guards;
+    private int _element;
+    private List<string>? _containerNames;
+    internal bool UsesContainers { get; private set; }
 
-    // Low 16 bits are the source order (bounded to 32,768). Specificity and
-    // importance never participate in selecting the containing media block.
-    private bool MediaActive(ulong rank) => _conditionalRules == null ||
-        !_conditionalRules.TryGetValue((ushort)rank, out var condition) || condition.Active;
-
-    private bool ContainerActive(ulong rank, int id)
+    private bool ConditionsMatch(ulong rank, int id)
     {
-        if (_containerRules == null || !_containerRules.TryGetValue((ushort)rank, out var query)) return true;
+        if (_guards == null || !_guards.TryGetValue((ushort)rank, out var guard)) return true;
+        for (; guard != null; guard = guard.Outer)
+        {
+            if (guard.Media is { Active: false }) return false;
+            if (guard.Container is { } query &&
+                (ContainerWidth(id, query.Name) is not float w || !query.Matches(w))) return false;
+        }
+        return true;
+    }
+
+    private float? ContainerWidth(int id, string? name)
+    {
         for (int ancestor = _dom.Parent(id); ancestor > 0; ancestor = _dom.Parent(ancestor))
         {
             var style = _containerStyleAt(ancestor);
-            if (!style.ContainerInline) continue;
-            // This slice only treats a direct px width with no intrinsic clamp or edges as definite.
-            // The first eligible container owns the query, even when its width is unsupported.
-            int parent = _dom.Parent(ancestor);
-            var parentStyle = parent > 0 ? _containerStyleAt(parent) : default;
-            if (style.Display != BoxDisplay.Block || style.Flow != null ||
-                parentStyle.Display is BoxDisplay.Flex or BoxDisplay.InlineFlex or BoxDisplay.Grid or BoxDisplay.InlineGrid ||
-                style.WidthSize.Unit != SizeUnit.Pixels || style.MinWidthSize.Unit != SizeUnit.Auto ||
-                style.MaxWidthSize.Unit != SizeUnit.Auto || style.PaddingLeft != 0 || style.PaddingRight != 0)
-                return false;
-            return query.Matches(style.WidthSize.Value);
+            if (!style.ContainerInline || name != null &&
+                (style.ContainerName == null || !HasWord(style.ContainerName, name))) continue;
+            return ContentWidth(ancestor, 0);
         }
+        return null;
+    }
+
+    // During top-down style resolution only ancestors are available. Derive the
+    // content box for normal flow without forcing a reentrant layout.
+    private float ContentWidth(int id, int depth)
+    {
+        if (id <= 0) return _viewport.Width;
+        if (depth >= 128) return float.NaN;
+        var style = _containerStyleAt(id);
+        float basis = style.WidthSize.Unit == SizeUnit.Pixels && style.MinWidthSize.Unit == SizeUnit.Auto &&
+            style.MaxWidthSize.Unit == SizeUnit.Auto ? 0 : ContentWidth(_dom.Parent(id), depth + 1);
+        float edges = style.PaddingLeft + style.PaddingRight;
+        float inset = style.BorderBox ? edges : 0;
+        float width = style.WidthSize.Resolve(basis) is float w ? w - inset :
+            basis - edges - style.MarginLeft - style.MarginRight;
+        if (style.MaxWidthSize.Resolve(basis) is float max) width = Math.Min(width, max - inset);
+        if (style.MinWidthSize.Resolve(basis) is float min) width = Math.Max(width, min - inset);
+        return Math.Max(0, width);
+    }
+
+    private void ParseConditional(ReadOnlySpan<char> header, ReadOnlySpan<char> body,
+        Span<Declaration> block, ref int order, int depth, ReadOnlySpan<char> scope, Group? parent)
+    {
+        if (header.Length > 4096) return;
+        int at = header.IndexOfAny(" (\t\r\n\f");
+        if (at < 0) at = header.Length;
+        var value = header[at..].Trim();
+        var previous = _guard;
+        switch (header[..at].ToString().ToLowerInvariant())
+        {
+            case "@keyframes":
+                if (scope.IsEmpty && depth == 0 && !value.IsEmpty) ParseKeyframes(header, body);
+                return;
+            case "@media":
+                Require((_conditions?.Count ?? 0) < 1024);
+                var condition = new Condition(MediaQuery.Parse(value.ToString()));
+                (_conditions ??= []).Add(condition);
+                _guard = new(previous, condition, null);
+                break;
+            case "@container":
+                if (ContainerQuery.Parse(value) is not { } query) return;
+                UsesContainers = _usesViewport = true;
+                _guard = new(previous, null, query);
+                break;
+            case "@supports":
+                if (!Supports(value, !scope.IsEmpty)) return;
+                break;
+            case "@layer": break;
+            default: return;
+        }
+        ParseRules(body, block, ref order, depth + 1, scope, parent);
+        _guard = previous;
+    }
+
+    private static bool Supports(ReadOnlySpan<char> expression, bool nested)
+    {
+        if (expression.Equals("selector(&)", StringComparison.OrdinalIgnoreCase)) return nested;
+        if (expression.Length < 5 || expression[0] != '(' || expression[^1] != ')') return false;
+        var test = expression[1..^1].Trim().ToString().ToLowerInvariant().AsSpan();
+        int colon = test.IndexOf(':');
+        if (colon < 1) return false;
+        Span<Declaration> buffer = stackalloc Declaration[(int)Property.Count];
+        buffer.Clear();
+        ParseDeclaration(test[..colon].Trim(), test[(colon + 1)..].Trim(), 0, buffer);
+        foreach (var item in buffer) if (item.Rank != 0) return true;
         return false;
-    }
-
-    private void ParseContainer(ReadOnlySpan<char> header, ReadOnlySpan<char> body,
-        Span<Declaration> block, ref int order)
-    {
-        const string atRule = "@container";
-        if (header.Length <= atRule.Length || !header.StartsWith(atRule, StringComparison.OrdinalIgnoreCase) ||
-            !char.IsWhiteSpace(header[atRule.Length])) return;
-        Require((_containerRules?.Count ?? 0) < 1024 && header.Length <= 4096);
-        var query = ContainerQuery.Parse(header[atRule.Length..]);
-        int previous = order;
-        ParseRules(body, block, ref order, true);
-        for (int i = previous + 1; i <= order; i++) (_containerRules ??= []).Add(i, query);
-    }
-
-    private void ParseMedia(ReadOnlySpan<char> header, ReadOnlySpan<char> body, Span<Declaration> block, ref int order)
-    {
-        if (header.Length <= 6 || !header.StartsWith("@media", StringComparison.OrdinalIgnoreCase) ||
-            !(char.IsWhiteSpace(header[6]) || header[6] == '(')) return;
-        Require((_conditions?.Count ?? 0) < 1024 && header.Length <= 4096);
-        var condition = new Condition(MediaQuery.Parse(header[6..].Trim().ToString()));
-        (_conditions ??= []).Add(condition);
-        int previous = order;
-        ParseRules(body, block, ref order, true);
-        for (int i = previous + 1; i <= order; i++) (_conditionalRules ??= []).Add(i, condition);
     }
 
     internal bool UpdateMedia(MediaViewport viewport)
     {
-        bool changed = _hasBorder && viewport.Dpr != _dpr;
+        bool changed = _hasBorder && viewport.Dpr != _dpr ||
+            _usesViewport && (viewport.Width != _viewport.Width || viewport.Height != _viewport.Height);
+        _viewport = viewport;
         _dpr = viewport.Dpr;
         if (_conditions == null) return changed;
         foreach (var condition in _conditions)
@@ -80,35 +125,6 @@ internal sealed partial class CssCascade
     {
         test = default;
         name = name.ToLowerInvariant();
-        if (name == "not")
-        {
-            if (!Take(ref selector, '(')) return false;
-            int depth = 1, end = -1;
-            for (int i = 0; i < selector.Length; i++)
-            {
-                if (selector[i] == '(') depth++;
-                else if (selector[i] == ')' && --depth == 0) { end = i; break; }
-            }
-            if (end < 0) return false;
-            var inner = selector[..end].Trim();
-            selector = selector[(end + 1)..];
-            if (inner.IsEmpty || inner.ContainsAny("#.[>+~,")) return false;
-            string innerName = "";
-            string innerValue = "";
-            if (inner[0] == ':')
-            {
-                inner = inner[1..];
-                int open = inner.IndexOf('(');
-                innerName = (open < 0 ? inner : inner[..open]).ToString().ToLowerInvariant();
-                if (innerName == "nth-child" && open >= 0 && inner[^1] == ')')
-                    innerValue = inner[(open + 1)..^1].Trim().ToString().ToLowerInvariant();
-                else if (open >= 0 || innerName is not ("root" or "first-child" or "last-child" or "only-child" or "empty")) return false;
-                if (innerName == "nth-child" && innerValue is not ("odd" or "even") && !int.TryParse(innerValue, out _)) return false;
-            }
-            else return false;
-            test = new(innerName, ':', innerValue, true);
-            return true;
-        }
         string value = "";
         if (name == "nth-child")
         {

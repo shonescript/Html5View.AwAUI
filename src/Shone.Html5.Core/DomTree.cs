@@ -30,7 +30,8 @@ internal sealed partial class DomTree
     private readonly List<Node[]> _pages = [];
     private readonly Dictionary<string, string> _names = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _ids = new(StringComparer.Ordinal);
-    private long _order;
+    private long _order, _attributeRevision;
+    internal double QueryRevision => _order + _attributeRevision;
     // Only parents with a materialized live collection need a version. Descendant
     // edits must not invalidate a list of otherwise unchanged direct children.
     private Dictionary<int, long>? _childVersions;
@@ -134,6 +135,30 @@ internal sealed partial class DomTree
         return null;
     }
 
+    internal int AttributeCount(int id) => At(id).Attributes?.Length ?? 0;
+    internal string AttributeName(int id, int index) => At(id).Attributes is { } attributes &&
+        (uint)index < attributes.Length ? attributes[index].Name : "";
+
+    internal bool EqualNode(int left, int right)
+    {
+        if (left == right) return true;
+        if (!Exists(left) || !Exists(right)) return false;
+        int a = left, b = right;
+        while (a >= 0 && b >= 0)
+        {
+            ref var x = ref At(a);
+            ref var y = ref At(b);
+            if (x.Tag != y.Tag || x.Svg != y.Svg || x.Text != y.Text ||
+                x.Depth - At(left).Depth != y.Depth - At(right).Depth ||
+                (x.Attributes?.Length ?? 0) != (y.Attributes?.Length ?? 0)) return false;
+            if (x.Attributes != null)
+                foreach (var attr in x.Attributes) if (Attribute(b, attr.Name) != attr.Value) return false;
+            a = NextWithin(left, a);
+            b = NextWithin(right, b);
+        }
+        return a < 0 && b < 0;
+    }
+
     internal void SetAttribute(int id, string name, string? value)
     {
         if (!IsElement(id)) throw new ArgumentException("Expected an element.", nameof(id));
@@ -181,6 +206,7 @@ internal sealed partial class DomTree
             attributes[index] = new Attr(name, value);
         }
         node.Attributes = attributes.Length == 0 ? null : attributes;
+        _attributeRevision++;
         Mutations?.Attribute(id, name, previous);
         if (!node.Connected && !node.Svg && (node.Tag == "img" && name is "src" or "srcset" or "sizes" || node.Tag == "canvas" && name is "width" or "height"))
             node.PendingResource = true;

@@ -5,7 +5,7 @@ namespace Shone.Html5;
 public sealed partial class HtmlDocument
 {
     private sealed record SvgTrack(int Root,int Target,string Attribute,string? Transform,double Begin,
-        double Duration,double Count,bool Freeze,float[] From,float[] To);
+        double Duration,double Count,bool Freeze,float[][] Values);
     private List<SvgTrack>? _svgTracks;
     private Dictionary<(int,string),string>? _animatedAttributes;
     private bool _svgDirty=true,_svgPlaying;
@@ -37,9 +37,32 @@ public sealed partial class HtmlDocument
 
     private SvgTrack? ReadTrack(int id)
     {
-        int target=_dom.Parent(id),root=target;
-        while(_dom.IsSvg(_dom.Parent(root)))root=_dom.Parent(root);
+        int target=_dom.Parent(id),root=target,symbol=-1;
+        bool inDefs=false;
+        while (_dom.IsSvg(_dom.Parent(root)))
+        {
+            if (_dom.Tag(root) == "symbol") symbol=root;
+            if (_dom.Tag(root) == "defs") inDefs=true;
+            root = _dom.Parent(root);
+        }
         if(_dom.Tag(root)!="svg"||_dom.Attribute(id,"href")!=null||_dom.Attribute(id,"xlink:href")!=null)return null;
+        if(inDefs&&symbol<0)return null;
+        if(symbol>=0)
+        {
+            string? symbolId=_dom.Attribute(symbol,"id");
+            if(string.IsNullOrEmpty(symbolId))return null;
+            root=-1;
+            for(int candidate=1;candidate<_dom.Count;candidate++)
+            {
+                if(!_dom.Connected(candidate)||_dom.Tag(candidate)!="use")continue;
+                string? href=_dom.Attribute(candidate,"href")??_dom.Attribute(candidate,"xlink:href");
+                if(href!="#"+symbolId)continue;
+                int owner=candidate;
+                while(_dom.IsSvg(_dom.Parent(owner)))owner=_dom.Parent(owner);
+                if(_dom.Tag(owner)=="svg"){root=owner;break;}
+            }
+            if(root<0)return null;
+        }
         string? attribute=_dom.Attribute(id,"attributeName")??_dom.Attribute(id,"attributename");
         string? transform=null;
         if(_dom.Tag(id)=="animatetransform")
@@ -58,16 +81,32 @@ public sealed partial class HtmlDocument
             if(repeat=="indefinite")count=double.PositiveInfinity;
             else if(!double.TryParse(repeat,NumberStyles.Float,CultureInfo.InvariantCulture,out count)||!double.IsFinite(count)||count<=0)return null;
         }
-        var from=Coordinates(_dom.Attribute(id,"from")??_dom.Attribute(target,attribute)??"0");
-        var to=Coordinates(_dom.Attribute(id,"to"));
-        if(from==null||to==null||from.Length!=to.Length||transform==null&&from.Length!=1||
-            transform=="rotate"&&from.Length==2||transform is "scale" or "translate"&&from.Length>2)return null;
-        return new(root,target,attribute,transform,begin,duration,count,_dom.Attribute(id,"fill")=="freeze",from,to);
+        List<float[]> values=[];
+        if(_dom.Attribute(id,"values") is {Length:>0 and <=512} keyframes)
+        {
+            foreach(string keyframe in keyframes.Split(';'))
+            {
+                var coordinates=Coordinates(keyframe);
+                if(coordinates==null||values.Count>0&&coordinates.Length!=values[0].Length)return null;
+                values.Add(coordinates);
+            }
+        }
+        else
+        {
+            var from=Coordinates(_dom.Attribute(id,"from")??_dom.Attribute(target,attribute)??"0");
+            var to=Coordinates(_dom.Attribute(id,"to"));
+            if(from==null||to==null||from.Length!=to.Length)return null;
+            values.Add(from);
+            values.Add(to);
+        }
+        if(values.Count<2||transform==null&&values[0].Length!=1||transform=="rotate"&&values[0].Length==2||
+            transform is "scale" or "translate"&&values[0].Length>2)return null;
+        return new(root,target,attribute,transform,begin,duration,count,_dom.Attribute(id,"fill")=="freeze",values.ToArray());
     }
 
     private bool SampleSvg()
     {
-        if(!_dom.HasSvgAnimations||!_svgDirty&&!_svgPlaying)return false;
+        if (!_dom.HasSvgAnimations || !_svgDirty && !_svgPlaying && !_pending) return false;
         bool changed=false;
         if(_svgDirty)
         {
@@ -84,8 +123,20 @@ public sealed partial class HtmlDocument
                     _svgTracks.Add(track);
         }
         _svgPlaying=false;
+        if (_svgTracks!.Count == 0) return changed;
+        Tree.Ensure();
+        int lastRoot = -1;
+        bool visible = false;
         foreach(var track in _svgTracks!)
         {
+            if (lastRoot != track.Root)
+            {
+                lastRoot = track.Root;
+                var bounds = Tree.Geometry(lastRoot);
+                visible = !bounds.IsEmpty && bounds.Right > 0 && bounds.Bottom > 0 &&
+                    bounds.Left < Tree.Viewport.Width && bounds.Top < Tree.Viewport.Height;
+            }
+            if (!visible) continue;
             double cycle=(PageTime-track.Begin)/track.Duration;
             bool ended=cycle>=track.Count;
             _svgPlaying|=!ended;
@@ -99,15 +150,18 @@ public sealed partial class HtmlDocument
                 if(ended)cycle=track.Count;
                 double t=cycle-Math.Floor(cycle);
                 if(ended&&t==0)t=1;
+                double keyPosition=t*(track.Values.Length-1);
+                int keyIndex=Math.Min(track.Values.Length-2,(int)Math.Floor(keyPosition));
+                double keyT=keyPosition-keyIndex;
                 string value="";
-                for(int i=0;i<track.From.Length;i++)
+                for(int i=0;i<track.Values[keyIndex].Length;i++)
                 {
                     if(i>0)value+=" ";
-                    value+=(track.From[i]+(track.To[i]-track.From[i])*t).ToString("0.######",CultureInfo.InvariantCulture);
+                    value+=(track.Values[keyIndex][i]+(track.Values[keyIndex+1][i]-track.Values[keyIndex][i])*keyT).ToString("0.######",CultureInfo.InvariantCulture);
                 }
                 if(track.Transform!=null)value=track.Transform+"("+value+")";
                 if(_animatedAttributes!.GetValueOrDefault(key)==value)continue;
-                _animatedAttributes[key]=value;
+                _animatedAttributes![key]=value;
             }
             Tree.RefreshVector(track.Root);
             changed=true;

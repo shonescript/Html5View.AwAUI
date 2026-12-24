@@ -8,6 +8,17 @@ internal sealed partial class LayoutTree
     // Rows are indexed in paint order, not spatial order. A reversed axis only
     // changes coordinates; it never reverses the DOM or the painting sequence.
     private sealed class FlexFlow : IndexedFlow { }
+
+    private static (float Top, float Bottom) FlexRange(in Box box, float height)
+    {
+        var range = GridRange(box);
+        if (box.Style.Flow is { Position: BoxPosition.Sticky } sticky)
+        {
+            if (sticky.Top.Unit != SizeUnit.Auto) range.Bottom = Math.Max(range.Bottom, height);
+            if (sticky.Bottom.Unit != SizeUnit.Auto) range.Top = Math.Min(range.Top, 0);
+        }
+        return range;
+    }
     private sealed class FlexScratch
     {
         internal readonly List<GridItem> Items = [], Positioned = [];
@@ -126,7 +137,7 @@ internal sealed partial class LayoutTree
                 child.Owner = id;
                 child.Inline = false;
                 child.Slot = flow.Rows.Count;
-                var range = GridRange(child);
+                var range = FlexRange(child, usedHeight);
                 flow.AddItem(item.Id, range.Top, range.Bottom);
                 bottom = Math.Max(bottom, range.Bottom);
             }
@@ -302,6 +313,7 @@ internal sealed partial class LayoutTree
         }
         m.Basis = declared ?? (basis.Unit == GridUnit.MinContent ? minContent : maxContent);
         float autoMin = automatic ? Math.Min(minContent, preferred ?? float.PositiveInfinity) : 0;
+        if (!column && preferred.HasValue && basis.Unit == GridUnit.Auto && !flex.Content) autoMin = 0;
         m.Minimum = Math.Max(m.Padding, minimum ?? Math.Min(autoMin, maximum ?? float.PositiveInfinity));
         m.Maximum = Math.Max(m.Minimum, maximum ?? float.PositiveInfinity);
         m.Size = m.Clamp(m.Basis);

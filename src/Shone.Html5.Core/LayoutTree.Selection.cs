@@ -107,7 +107,7 @@ internal sealed partial class LayoutTree
         foreach (var (slot, top) in flow.Visible(y, y))
         {
             if (flow.Rows[slot].Inline is not { } p || p.Layout.LineCount == 0 || y < top || y >= top + p.Height) continue;
-            float x = point.X - bounds.X - box.Style.PaddingLeft - flow.Left(slot);
+            float x = point.X - bounds.X - box.Style.PaddingLeft - flow.Left(slot) + ScrollLeft(owner);
             var pos = p.Layout.HitTest(new Point(x, y - top));
             float distance = Math.Abs(x - p.Layout.GetCaretRect(pos).Left);
             if (distance > nearest) continue;

@@ -1,4 +1,4 @@
-namespace Shone.Html5View.AwAUI.Tests;
+namespace Shone.Html5;
 
 public static class RenderingChecks
 {

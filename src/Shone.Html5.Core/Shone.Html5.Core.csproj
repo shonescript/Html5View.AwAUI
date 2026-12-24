@@ -8,6 +8,8 @@
     <PackageReference Include="AwAUI.Text" Version="$(AwAUIVersion)" />
     <InternalsVisibleTo Include="Shone.Html5View" />
     <InternalsVisibleTo Include="Shone.Html5.Checks" />
+    <InternalsVisibleTo Include="Shone.Html5View.Tests" />
+    <InternalsVisibleTo Include="Shone.Html5View.AwAUI.Tests" />
     <InternalsVisibleTo Include="Shone.Html5View.Demo" />
   </ItemGroup>
   <Target Name="RequireJauntSubmodule" BeforeTargets="PrepareForBuild;CollectPackageReferences">

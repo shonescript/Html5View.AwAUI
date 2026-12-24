@@ -143,6 +143,27 @@ internal sealed partial class DomTree
         int parent = tag == "template" ? TemplateContent(context) : context;
         markup = NormalizeInput(markup);
         if (IsRaw(tag) || tag != "colgroup" && !markup.AsSpan().ContainsAny('<', '&')) { SetText(parent, markup); return; }
+        ParseAndInsert(parent, tag, markup, replace: true, before: -1);
+    }
+
+    internal void SetOuterHtml(int id, string markup)
+    {
+        int parent = Parent(id);
+        if (parent < 0) return;
+        if (parent == 0) throw new InvalidOperationException("Cannot replace the document element.");
+        string context = Tag(parent) == "#document-fragment" ? "body" : Tag(parent);
+        ParseAndInsert(parent, context, NormalizeInput(markup), replace: false, before: id, replaceOne: true);
+    }
+
+    internal void InsertMarkup(int parent, int before, string markup)
+    {
+        if (parent <= 0 || before >= 0 && Parent(before) != parent) throw new ArgumentException("Invalid insertion point.");
+        string context = Tag(parent) == "#document-fragment" ? "body" : Tag(parent);
+        ParseAndInsert(parent, context, NormalizeInput(markup), false, before);
+    }
+
+    private void ParseAndInsert(int parent, string tag, string markup, bool replace, int before, bool replaceOne = false)
+    {
         // Build under a detached root in this same arena. Never schedule fragment scripts,
         // collect styles or initialize resources before the entire insertion is validated.
         int checkpoint = Count, values = _valueChars, attrs = _attributeCount;
@@ -150,7 +171,7 @@ internal sealed partial class DomTree
         _scratchFragment = -1;
         try
         {
-            new HtmlParser(this, markup, root: fragment, context: tag, svgContext: IsSvg(context)).Read(false);
+            new HtmlParser(this, markup, root: fragment, context: tag, svgContext: IsSvg(parent)).Read(false);
             ValidateTransfer(parent, fragment);
         }
         catch
@@ -174,7 +195,7 @@ internal sealed partial class DomTree
             _attributeCount = attrs;
             throw;
         }
-        try { Transfer(parent, fragment, replace: true); }
+        try { Transfer(parent, fragment, replace, before, replaceOne); }
         finally { if (FirstChild(fragment) < 0) _scratchFragment = fragment; }
     }
 
@@ -186,11 +207,20 @@ internal sealed partial class DomTree
             if (At(i).Depth + delta > MaxDepth) throw new InvalidOperationException("DOM depth budget exceeded.");
     }
 
-    private void Transfer(int parent, int fragment, bool replace, int before = -1)
+    private void Transfer(int parent, int fragment, bool replace, int before = -1, bool replaceOne = false)
     {
-        if (!replace) ValidateTransfer(parent, fragment);
-        if (FirstChild(fragment) < 0 && (!replace || FirstChild(parent) < 0)) return;
-        Mutations?.Transfer(parent, fragment, replace, before);
+        if (!replace && !replaceOne) ValidateTransfer(parent, fragment);
+        if (!replaceOne && FirstChild(fragment) < 0 && (!replace || FirstChild(parent) < 0)) return;
+        if (replaceOne)
+        {
+            // Publish one childList change. No observer or resource callback should
+            // see both the old and new nodes connected, even with duplicate IDs.
+            Mutations?.ReplaceChild(parent, fragment, before);
+            int old = before;
+            before = NextSibling(old);
+            Move(old, -1);
+        }
+        else Mutations?.Transfer(parent, fragment, replace, before);
         if (replace) while (FirstChild(parent) >= 0) Move(FirstChild(parent), -1);
         while (FirstChild(fragment) >= 0)
         {
@@ -198,23 +228,26 @@ internal sealed partial class DomTree
             Move(child, parent, before);
             Attached?.Invoke(child);
         }
-        if (!replace) Changed?.Invoke(fragment, DomChange.Children, null);
+        if (!replace && !replaceOne) Changed?.Invoke(fragment, DomChange.Children, null);
         Changed?.Invoke(parent, DomChange.Children, null);
         FlushResources();
     }
 
-    internal string InnerHtml(int id)
+    internal string InnerHtml(int id) => Serialize(id, false);
+    internal string OuterHtml(int id) => Serialize(id, true);
+
+    private string Serialize(int id, bool outer)
     {
         var output = new StringBuilder();
-        WriteChildren(id, 0);
+        WriteChildren(outer ? Parent(id) : id, 0, outer ? id : -1);
         return output.ToString();
 
-        void WriteChildren(int parent, int depth)
+        void WriteChildren(int parent, int depth, int only = -1)
         {
             if (depth > MaxDepth) throw new InvalidOperationException("Serialization depth exceeded.");
-            string context = Tag(parent);
+            string context = parent < 0 ? "" : Tag(parent);
             if (context == "template") parent = TemplateContent(parent);
-            for (int i = FirstChild(parent); i >= 0; i = NextSibling(i))
+            for (int i = only >= 0 ? only : FirstChild(parent); i >= 0; i = only >= 0 ? -1 : NextSibling(i))
             {
                 string tag = Tag(i);
                 if (tag == "#text")

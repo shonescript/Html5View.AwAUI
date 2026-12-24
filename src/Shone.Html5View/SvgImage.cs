@@ -1,4 +1,7 @@
 using System.Text;
+using System.Globalization;
+using AwAUI.Text;
+using AwAUI.UI;
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Svg;
@@ -10,55 +13,232 @@ namespace Shone.Html5;
 internal sealed class SvgImage(SvgDocument drawing) : PageSvg
 {
     private const int MaxChars = 131072;
-    private static readonly SvgParseOptions Limits = new()
+    private static SvgParseOptions Options(TextEngine text) => new()
     {
         MaxInputLength = MaxChars, MaxElements = 512, MaxDepth = 32, MaxAttributesPerElement = 48,
-        MaxPathSegments = 4096, MaxFlattenedPoints = 32768, MaxRenderNodes = 512, MaxDiagnostics = 1,
-        MaxImagePixels = 0, MaxUseDepth = 0
+        MaxPathSegments = 4096, MaxFlattenedPoints = 32768, MaxRenderNodes = 512, MaxDiagnostics = 8,
+        MaxImagePixels = 0, MaxUseDepth = 16, TextRenderer = new TextEngineSvgTextRenderer(text)
     };
     private static readonly string[] Attributes =
     [
-        "width", "height", "viewBox", "preserveAspectRatio", "transform", "opacity", "fill", "fill-opacity", "fill-rule",
+        "id", "width", "height", "viewBox", "preserveAspectRatio", "transform", "opacity", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-        "x", "y", "rx", "ry", "cx", "cy", "r", "x1", "x2", "y1", "y2", "points", "d"
+        "x", "y", "rx", "ry", "cx", "cy", "r", "x1", "x2", "y1", "y2", "points", "d",
+        "href", "xlink:href", "offset", "stop-color", "stop-opacity", "gradientUnits", "gradientTransform",
+        "spreadMethod", "fx", "fy", "filter", "stdDeviation", "dx", "dy", "flood-color", "flood-opacity",
+        "font-size", "font-weight", "font-family", "text-anchor", "clip-path", "mask", "marker-start", "marker-mid", "marker-end"
     ];
-    private SvgRenderOptions? _options;
-    internal override Size IntrinsicSize => drawing.IntrinsicSize;
-    internal override void Draw(DrawingContext dc, Rect bounds, Color currentColor)
+    private static readonly HashSet<string> Elements = new(StringComparer.Ordinal)
     {
-        if (drawing.UsesCurrentColor && _options?.CurrentColor != currentColor)
+        "svg", "g", "defs", "symbol", "use", "rect", "line", "circle", "ellipse", "path", "polygon", "polyline",
+        "lineargradient", "radialgradient", "stop", "filter", "fegaussianblur", "fedropshadow", "clippath", "mask", "marker",
+        "text", "tspan"
+    };
+    private SvgRenderOptions? _options;
+    private (SvgDocument Art, Filter? Effect)[]? _layers;
+    internal override Size IntrinsicSize => drawing.IntrinsicSize;
+    private int _missing;
+    internal override int MissingReferences => _missing;
+    private DisplayList? _recording;
+    private Size _size;
+    internal override bool Draw(DrawingContext dc, Rect bounds, Color currentColor)
+    {
+        var size = new Size(bounds.Width, bounds.Height);
+        if (_recording == null || _size != size || (_layers != null || drawing.UsesCurrentColor) && _options?.CurrentColor != currentColor)
+        {
+            _size = size;
             _options = new SvgRenderOptions { CurrentColor = currentColor };
-        drawing.Draw(dc, bounds, _options);
+            using var local = new DrawingContext();
+            Record(local, new Rect(0, 0, size.Width, size.Height));
+            _recording = local.Finish();
+        }
+        if (_recording.Bounds.IsEmpty) return false;
+        dc.Save();
+        dc.Translate(bounds.X, bounds.Y);
+        dc.DrawDisplayList(_recording);
+        dc.Restore();
+        return true;
     }
 
-    internal static PageSvg? Build(DomTree dom, int root, Dictionary<(int,string),string>? animated = null)
+    private void Record(DrawingContext dc, Rect bounds)
     {
+        if (_layers == null) { drawing.Draw(dc, bounds, _options); return; }
+        dc.Save();
+        dc.ClipRect(bounds);
+        foreach (var (art, effect) in _layers)
+        {
+            if (effect != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, null, effect));
+            art.Draw(dc, bounds, _options);
+            if (effect != null) dc.PopLayer();
+        }
+        dc.Restore();
+    }
+
+    internal static PageSvg? Build(DomTree dom, int root, TextEngine text, CssCascade css, Dictionary<(int,string),string>? animated = null)
+    {
+        var limits = Options(text);
         var xml = new StringBuilder();
-        int nodes = 0;
-        if (!Write(root, 1) || !SvgDocument.TryParse(xml.ToString(), out var drawing, out _, Limits) ||
-            drawing!.Diagnostics.Count != 0 || drawing.IntrinsicSize.Width > 1_000_000 || drawing.IntrinsicSize.Height > 1_000_000) return null;
-        return new SvgImage(drawing);
+        int nodes = 0, start = 0, missing = 0;
+        List<(int Begin, int End, Filter? Effect)>? slices = null;
+        var definitions = new StringBuilder();
+        var references = new HashSet<int>();
+        var imports = new Queue<int>();
+        if (dom.OuterHtml(root).Length > MaxChars) return null;
+        if (!Write(root, 1) || !SvgDocument.TryParse(xml.ToString(), out var drawing, out _, limits) ||
+            drawing!.Diagnostics.Any(d => d.Code is not (SvgDiagnosticCode.MissingReference or SvgDiagnosticCode.UnsupportedFeature)) ||
+            drawing.IntrinsicSize.Width > 1_000_000 || drawing.IntrinsicSize.Height > 1_000_000) return null;
+        var image = new SvgImage(drawing) { _missing = missing };
+        if (slices != null)
+        {
+            // Retain document order and isolate the filter to the affected root child.
+            // Bound the total input across layers, including repeated definitions.
+            int budget = MaxChars * 4;
+            var layers = new List<(SvgDocument, Filter?)>();
+            string prefix = xml.ToString(0, start) + definitions;
+            foreach (var (begin, end, effect) in slices)
+            {
+                budget -= prefix.Length + end - begin + 6;
+                if (budget < 0 || layers.Count == 32) return null;
+                string part = prefix + xml.ToString(begin, end - begin) + "</svg>";
+                if (!SvgDocument.TryParse(part, out var art, out _, limits) || art == null) return null;
+                layers.Add((art, effect));
+            }
+            image._layers = layers.ToArray();
+        }
+        return image;
+
+        Filter? Effect(int id)
+        {
+            string? value = dom.Attribute(id, "filter");
+            if (value == null || !IsLocalPaintReference(value)) return null;
+            int filter = dom.ById(value.Trim()[5..^1]);
+            if (filter <= 0 || dom.Tag(filter) != "filter" || !dom.IsSvg(filter)) return null;
+            List<FilterOperation> effects = [];
+            for (int n = dom.FirstChild(filter); n >= 0; n = dom.NextSibling(n))
+            {
+                if (effects.Count == 8) return null;
+                float Read(string name, float fallback) =>
+                    float.TryParse(dom.Attribute(n, name), NumberStyles.Float, CultureInfo.InvariantCulture, out float f)
+                        && float.IsFinite(f) ? f : fallback;
+                float blur = Math.Clamp(Read("stdDeviation", 2), 0, 32);
+                if (dom.Tag(n) == "fegaussianblur") effects.Add(FilterOperation.Blur(blur));
+                if (dom.Tag(n) == "fedropshadow")
+                {
+                    if (!Color.TryParse(dom.Attribute(n, "flood-color") ?? "#000", out var ink)) ink = Color.Black;
+                    effects.Add(FilterOperation.DropShadow(Math.Clamp(Read("dx", 2), -256, 256),
+                        Math.Clamp(Read("dy", 2), -256, 256), blur, ink.WithAlpha(Math.Clamp(Read("flood-opacity", 1), 0, 1))));
+                }
+            }
+            return effects.Count == 0 ? null : new Filter(effects);
+        }
+
+        void Link(string key)
+        {
+            int target = dom.ById(key);
+            if (target <= 0 || !dom.IsSvg(target) || !references.Add(target)) return;
+            for (int i = target; i > 0; i = dom.Parent(i)) if (i == root) return;
+            imports.Enqueue(target);
+        }
 
         bool Write(int id, int depth)
         {
-            if (++nodes > Limits.MaxElements || depth > Limits.MaxDepth || xml.Length > MaxChars) return false;
+            if (++nodes > limits.MaxElements || depth > limits.MaxDepth || xml.Length > MaxChars) return false;
             string tag = dom.Tag(id);
-            if (!dom.IsSvg(id) || id != root && tag is not ("g" or "rect" or "line" or "circle" or "ellipse" or "path" or "polygon" or "polyline"))
-                return true; // Skip the entire unsupported subtree, including scripts, use, image and foreignObject.
-            xml.Append('<').Append(tag);
+            if (tag == "#text" && dom.Tag(dom.Parent(id)) is "text" or "tspan")
+            {
+                string content = dom.TextContent(id);
+                if (content.Length > MaxChars - xml.Length) return false;
+                xml.Append(System.Security.SecurityElement.Escape(content));
+                return xml.Length <= MaxChars;
+            }
+            if (!dom.IsSvg(id) || !Elements.Contains(tag))
+                return true; // Skip unsupported subtrees, including script, image and foreignObject.
+            if (tag == "use")
+            {
+                string? href = (dom.Attribute(id, "href") ?? dom.Attribute(id, "xlink:href"))?.Trim();
+                if (href is not { Length: > 1 and <= 256 } || href[0] != '#' || !dom.IsSvg(dom.ById(href[1..])))
+                {
+                    missing++;
+                    return true;
+                }
+            }
+            string xmlTag = XmlName(tag);
+            xml.Append('<').Append(xmlTag);
+            var paint = css.VectorPaint(id);
             foreach (string name in Attributes)
             {
-                if ((animated?.GetValueOrDefault((id,name)) ?? dom.Attribute(id, name)) is not { } value) continue;
-                if (value.Length > MaxChars - xml.Length || value.AsSpan().ContainsAny("\"<&\\") ||
-                    value.Contains("url", StringComparison.OrdinalIgnoreCase)) return false;
+                string? cssValue = name switch
+                {
+                    "fill" => paint.Fill, "stroke" => paint.Stroke, "stroke-width" => paint.Width, _ => null
+                };
+                if ((animated?.GetValueOrDefault((id,name)) ?? cssValue ?? dom.Attribute(id, name)) is not { } value) continue;
+                if (value.Length > MaxChars - xml.Length || value.AsSpan().ContainsAny("\"<&\\")) return false;
+                if (name is "href" or "xlink:href")
+                {
+                    // The control has no SVG image resolver. Only same-document fragment references
+                    // are accepted, and both spellings are normalized to the SVG 2 attribute.
+                    value = value.Trim();
+                    if (!value.StartsWith('#') || value.Length is < 2 or > 256) continue;
+                    if (name == "xlink:href" && dom.Attribute(id, "href") != null) continue;
+                    Link(value[1..]);
+                    xml.Append(" href=\"").Append(value).Append('"');
+                    continue;
+                }
+                if (value.Contains("url", StringComparison.OrdinalIgnoreCase) &&
+                    !IsLocalPaintReference(value)) return false;
+                if (IsLocalPaintReference(value)) Link(value.Trim()[5..^1]);
                 xml.Append(' ').Append(name).Append("=\"").Append(value).Append('"');
             }
             xml.Append('>');
-            if (id == root || tag == "g")
+            if (id == root)
+            {
+                start = xml.Length;
+                for (int i = dom.FirstChild(id); i >= 0; i = dom.NextSibling(i))
+                    if (dom.Attribute(i, "filter") != null) { slices = []; break; }
+                for (int i = dom.FirstChild(id); i >= 0; i = dom.NextSibling(i))
+                {
+                    int begin = xml.Length;
+                    if (!Write(i, depth + 1)) return false;
+                    if (slices == null || xml.Length == begin) continue;
+                    if (dom.Tag(i) is "defs" or "symbol" or "filter")
+                        definitions.Append(xml, begin, xml.Length - begin);
+                    else slices.Add((begin, xml.Length, Effect(i)));
+                }
+                // Only include local definitions reached from this root, so a large
+                // unrelated sprite cannot exhaust another icon's parse budget.
+                if (imports.Count != 0)
+                {
+                    int begin = xml.Length;
+                    xml.Append("<defs>");
+                    while (imports.TryDequeue(out int next))
+                        if (!Write(next, depth + 2)) return false;
+                    xml.Append("</defs>");
+                    if (slices != null) definitions.Append(xml, begin, xml.Length - begin);
+                }
+            }
+            else if (tag is "text" or "tspan" or "g" or "defs" or "symbol" or "filter" or "clippath" or "mask" or "marker" or
+                "lineargradient" or "radialgradient")
                 for (int i = dom.FirstChild(id); i >= 0; i = dom.NextSibling(i))
                     if (!Write(i, depth + 1)) return false;
-            xml.Append("</").Append(tag).Append('>');
+            xml.Append("</").Append(xmlTag).Append('>');
             return xml.Length <= MaxChars;
+        }
+
+        static string XmlName(string name) => name switch
+        {
+            "lineargradient" => "linearGradient",
+            "radialgradient" => "radialGradient",
+            "clippath" => "clipPath",
+            "fegaussianblur" => "feGaussianBlur",
+            "fedropshadow" => "feDropShadow",
+            _ => name
+        };
+
+        static bool IsLocalPaintReference(string value)
+        {
+            ReadOnlySpan<char> text = value.AsSpan().Trim();
+            return text.StartsWith("url(#", StringComparison.OrdinalIgnoreCase) && text.EndsWith(')') &&
+                text.Length is > 6 and <= 256 && !text[5..^1].ContainsAny("() \t\r\n\"'\\");
         }
     }
 }

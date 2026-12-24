@@ -116,6 +116,8 @@ internal sealed partial class PageScript
               emit(this,'play');return pending.promise;
             }
             pause(){
+              const id=idOf(this);
+              if(host.svg(id)||!['audio','video'].includes(host.tag(id)))throw new TypeError('Illegal invocation');
               if(this.paused)return;
               host.channelCommand(this._id,'pause','',0);this._paused=true;
               this._reject(new DOMException('Paused','AbortError'));emit(this,'pause');

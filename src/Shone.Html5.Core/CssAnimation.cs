@@ -94,7 +94,7 @@ internal sealed partial class CssCascade
                 if (n <= 0) continue;
                 var value = buffer[..n];
                 if (key.Equals("opacity", StringComparison.OrdinalIgnoreCase) && Channel(value, 1, out float alpha)) opacity = alpha;
-                if (key.Equals("transform", StringComparison.OrdinalIgnoreCase) && Translate(value, out float dx, out float dy))
+                if (key.Equals("transform", StringComparison.OrdinalIgnoreCase) && Translate(value, out float dx, out float dy, out _, out _))
                     (x,y) = (dx,dy);
             }
             foreach (var range in keys.Split(','))

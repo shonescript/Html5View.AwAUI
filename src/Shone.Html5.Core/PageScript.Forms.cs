@@ -4,6 +4,12 @@ internal sealed partial class PageScript
 {
     private const string FormBindings = """
           const validationErrors=new WeakMap(), submitting=new WeakSet(), resetting=new WeakSet();
+          HTMLInputElement.prototype.showPicker=function(){
+            const id=semanticReceiver(this,HTMLInputElement);
+            if(this.disabled||this.readOnly)throw new DOMException('Not mutable','InvalidStateError');
+            if(!trustedActivation)throw new DOMException('Requires user activation','NotAllowedError');
+            if(!host.picker(id))throw new DOMException('Picker unavailable','NotSupportedError');
+          };
           function ownerForm(el){
             return node(host.formOwner(idOf(el)));
           }

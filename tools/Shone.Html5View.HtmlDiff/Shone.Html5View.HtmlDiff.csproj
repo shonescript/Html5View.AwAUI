@@ -1,4 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
+    <Compile Include="../Shared/StaticPageRenderer.cs" Link="StaticPageRenderer.cs" />
+    <PackageReference Include="AwAUI.Headless" Version="$(AwAUIVersion)" />
+    <PackageReference Include="AwAUI.Render" Version="$(AwAUIVersion)" />
+    <None Update="conformance.html" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

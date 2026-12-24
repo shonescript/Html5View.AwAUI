@@ -1,9 +1,123 @@
+using System.Net;
+using System.Text.Json;
+using Shone.Html5.Tools;
+
+namespace Shone.Html5View.SiteCompare;
+
+internal sealed record Site(string Name, string Url);
+internal sealed record SiteResult(string Name, string Url, string Status, int? HttpStatus, long ElapsedMs,
+    int? Nodes, float? ContentHeight, string? Error, string? Html5ViewImage, string? DifferenceImage,
+    StaticPageRenderer.Difference? PixelDifference);
+
 internal static class Program
 {
-    public static int Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
-        if (args.Length == 0) { Console.WriteLine("No sites supplied."); return 0; }
-        foreach (var site in args) Console.WriteLine($"site={site} status=transport-not-configured");
-        return 0;
+        string? listPath = null, baselineDirectory = null;
+        string output = Path.Combine(Environment.CurrentDirectory, "artifacts", "sitecompare");
+        int width = 1280, height = 900;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string Value() => ++i < args.Length ? args[i] : throw new ArgumentException($"Missing value for {args[i - 1]}.");
+            switch (args[i])
+            {
+                case "--sites": listPath = Value(); break;
+                case "--baseline-dir": baselineDirectory = Value(); break;
+                case "--output": output = Value(); break;
+                case "--width": width = int.Parse(Value()); break;
+                case "--height": height = int.Parse(Value()); break;
+                case "--help": Usage(); return 0;
+                default: Console.Error.WriteLine($"Unknown option {args[i]}."); Usage(); return 2;
+            }
+        }
+        if (listPath is null) { Console.Error.WriteLine("An explicit --sites JSON file is required. Network requests are restricted to its HTTP(S) URLs."); Usage(); return 2; }
+        if (width is < 1 or > 8192 || height is < 1 or > 8192) throw new ArgumentOutOfRangeException(nameof(width), "Viewport must be between 1 and 8192 pixels.");
+
+        Site[] sites = JsonSerializer.Deserialize<Site[]>(await File.ReadAllTextAsync(listPath), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+            ?? throw new InvalidDataException("Site list is empty or invalid.");
+        if (sites.Length == 0 || sites.Length > 256) throw new InvalidDataException("Site list must contain 1 to 256 entries.");
+        Directory.CreateDirectory(output);
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        var results = new List<SiteResult>(sites.Length);
+        foreach (Site site in sites)
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            string? image = null, diffImage = null, error = null;
+            int? statusCode = null, nodes = null;
+            float? contentHeight = null;
+            StaticPageRenderer.Difference? difference = null;
+            string status;
+            try
+            {
+                if (string.IsNullOrWhiteSpace(site.Name) || !Uri.TryCreate(site.Url, UriKind.Absolute, out Uri? uri) ||
+                    uri.Scheme is not ("http" or "https") || uri.UserInfo.Length != 0)
+                    throw new InvalidDataException("Only absolute HTTP(S) URLs without user info are allowed.");
+                using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead);
+                statusCode = (int)response.StatusCode;
+                if (response.StatusCode is >= HttpStatusCode.MovedPermanently and <= HttpStatusCode.TemporaryRedirect)
+                    throw new InvalidDataException($"Redirect refused to preserve the explicit host allowlist. Location={response.Headers.Location}");
+                response.EnsureSuccessStatusCode();
+                if (response.Content.Headers.ContentLength is > 4_000_000) throw new InvalidDataException("Response exceeds the 4 MB HTML budget.");
+                await using var stream = await response.Content.ReadAsStreamAsync();
+                using var memory = new MemoryStream();
+                byte[] buffer = new byte[32 * 1024];
+                while (true)
+                {
+                    int read = await stream.ReadAsync(buffer);
+                    if (read == 0) break;
+                    if (memory.Length + read > 4_000_000) throw new InvalidDataException("Response exceeds the 4 MB HTML budget.");
+                    memory.Write(buffer, 0, read);
+                }
+                string html = System.Text.Encoding.UTF8.GetString(memory.ToArray());
+                var rendered = StaticPageRenderer.Render(html, width, height);
+                nodes = rendered.Nodes;
+                contentHeight = rendered.ContentHeight;
+                string key = SafeName(site.Name);
+                string imagePath = Path.Combine(output, key + ".ppm");
+                StaticPageRenderer.WritePpm(imagePath, width, height, rendered.Rgb);
+                image = Path.GetFullPath(imagePath);
+                string? baseline = baselineDirectory is null ? null : Path.Combine(baselineDirectory, key + ".ppm");
+                if (baseline is not null && File.Exists(baseline))
+                {
+                    var (bw, bh, reference) = StaticPageRenderer.ReadPpm(baseline);
+                    if (bw != width || bh != height) throw new InvalidDataException($"Browser baseline dimension is {bw}x{bh}, expected {width}x{height}.");
+                    byte[] pixels = new byte[reference.Length];
+                    difference = StaticPageRenderer.Compare(rendered.Rgb, reference, pixels);
+                    diffImage = Path.Combine(output, key + ".diff.ppm");
+                    StaticPageRenderer.WritePpm(diffImage, width, height, pixels);
+                    diffImage = Path.GetFullPath(diffImage);
+                }
+                status = difference is null && baselineDirectory is not null ? "baseline-missing" : "rendered-static-html";
+            }
+            catch (Exception failure)
+            {
+                status = "failed";
+                error = failure.GetBaseException().Message;
+            }
+            timer.Stop();
+            results.Add(new(site.Name, site.Url, status, statusCode, timer.ElapsedMilliseconds, nodes, contentHeight, error, image, diffImage, difference));
+            Console.WriteLine($"{status} {site.Name} {site.Url} {timer.ElapsedMilliseconds}ms{(error is null ? "" : " " + error)}");
+        }
+
+        string reportPath = Path.Combine(output, "report.json");
+        await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(new
+        {
+            createdUtc = DateTimeOffset.UtcNow,
+            viewport = new { width, height },
+            mode = "static HTML source only. Scripts, redirects, cookies and external subresources are not executed or loaded.",
+            browserBaselineDirectory = baselineDirectory,
+            sites = results
+        }, new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine($"Report: {Path.GetFullPath(reportPath)}");
+        return results.All(static result => result.Status != "failed") ? 0 : 1;
     }
+
+    private static string SafeName(string value)
+    {
+        string name = string.Concat(value.Select(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' ? c : '_'));
+        return name.Length is > 0 and <= 80 ? name : "site";
+    }
+
+    private static void Usage() => Console.WriteLine("Usage: Shone.Html5View.SiteCompare --sites sites.json [--baseline-dir browser-ppm-directory] [--output directory] [--width px] [--height px]");
 }

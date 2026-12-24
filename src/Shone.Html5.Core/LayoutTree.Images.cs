@@ -8,15 +8,20 @@ namespace Shone.Html5;
 internal abstract class PageSvg
 {
     internal abstract Size IntrinsicSize { get; }
-    internal abstract void Draw(DrawingContext dc, Rect bounds, Color currentColor);
+    internal virtual int MissingReferences => 0;
+    internal abstract bool Draw(DrawingContext dc, Rect bounds, Color currentColor);
 }
 
 internal sealed partial class LayoutTree
 {
-    internal Func<int, PageSvg?>? BuildSvg { get; init; }
+    internal int SvgVisible { get; private set; }
+    internal int SvgMissing { get; private set; }
+    internal int SvgPainted { get; private set; }
+    internal Func<int, CssCascade, PageSvg?>? BuildSvg { get; init; }
     internal Action<int,DrawingContext,Rect>? PaintEmbedded { get; init; }
     internal Action<Bitmap>? Published { get; init; }
     private readonly Dictionary<int, PageSvg?> _vectors = [];
+    internal PageSvg? CachedVector(int id) => _vectors.GetValueOrDefault(id);
     private readonly Dictionary<int, (string Value, BoxStyle Style, TextLayout Layout)> _alt = [];
 
     private PageSvg? Vector(int id)
@@ -24,7 +29,7 @@ internal sealed partial class LayoutTree
         if (!_vectors.TryGetValue(id, out var vector) && _dom.IsSvg(id))
         {
             if (_vectors.Count >= 256) throw new InvalidOperationException("Document SVG budget exceeded.");
-            _vectors[id] = vector = BuildSvg?.Invoke(id);
+            _vectors[id] = vector = BuildSvg?.Invoke(id, _css);
         }
         return vector;
     }
@@ -54,9 +59,28 @@ internal sealed partial class LayoutTree
         int root = id;
         while (_dom.IsSvg(_dom.FlatParent(root))) root = _dom.FlatParent(root);
         if (_dom.Tag(root) != "svg") return;
+        if (_dom.Tag(id) is "symbol" or "defs" or "lineargradient" or "radialgradient" || HasSpriteAncestor(id))
+        {
+            // Local <use> instances may reference a symbol or paint server in another
+            // SVG root. Invalidate every vector consumer while retaining measured boxes.
+            for (int candidate = 1; candidate < _dom.Count; candidate++)
+                if (_dom.Connected(candidate) && _dom.Tag(candidate) == "svg")
+                {
+                    _vectors.Remove(candidate);
+                    ChangedPixels(candidate);
+                }
+            return;
+        }
         _vectors.Remove(root);
         if (root == id && name is "viewBox" or "width" or "height") Invalidate(root);
         else ChangedPixels(root);
+
+        bool HasSpriteAncestor(int node)
+        {
+            for (int parent = _dom.Parent(node); parent >= 0 && _dom.IsSvg(parent); parent = _dom.Parent(parent))
+                if (_dom.Tag(parent) is "symbol" or "defs") return true;
+            return false;
+        }
     }
 
     private TextLayout? Alt(int id)
@@ -78,8 +102,16 @@ internal sealed partial class LayoutTree
         _ => _dom.ImageInfo(id)?.Natural ?? default
     };
 
-    private float ReplacedWidth(int id) => Dimension(id, "width") ??
-        (Natural(id) is { Width: > 0 } size ? size.Width : Alt(id)?.Width ?? 0);
+    private float ReplacedWidth(int id)
+    {
+        var style = _boxes[id].Style;
+        if (style.WidthSize.Resolve(_boxes[id].Available) is { } cssWidth) return cssWidth;
+        if (Dimension(id, "width") is { } attrWidth) return attrWidth;
+        var size = Natural(id);
+        float? height = style.HeightSize.Resolve(_boxes[id].AvailableHeight) ?? Dimension(id, "height");
+        if (height is > 0 && size is { Width: > 0, Height: > 0 }) return height.Value * size.Width / size.Height;
+        return size.Width > 0 ? size.Width : Alt(id)?.Width ?? 0;
+    }
 
     private void MeasureImage(int id, ref float? width, ref float? height)
     {
@@ -102,7 +134,15 @@ internal sealed partial class LayoutTree
     {
         if (inner.IsEmpty) return;
         if (_dom.Tag(id) is "iframe" or "video") PaintEmbedded?.Invoke(id,dc,inner);
-        else if (_dom.Tag(id) == "svg") Vector(id)?.Draw(dc, inner, ink);
+        else if (_dom.Tag(id) == "svg")
+        {
+            SvgVisible++;
+            if (Vector(id) is { } vector)
+            {
+                SvgMissing += vector.MissingReferences;
+                if (vector.Draw(dc, inner, ink)) SvgPainted++;
+            }
+        }
         else if (_images.TryGetValue(id, out var image))
         {
             Published?.Invoke(image);

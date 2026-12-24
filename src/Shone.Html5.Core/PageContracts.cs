@@ -45,15 +45,17 @@ internal enum AutoMargin : byte { None = 0, Top = 1, Right = 2, Bottom = 4, Left
 // A size has one unit, never both. Keep auto, 0px and 0% distinct without
 // paying for four Nullable<float> slots on every node (including text).
 internal enum SizeUnit : byte { Auto, Pixels, Fraction }
-internal readonly record struct BoxSize(float Value, SizeUnit Unit)
+internal readonly record struct BoxSize(float Value, SizeUnit Unit, float Offset = 0)
 {
     internal float? Resolve(float basis) => Unit switch
     {
-        SizeUnit.Pixels => Value, SizeUnit.Fraction => Value * basis, _ => null
+        SizeUnit.Pixels => Value, SizeUnit.Fraction => Value * basis + Offset, _ => null
     };
 }
 
 internal readonly record struct BoxShadow(float X, float Y, Color Color, bool Enabled);
+
+internal sealed record FontFamilyList(string Source, string[] Names);
 
 internal readonly record struct BoxStyle
 {
@@ -94,13 +96,17 @@ internal readonly record struct BoxStyle
     internal float MarginLeft { get; init; }
     internal float FontSize { get; init; } = 16;
     internal float LineHeight { get; init; } = 20;
-    internal bool Bold { get; init; }
+    internal int FontWeight { get; init; } = 400;
+    internal FontFamilyList? FontList { get; init; }
+    internal bool Bold => FontWeight >= 600;
     internal Color Foreground { get; init; } = Color.Black;
     internal Color Background { get; init; } = Color.Transparent;
     internal BoxShadow Shadow { get; init; }
     internal float Opacity { get; init; } = 1;
     internal float TranslateX { get; init; }
     internal float TranslateY { get; init; }
+    internal float TranslateXFraction { get; init; }
+    internal float TranslateYFraction { get; init; }
     internal byte TransitionProperties { get; init; }
     internal float TransitionDuration { get; init; }
     internal CssGradient? Image { get; init; }
@@ -114,6 +120,8 @@ internal readonly record struct BoxStyle
     internal float Left => Flow is { Left.Unit: SizeUnit.Pixels } flow ? flow.Left.Value : 0;
     internal float Top => Flow is { Top.Unit: SizeUnit.Pixels } flow ? flow.Top.Value : 0;
     internal bool BorderBox { get; init; }
+    internal string? ContainerName { get; init; }
+    internal bool Invisible { get; init; }
     internal bool ContainerInline { get; init; }
     public BoxStyle() { }
 }

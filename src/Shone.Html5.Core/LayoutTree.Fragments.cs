@@ -23,7 +23,7 @@ internal sealed partial class LayoutTree
         ref var box = ref _boxes[row.Node];
         if (flow.Slices(slot) is { } slices)
         {
-            float start = y + box.Style.TranslateY;
+            float start = y + box.Style.TranslateY + box.Style.TranslateYFraction * box.Local.Height;
             return (start + slices[^1].Y, start + slices[0].Height);
         }
         var range = GridRange(box);
@@ -49,7 +49,7 @@ internal sealed partial class LayoutTree
             if (flow.Rows[slot].Inline == null)
             {
                 ref var child = ref _boxes[flow.Rows[slot].Node];
-                flow.ScrollBottom = Math.Max(flow.ScrollBottom, flow.Top(slot) + child.Local.Bottom + child.Style.TranslateY);
+                flow.ScrollBottom = Math.Max(flow.ScrollBottom, flow.Top(slot) + child.Local.Bottom + child.Style.TranslateY + child.Style.TranslateYFraction * child.Local.Height);
             }
             flow.Index(i, range.Top, range.Bottom);
             bottom = Math.Max(bottom, range.Bottom);

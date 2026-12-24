@@ -26,6 +26,22 @@ internal sealed partial class CssCascade
         return found;
     }
 
+    internal static string[] InlineNames(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return [];
+        Require(text.Length <= MaxInlineLength);
+        ReadOnlySpan<char> rest = WithoutComments(text);
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        while (Next(ref rest, out var key, out var value))
+        {
+            if (value.IsEmpty && !VariableName(key)) continue;
+            string name = VariableName(key) ? key.ToString() : key.ToString().ToLowerInvariant();
+            if (seen.Add(name)) names.Add(name);
+        }
+        return names.ToArray();
+    }
+
     internal static string SetProperty(string? cssText, string name, string? value)
     {
         cssText ??= "";
@@ -47,9 +63,19 @@ internal sealed partial class CssCascade
         }
         ReadOnlySpan<char> css = WithoutComments(cssText);
         StringBuilder? builder = null;
+        bool replaced = false;
         while (Next(ref css, out var key, out var old))
         {
-            if (key.Equals(name, VariableName(name) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)) continue;
+            if (key.Equals(name, VariableName(name) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+            {
+                if (!replacement.IsEmpty && !replaced)
+                {
+                    builder ??= new(cssText.Length + 16);
+                    Add(builder, key, replacement);
+                    replaced = true;
+                }
+                continue;
+            }
             if (gridKey != GridKey.None && InlineGridKey(key) is var oldKey && Overlap(gridKey, oldKey))
             {
                 // Removing one longhand must not reveal a declaration shadowed by
@@ -66,16 +92,23 @@ internal sealed partial class CssCascade
                 continue;
             }
             builder ??= new(cssText.Length + 16);
-            builder.Append(key).Append(':').Append(old).Append(';');
+            Add(builder, key, old);
         }
-        if (!replacement.IsEmpty)
+        if (!replacement.IsEmpty && !replaced)
         {
-            Require((builder?.Length ?? 0) + name.Length + replacement.Length + 2 <= MaxInlineLength);
-            if (builder == null) return string.Concat(name, ":", replacement, ";");
-            builder.Append(name).Append(':').Append(replacement).Append(';');
+            Require((builder?.Length ?? 0) + name.Length + replacement.Length + 3 <= MaxInlineLength);
+            if (builder == null) return string.Concat(name, ": ", replacement, ";");
+            Add(builder, name, replacement);
         }
         Require(builder?.Length is not > MaxInlineLength);
         return builder?.ToString() ?? "";
+
+        static void Add(StringBuilder builder, ReadOnlySpan<char> key, ReadOnlySpan<char> value)
+        {
+            bool important = StripPriority(ref value);
+            if (builder.Length != 0) builder.Append(' ');
+            builder.Append(key).Append(": ").Append(value.Trim()).Append(important ? " !important;" : ";");
+        }
     }
 
     // A rejected CSSOM assignment must leave the previous valid declaration in place.
@@ -316,6 +349,27 @@ internal sealed partial class CssCascade
 
     // Expand shorthands before comparing priority. Collapse repeats to a single
     // winner per longhand, then pack the occupied slots for cheap rule replay.
+    private readonly Dictionary<string, int> _familyIndex = new(StringComparer.Ordinal);
+    private readonly List<FontFamilyList> _families = [];
+
+    private int RememberFamilies(ReadOnlySpan<char> value)
+    {
+        string source = value.ToString();
+        if (_familyIndex.TryGetValue(source, out int index)) return index;
+        Require(_families.Count < 4096);
+        List<string> names = [];
+        while (!value.IsEmpty)
+        {
+            int comma = FindTopLevel(value, ",");
+            var family = value[..comma].Trim();
+            if (family.Length > 1 && family[0] is '\'' or '"' && family[^1] == family[0]) family = family[1..^1];
+            if (!family.IsEmpty) names.Add(family.ToString());
+            value = comma == value.Length ? default : value[(comma + 1)..];
+        }
+        _families.Add(new(source, names.ToArray()));
+        return _familyIndex[source] = _families.Count;
+    }
+
     private int Compile(ReadOnlySpan<char> css, Span<Declaration> buffer, bool inline,
         CssVariableEnvironment? environment = null, bool substitute = false)
     {
@@ -352,6 +406,39 @@ internal sealed partial class CssCascade
                 ParseAnimation(key, value, rank, buffer);
                 continue;
             }
+            if (key is "fill" or "stroke" or "stroke-width")
+            {
+                var property = key switch { "fill" => Property.SvgFill, "stroke" => Property.SvgStroke, _ => Property.SvgStrokeWidth };
+                _svgPaintValues ??= new(StringComparer.Ordinal);
+                string paint = value.ToString();
+                if (!_svgPaintValues.TryGetValue(paint, out int index))
+                {
+                    Require(_svgPaintValues.Count < 16384);
+                    _svgPaintValues.Add(paint, index = _svgPaintValues.Count + 1);
+                    (_svgPaints ??= []).Add(paint);
+                }
+                Put(buffer, property, rank, new() { Number = index });
+                continue;
+            }
+            if (key is "container" or "container-name")
+            {
+                int slash = value.IndexOf('/');
+                var names = (slash < 0 ? value : value[..slash]).Trim();
+                var type = slash < 0 ? "normal".AsSpan() : value[(slash + 1)..].Trim();
+                if (names.IsEmpty || type is not ("normal" or "inline-size" or "size")) continue;
+                if (key is "container") ParseDeclaration("container-type", type, rank, buffer);
+                _containerNames ??= [];
+                string label = names.ToString();
+                int index = _containerNames.IndexOf(label);
+                if (index < 0)
+                {
+                    Require(_containerNames.Count < 4096);
+                    index = _containerNames.Count;
+                    _containerNames.Add(label);
+                }
+                Put(buffer, Property.ContainerName, rank, new() { Number = names is "none" ? 0 : index + 1 });
+                continue;
+            }
             int nv = value.ToLowerInvariant(valueBuffer);
             if (nv > 0 && key is "filter") { ParseFilter(valueBuffer[..nv],rank,buffer); continue; }
             if (nv > 0 && key is "mask" or "mask-image") { ParseImage(valueBuffer[..nv],rank,buffer,Property.Mask); continue; }
@@ -366,7 +453,18 @@ internal sealed partial class CssCascade
                 if (key is "background-image") continue;
                 if (text is "currentcolor" || TryColor(text, out _)) Put(buffer, Property.Image, rank, default);
             }
-            if (nv >= 0) ParseDeclaration(key, valueBuffer[..nv], rank, buffer);
+            if (nv < 0) continue;
+            if (key is "font" or "font-family")
+            {
+                ref var family = ref buffer[(int)Property.Family];
+                var previous = family;
+                family = default;
+                ParseDeclaration(key, valueBuffer[..nv], rank, buffer, this);
+                if (family.Rank == 0 || family.Rank < previous.Rank) family = previous;
+                else if (family.Unit == Unit.Px)
+                    family.Y = RememberFamilies(key is "font" ? value[^(int)family.Y..] : value);
+            }
+            else ParseDeclaration(key, valueBuffer[..nv], rank, buffer, this);
         }
         if (hasGrid)
         {
@@ -377,6 +475,9 @@ internal sealed partial class CssCascade
         for (int i = 0; i < buffer.Length; i++)
         {
             if (buffer[i].Rank == 0) continue;
+            if (buffer[i].Unit >= Unit.Rem) _relativeLengths = true;
+            if (buffer[i].Unit == Unit.Cqi) UsesContainers = _usesViewport = true;
+            if (buffer[i].Unit is >= Unit.Vw and <= Unit.Vmax) _usesViewport = true;
             // Record optional features once per compiled block, not per matched box.
             if (buffer[i].Key >= Property.Float) _mayHaveFlow = true;
             if (buffer[i].Key >= Property.BorderTop || buffer[i].Unit == Unit.Fraction &&

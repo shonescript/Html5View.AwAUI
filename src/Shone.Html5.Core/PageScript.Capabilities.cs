@@ -62,6 +62,12 @@ internal sealed partial class PageScript
             get [Symbol.toStringTag]() { return 'Blob'; }
           }
           class URL {
+            static parse(input,base) {
+              if(!arguments.length)throw new TypeError('Missing URL');
+              const value=semanticString(input), origin=base===undefined?undefined:semanticString(base);
+              try{return new URL(value,origin)}catch{return null}
+            }
+            static canParse(...args){return URL.parse(...args)!==null}
             constructor(input, base) {
               if (!arguments.length) throw new TypeError('URL requires an input');
               const raw = String(input).trim();
@@ -71,10 +77,15 @@ internal sealed partial class PageScript
                 const b = String(base).trim();
                 if (b.length > 8192 || !/^https?:\/\//i.test(b)) throw new TypeError('Only HTTP(S) URL bases are supported');
                 const origin = b.match(/^(https?:\/\/[^/?#]+)/i)[1];
-                if (value.startsWith('//')) value = b.slice(0, b.indexOf(':') + 1) + value;
+                if (!value) value=b.replace(/#.*$/, '');
+                else if (value.startsWith('#')) value=b.replace(/#.*$/, '')+value;
+                else if (value.startsWith('//')) value = b.slice(0, b.indexOf(':') + 1) + value;
                 else if (value.startsWith('/')) value = origin + value;
-                else if (value.startsWith('?') || value.startsWith('#')) value = b.replace(/[?#].*$/, '') + value;
-                else value = b.replace(/[?#].*$/, '').replace(/[^/]*$/, '') + value;
+                else if (value.startsWith('?')) value = b.replace(/[?#].*$/, '') + value;
+                else {
+                  const path=b.slice(origin.length).replace(/[?#].*$/, '')||'/';
+                  value=origin+path.replace(/[^/]*$/, '')+value;
+                }
               }
               const match = value.match(/^(https?):\/\/([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$/i);
               if (!match) throw new TypeError('Only absolute HTTP(S) URLs are supported');
@@ -92,8 +103,11 @@ internal sealed partial class PageScript
               this.origin = this.protocol + '//' + this.host;
             }
             get href() { return this.origin + this.pathname + this.search + this.hash; }
-            set href(value) { const next = new URL(value); Object.assign(this, next); }
-            get searchParams() { throw new TypeError('URLSearchParams is not supported'); }
+            set href(value) { const next = new URL(value); Object.assign(this, next); this._params=null; }
+            get searchParams() {
+              if(!this._params)this._params=new URLSearchParams(this.search);
+              return this._params;
+            }
             toString() { return this.href; }
             toJSON() { return this.href; }
             static createObjectURL(value) {

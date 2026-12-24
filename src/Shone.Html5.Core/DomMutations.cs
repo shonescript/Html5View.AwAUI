@@ -135,6 +135,12 @@ internal sealed class DomMutations(DomTree dom, Action wake)
         if (TracksChildren(parent)) Children(parent, replacement < 0 ? [] : [replacement], Capture(parent));
     }
 
+    internal void ReplaceChild(int parent, int fragment, int removed)
+    {
+        if (TracksChildren(parent))
+            Children(parent, Capture(fragment), [removed], dom.PreviousSibling(removed), dom.NextSibling(removed));
+    }
+
     internal void Transfer(int parent, int fragment, bool replace, int before)
     {
         bool source = !replace && TracksChildren(fragment), destination = TracksChildren(parent);

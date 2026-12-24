@@ -229,10 +229,10 @@ internal sealed partial class PageScript
               super(message);
               this.name = semanticString(name);
               this.code = this.name === 'IndexSizeError' ? 1 : this.name === 'HierarchyRequestError' ? 3 :
-                this.name === 'NotFoundError' ? 8 : 0;
+                this.name === 'NotFoundError' ? 8 : this.name === 'SyntaxError' ? 12 : 0;
             }
           }
-          for (const [name, value] of Object.entries({INDEX_SIZE_ERR:1, HIERARCHY_REQUEST_ERR:3, NOT_FOUND_ERR:8})) {
+          for (const [name, value] of Object.entries({INDEX_SIZE_ERR:1, HIERARCHY_REQUEST_ERR:3, NOT_FOUND_ERR:8, SYNTAX_ERR:12})) {
             Object.defineProperty(DOMException, name, {value, enumerable:true});
             Object.defineProperty(DOMException.prototype, name, {value, enumerable:true});
           }

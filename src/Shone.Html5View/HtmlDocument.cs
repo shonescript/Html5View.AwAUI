@@ -1,4 +1,5 @@
 using System.Globalization;
+using Jaunt;
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Text;
@@ -10,21 +11,25 @@ public sealed partial class HtmlDocument : IDisposable
 {
     private readonly int _owner = Environment.CurrentManagedThreadId;
     private readonly bool _trusted;
+    private readonly bool _inlineModules;
     private readonly DomTree _dom;
     private long _frames;
     private bool _disposed, _pending = true, _updating, _commitDrained, _queuedDuringCommit, _refreshSheets;
     private LayoutTree? _layout;
     private RetainedCanvas? _canvas;
     private PageScript? _script;
+    /// <summary>Handles errors from trusted inline scripts. Without a subscriber errors propagate to the caller.</summary>
+    public event Action<string, Exception>? ScriptError;
     private Action? _notify;
     private Action<double?>? _taskNotify;
     private Func<double>? _clock;
     internal double PageTime { get; private set; }
 
-    internal HtmlDocument(string html, bool trusted)
+    internal HtmlDocument(string html, bool trusted, bool inlineModules = false)
     {
         _dom = DomTree.Parse(html, pauseForScripts: trusted, document: true, trustedDocumentNodes: trusted);
         _trusted = trusted;
+        _inlineModules = inlineModules;
     }
 
     public static HtmlDocument Parse(string html) => new(html, false);
@@ -32,6 +37,9 @@ public sealed partial class HtmlDocument : IDisposable
     /// <summary>Evaluates document node expressions at parse time and inline scripts at first layout.
     /// Only for trusted application content on the owner thread; not a sandbox.</summary>
     public static HtmlDocument ParseTrusted(string html) => new(html, true);
+
+    /// <summary>Opt into deferred, inline JavaScript modules for trusted markup. No external module loader.</summary>
+    public static HtmlDocument ParseTrusted(string html, bool enableInlineModules) => new(html, true, enableInlineModules);
 
     private float _zoom = 1;
     /// <summary>Logical magnification used by the attached view. Layout and input APIs use CSS pixels.</summary>
@@ -49,7 +57,10 @@ public sealed partial class HtmlDocument : IDisposable
     }
 
     public int NodeCount => _dom.Count;
+    internal DomTree Dom => _dom;
+    internal bool HasScriptRuntime => _script != null;
     public DocumentMetrics Metrics => _layout?.Metrics(_frames) ?? default;
+    public float ScrollX => _layout?.ScrollX ?? 0;
     public float ScrollY => _layout?.ScrollY ?? 0;
     public float ContentHeight { get { Check(); Tree.Ensure(true); return Tree.ContentHeight; } }
     public bool NeedsFrame => !_disposed && (_pending || _svgPlaying || _nextHtml != null || _unsent.Count != 0 ||
@@ -60,7 +71,7 @@ public sealed partial class HtmlDocument : IDisposable
         PageTime = Math.Max(PageTime, timestamp);
         _script?.SetTime(PageTime);
     }
-    private LayoutTree Tree => _layout ?? throw new InvalidOperationException("Layout must be initialized first.");
+    internal LayoutTree Tree => _layout ?? throw new InvalidOperationException("Layout must be initialized first.");
     internal bool Initialized => _layout != null && !_disposed;
 
     private void Check()
@@ -134,7 +145,7 @@ public sealed partial class HtmlDocument : IDisposable
             _canvas.Published = image => _published.Add(image);
             _layout = new LayoutTree(_dom, text, _canvas, viewport, devicePixelRatio)
             {
-                BuildSvg = id => SvgImage.Build(_dom, id, _animatedAttributes),
+                BuildSvg = (id, css) => SvgImage.Build(_dom, id, text, css, _animatedAttributes),
                 PaintEmbedded = PaintEmbedded,
                 Published = _canvas.Published
             };
@@ -149,16 +160,40 @@ public sealed partial class HtmlDocument : IDisposable
                 if (_dom.Connected(i) && _dom.Tag(i) is "canvas" or "img") InitializeResource(i);
             if (_trusted)
             {
-                _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, ScrollTo, () => ScrollY, RequestTask, Tree.Media, Tree,
+                _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, RequestTask, Tree.Media, Tree,
                     Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength,
-                    CancelHostRequest, RequestNavigation, Channels);
+                    CancelHostRequest, RequestNavigation, Channels, BrowserEnvironment, MaximumTimers, RequestPicker, _inlineModules);
+                _script.OnError = (source, error) =>
+                {
+                    if (ScriptError is not { } report) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+                    else report(source, error);
+                };
                 _dom.DisclosureChanged += _script.QueueToggle;
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 for (int i = 0; i < _dom.Scripts.Count; i++)
                 {
-                    _script.Evaluate(_dom.Scripts[i]);
+                    if (_script != null)
+                    {
+                        string source = $"script[{i + 1}]";
+                        try { _script.Evaluate(_dom.Scripts[i], source); }
+                        catch (Exception error) when (ScriptError != null &&
+                            error is JsCompileException or JsException or JsLimitExceededException or TimeoutException)
+                        {
+                            if (error is JsLimitExceededException or TimeoutException)
+                            {
+                                // Stop the faulted realm. Continue parsing inert markup,
+                                // preserving the DOM and avoiding a second budget fault.
+                                _dom.DisclosureChanged -= _script.QueueToggle;
+                                _script.Dispose();
+                                _script = null;
+                            }
+                            ScriptError(source, error);
+                        }
+                    }
                     _dom.ContinueAfterScript();
                 }
+                if (_inlineModules && _dom.InlineModules is { } modules)
+                    _script?.RunInlineModules(modules);
             }
             SendImageRequests();
             SampleSvg();
@@ -207,8 +242,17 @@ public sealed partial class HtmlDocument : IDisposable
             CultureInfo.InvariantCulture, out int n) ? n : fallback;
         int width = Read("width", 300), height = Read("height", 150);
         if (width > 8192 || height > 8192 || (long)width * height > 16_777_216)
-            throw new InvalidOperationException("Canvas dimensions exceed the document budget.");
+            width = height = 0; // Preserve the DOM dimensions, leave the surface unallocated.
         _canvas!.Resize(id, width, height);
+    }
+
+    /// <summary>Snapshot of a small, readable canvas. Returns null for empty, unsupported or over-budget content.</summary>
+    public byte[]? GetCanvasSnapshot(string elementId, int maximumBytes)
+    {
+        Check();
+        int id = Find(elementId);
+        if (_dom.Tag(id) != "canvas" || _dom.IsSvg(id)) throw new ArgumentException("Expected an HTML canvas.", nameof(elementId));
+        return _canvas?.Snapshot(id, maximumBytes);
     }
 
     private int Find(string elementId)
@@ -272,7 +316,7 @@ public sealed partial class HtmlDocument : IDisposable
             _dom.SetAttribute(hit, "open", _dom.Attribute(hit, "open") == null ? "" : null);
     }
 
-    internal bool Wheel(Point local, float deltaY)
+    internal bool Wheel(Point local, float deltaY, float deltaX = 0, bool pages = false)
     {
         Check();
         if (!Initialized) return false;
@@ -280,7 +324,7 @@ public sealed partial class HtmlDocument : IDisposable
         if (hit < 0) return false;
         UpdateTime(_clock?.Invoke() ?? PageTime);
         if (_script != null && !_script.DispatchInput("wheel", hit, deltaY)) return true;
-        return Tree.ScrollChain(hit, deltaY);
+        return Tree.ScrollChain(hit, deltaY, deltaX, pages);
     }
 
     internal void Evaluate(string source)

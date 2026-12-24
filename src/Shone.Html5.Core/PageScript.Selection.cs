@@ -8,7 +8,7 @@ internal sealed partial class PageScript
     {
         engine.SetFunction<int>("__page_activate", activate);
         engine.SetFunction<int, int, float>("__page_scrollMetric", layout.ScrollMetric);
-        engine.SetFunction<int, float, bool>("__page_scrollElement", layout.ScrollElement);
+        engine.SetFunction<int, float, float, bool>("__page_scrollElement", layout.ScrollElement);
         engine.SetFunction<int>("__page_reveal", id => layout.RevealElement(id, true));
         engine.SetFunction<int, bool>("__page_focus", layout.FocusLink);
         engine.SetFunction<int>("__page_active", () => layout.Focused);

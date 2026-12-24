@@ -93,8 +93,12 @@ public sealed partial class Html5View : Component
         TabIndex = RecordScene == null ? 0 : null,
         OnWheel = e =>
         {
-            if (_page is { Initialized: true } page && LocalPoint(e.Position, out var local) && page.Wheel(local, e.DeltaY / _zoom))
-                e.PreventDefault();
+            if (_page is not { Initialized: true } page || !LocalPoint(e.Position, out var local)) return;
+            bool pages = e.DeltaMode == WheelDeltaMode.Page;
+            var viewport = Root?.ViewportSize ?? _size;
+            float dx = e.DeltaX / (pages ? Math.Max(1, viewport.Width) : _zoom);
+            float dy = e.DeltaY / (pages ? Math.Max(1, viewport.Height) : _zoom);
+            if (page.Wheel(local, dy, dx, pages)) e.PreventDefault();
         },
         OnKeyDown = e =>
         {

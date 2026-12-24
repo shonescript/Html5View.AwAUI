@@ -66,7 +66,7 @@ internal sealed partial class LayoutTree
         }
         bool stretch = !replaced && top.HasValue && bottom.HasValue && s.HeightSize.Unit == SizeUnit.Auto;
         Measure(id, available, stretch ? Math.Max(0, height - top!.Value - bottom!.Value) : height,
-            stretch ? GridConstraint.Stretch : GridConstraint.None);
+            stretch ? GridConstraint.Stretch : GridConstraint.None, containingWidth: width);
         float dx = width - b.Local.Width - s.MarginLeft - s.MarginRight;
         float dy = height - OuterHeight(b);
         return new Point(Axis(left, right, staticX, dx, s.AutoMargins, AutoMargin.Left, AutoMargin.Right),
@@ -141,9 +141,11 @@ internal sealed partial class LayoutTree
     // Clamp at consumption time. Scrolling does not mutate layout or rebuild the index.
     private float StickyShift(int id, FlowIndex flow, float offset, float origin)
     {
-        if (flow is not FragmentFlow f || _boxes[id].Style.Flow is not { Position: BoxPosition.Sticky } sticky) return 0;
+        if (_boxes[id].Style.Flow is not { Position: BoxPosition.Sticky } sticky || flow is not (FragmentFlow or FlexFlow)) return 0;
+        float height = flow is FragmentFlow f ? f.ContentHeight : flow.Total;
+        if (flow is FlexFlow) offset = _boxes[id].Local.Y - _boxes[id].Style.MarginTop;
         ref var box = ref _boxes[id];
-        float y = origin + offset + box.Local.Y;
+        float y = origin + (flow is FlexFlow ? 0 : offset) + box.Local.Y;
         float shift = 0;
         var port = Screen;
         for (int p = box.Owner; p > 0 && p != _html; p = _boxes[p].Owner)
@@ -154,7 +156,7 @@ internal sealed partial class LayoutTree
         if (sticky.Bottom.Resolve(port.Height) is float bottom)
             shift = Math.Max(-offset, Math.Min(0, port.Bottom - bottom - y - box.Local.Height));
         if (sticky.Top.Resolve(port.Height) is float top)
-            shift = Math.Min(Math.Max(0, f.ContentHeight - offset - OuterHeight(box)), Math.Max(shift, port.Top + top - y));
+            shift = Math.Min(Math.Max(0, height - offset - OuterHeight(box)), Math.Max(shift, port.Top + top - y));
         return shift;
     }
 }
