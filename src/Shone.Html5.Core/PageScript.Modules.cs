@@ -5,9 +5,47 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     private readonly JsDictionaryModuleResolver? _modules;
+    private readonly IJsModuleResolver? _moduleResolver;
     private readonly HashSet<string> _openModules = [];
     private readonly Dictionary<string, List<Action<Exception?>>> _moduleCompletions = new(StringComparer.Ordinal);
     private JsFunction? _importInline;
+
+    private sealed class PageModuleResolver(JsDictionaryModuleResolver modules) : IJsModuleResolver
+    {
+        public JsModuleSource? Resolve(string specifier, string? referrerId)
+        {
+            if (TryExternalModuleId(specifier, referrerId, out string id)) return modules.Resolve(id, null);
+            return modules.Resolve(specifier, referrerId);
+        }
+
+        public JsModuleSource? Resolve(string specifier, string? referrerId,
+            IReadOnlyDictionary<string, string> attributes)
+        {
+            // Jaunt's dictionary resolver currently exposes the two-argument
+            // overload. Import attributes are accepted by the page resolver so
+            // the engine can use the common resolver contract, but do not alter
+            // module lookup here.
+            if (TryExternalModuleId(specifier, referrerId, out string id)) return modules.Resolve(id, null);
+            return modules.Resolve(specifier, referrerId);
+        }
+
+        private static bool TryExternalModuleId(string specifier, string? referrerId, out string id)
+        {
+            id = "";
+            Uri? basis = Uri.TryCreate(referrerId, UriKind.Absolute, out var referrer) &&
+                referrer.Scheme is "http" or "https" ? referrer : null;
+            bool absolute = Uri.TryCreate(specifier, UriKind.Absolute, out var requested);
+            bool external = absolute && requested!.Scheme is "http" or "https" || basis != null;
+            if (!external) return false;
+            bool valid = basis == null
+                ? absolute
+                : Uri.TryCreate(basis, specifier, out requested);
+            if (!valid || requested == null || requested.Scheme is not ("http" or "https") ||
+                requested.Host.Length == 0 || requested.UserInfo.Length != 0) return false;
+            id = requested.GetLeftPart(UriPartial.Query);
+            return true;
+        }
+    }
 
     internal IReadOnlyList<string> RegisterExternalModule(string id, string source)
     {

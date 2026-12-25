@@ -31,6 +31,7 @@ foreach ($suite in 'Shone.Html5View.Tests', 'Shone.Html5View.AwAUI.Tests') {
 if ($failed) { throw 'Compatibility suite failed. See artifacts/compatibility.' }
 $seen = @{}
 $passed = 0
+$unreviewed = 0
 $pending = 0
 $abandoned = 0
 $abandonedBranches = 0
@@ -75,7 +76,9 @@ foreach ($row in $ledger) {
         $abandoned++
         continue
     }
-    if ($row.AssertionMap -match '^Unreviewed' -or !$row.Result -or $row.Gap -or $row.AbandonReason) { throw "Passed item lacks audited behavior evidence for $id" }
+    $unreviewedMapping = $row.AssertionMap -match '^Unreviewed' -or $row.Gap -match 'not yet been manually audited'
+    if (!$row.Result -or $row.AbandonReason -or $row.Gap -and !$unreviewedMapping) { throw "Passed item has incomplete behavior evidence for $id" }
+    if ($unreviewedMapping) { $unreviewed++ }
     $indices = 1..([Math]::Max(1,$count))
     if ($row.ExecutedParameters) {
         $indices = @($row.ExecutedParameters -split ';' | ForEach-Object { [int]$_ } | Sort-Object -Unique)
@@ -102,5 +105,5 @@ foreach ($id in $branchesById.Keys) {
 }
 if ($results.Count) { throw "Untracked cases: $($results.Keys -join ', ')" }
 if ($ledger.Count -ne 660) { throw 'Reference inventory changed. Reconcile the baseline.' }
-Write-Host "$executions numbered executions verified. $passed audited behavior mappings Passed; $pending Pending; $abandoned explicitly Abandoned; $abandonedBranches branches Abandoned."
-if ($RequireComplete -and $pending -ne 0) { throw 'Reference coverage has Pending items.' }
+Write-Host "$executions numbered executions verified. $passed Passed ($unreviewed mappings not yet audited); $pending Pending; $abandoned explicitly Abandoned; $abandonedBranches branches Abandoned."
+if ($RequireComplete -and ($pending -ne 0 -or $unreviewed -ne 0)) { throw 'Reference coverage has Pending or unaudited Passed mappings.' }

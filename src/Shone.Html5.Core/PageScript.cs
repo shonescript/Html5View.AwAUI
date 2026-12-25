@@ -57,6 +57,7 @@ internal sealed partial class PageScript : IDisposable
     {
         _tasks = new(timerLimit);
         _modules = new();
+        _moduleResolver = new PageModuleResolver(_modules!);
         _imageDom = dom;
         _startFetch = fetchRequest;
         _cancelFetch = cancelFetch;
@@ -65,7 +66,7 @@ internal sealed partial class PageScript : IDisposable
         var engine = _engine = new JsEngine(new JsEngineOptions
         {
             TimeZone = TimeZoneInfo.Local,
-            ModuleResolver = _modules,
+            ModuleResolver = _moduleResolver,
             CompileOptions = CompileOptions,
             Limits = new JsLimits
             {

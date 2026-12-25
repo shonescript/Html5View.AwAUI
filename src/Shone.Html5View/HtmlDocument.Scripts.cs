@@ -220,6 +220,11 @@ public sealed partial class HtmlDocument
         if (scheduled.Item.Module)
         {
             if (scheduled.Async && scheduled.Source != null) StartExternalModuleGraph(scheduled);
+            else if (scheduled.Async)
+            {
+                scheduled.Executed = true;
+                _script?.FrameEvent(scheduled.Item.Element, false);
+            }
         }
         else if (scheduled.Async)
         {
