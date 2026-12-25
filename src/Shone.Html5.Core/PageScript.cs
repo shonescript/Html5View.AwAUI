@@ -12,10 +12,12 @@ internal sealed partial class PageScript : IDisposable
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(2);
     private static readonly JsCompileOptions CompileOptions = new()
     {
-        Timeout = Deadline, MaxSourceLength = 128 * 1024, MaxNodes = 64 * 1024, MaxNestingDepth = 128
+        // Modern pages commonly keep hydration state in a single inline script.
+        // Keep a finite per-script cap while admitting payloads up to one MiB.
+        Timeout = Deadline, MaxSourceLength = 1024 * 1024, MaxNodes = 128 * 1024, MaxNestingDepth = 128
     };
     // The built-in bindings are a fixed assembly constant. Page sources still use
-    // CompileOptions above, including the independent 128 KiB per-script cap.
+    // CompileOptions above, including the independent one-MiB per-script cap.
     private static readonly JsScript Bindings = JsCompiler.CompileScript(Bootstrap, new JsCompileOptions
     {
         Timeout = Deadline, MaxSourceLength = Bootstrap.Length, MaxNodes = 128 * 1024, MaxNestingDepth = 128
@@ -187,7 +189,7 @@ internal sealed partial class PageScript : IDisposable
                     headers[i] = new HtmlHostHeader(name.AsString(), value.AsString());
                 }
                 return (double)QueueFetchRequest(c.GetString(0)!, c.GetString(1)!, ReadRequestBytes(ref c), headers,
-                    new HtmlFetchOptions(c.GetString(6) == "same-origin", c.GetString(7) == "error", c.GetString(8)!, c.GetString(9)!),
+                    new HtmlFetchOptions(c.GetString(6) == "same-origin", c.GetString(7) == "error", c.GetString(8)!, c.GetString(9)!, true),
                     JsFunction.FromValue(engine, c[4]), JsFunction.FromValue(engine, c[5]));
             });
             engine.SetFunction<string, int>("__page_element", dom.CreateElement);
@@ -332,8 +334,8 @@ internal sealed partial class PageScript : IDisposable
             try { engine.Evaluate(_lastScript!); }
             catch (JsException error)
             {
-                if (!TryDescribeNonCallable(source, error, out var description) || OnError is not { } report) throw;
-                report(origin ?? "script", new InvalidOperationException(description, error));
+                if (!TryDescribeNonCallable(source, error, out var description)) throw;
+                OnError?.Invoke(origin ?? "script", new InvalidOperationException(description, error));
                 return;
             }
             Checkpoint(engine);
@@ -526,8 +528,7 @@ internal sealed partial class PageScript : IDisposable
     private void ReportErrors(string? source = null)
     {
         if (_reported is not { } error) return;
-        if (OnError == null) throw error;
-        OnError(_reportedSource ?? source ?? "script", error);
+        OnError?.Invoke(_reportedSource ?? source ?? "script", error);
     }
 
     private void Exit(JsEngine engine)

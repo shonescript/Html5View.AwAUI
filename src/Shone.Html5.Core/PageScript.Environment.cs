@@ -127,6 +127,8 @@ internal sealed partial class PageScript
           Object.defineProperties(Document.prototype,{
             defaultView:{get(){return this===doc?globalThis:node(host.frameOwner(idOf(this)))?.contentWindow??null}},
             visibilityState:{value:'visible'},hidden:{value:false},
+            cookie:{get(){return host.environment('cookie')},set(value){host.environment('cookie-write:'+semanticString(value))}},
+            referrer:{get(){return host.environment('referrer')}},
             compatMode:{get(){return this.doctype?'CSS1Compat':'BackCompat'}},
             characterSet:{value:'UTF-8'},charset:{value:'UTF-8'},inputEncoding:{value:'UTF-8'},
             contentType:{get(){return host.docType(idOf(this))}},

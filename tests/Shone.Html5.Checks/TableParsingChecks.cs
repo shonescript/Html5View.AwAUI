@@ -107,7 +107,8 @@ internal static class TableParsingChecks
         dom = DomTree.Parse("<main><table><script>pause</script>outside<tr><td><script>detached</script></table></main>", true, true);
         dom.Remove(dom.Query("table"));
         dom.ContinueAfterScript();
-        Require(dom.TextContent(dom.Query("main")) == "outside" && dom.Scripts.SequenceEqual(["pause"]), "detached table fallback");
+        Require(dom.TextContent(dom.Query("main")) == "outside" && dom.Scripts.Count == 1 &&
+            dom.Scripts[0] is { Source: "pause", External: false }, "detached table fallback");
 
         const string html = """
             <div id=out>idle</div><table id=t><template><tr><td><script>throw 1</script></template>

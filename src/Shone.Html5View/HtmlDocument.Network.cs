@@ -180,7 +180,8 @@ public sealed partial class HtmlDocument
             throw new InvalidOperationException("Cross-origin request denied.");
         string? referrer = FetchReferrer(_address, address, sameOrigin,
             options.ReferrerPolicy.Length == 0 ? DocumentReferrerPolicy() : options.ReferrerPolicy);
-        var policy = new HtmlFetchPolicy(origin, referrer, options.SameOrigin, options.RejectRedirects, options.Credentials);
+        var policy = new HtmlFetchPolicy(origin, referrer, options.SameOrigin, options.RejectRedirects,
+            options.Credentials, options.CorsMode);
         return StartHostRequest(method, address.AbsoluteUri, headers, body, completion, policy);
     }
 

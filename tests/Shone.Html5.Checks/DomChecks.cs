@@ -47,9 +47,12 @@ internal static class DomChecks
             "<script TYPE=' Text/JavaScript '>last</script><script>unfinished");
         Require(tree.StyleText == "a{content:'<&amp;'}\nb{}" && tree.TextContent(tree.Query("script")) == source &&
             tree.TextContent(tree.Query("textarea")) == "<<script>inert</script>", "raw content");
-        Require(tree.Scripts.SequenceEqual([source, "last"]), "only closed inline classic scripts in order");
+        Require(tree.Scripts.Count == 4 && tree.Scripts[0] is { Source: source, External: false } &&
+            tree.Scripts[1] is { Source: null, External: true } && tree.Scripts[2] is { Source: null, External: true } &&
+            tree.Scripts[3] is { Source: "last", External: false }, "closed classic scripts retain inline/external order");
         tree.SetText(tree.Query("script"), "changed");
-        Require(tree.Scripts.SequenceEqual([source, "last"]), "no implicit script scheduling");
+        Require(tree.Scripts.Count == 4 && tree.Scripts[0].Source == source && tree.Scripts[3].Source == "last",
+            "no implicit script scheduling");
     }
 
     private static void ReparentAndIndex()

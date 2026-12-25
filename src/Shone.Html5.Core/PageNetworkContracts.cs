@@ -1,12 +1,12 @@
 namespace Shone.Html5;
 
 internal readonly record struct HtmlFetchOptions(bool SameOrigin, bool RejectRedirects, string ReferrerPolicy,
-    string Credentials = "omit");
+    string Credentials = "omit", bool CorsMode = false);
 
 /// <summary>Requested policy for a script fetch. The host authorizes every hop, applies CORS,
 /// owns transport, and decides how an explicitly requested credentials mode is fulfilled.</summary>
 public sealed record HtmlFetchPolicy(string Origin, string? Referrer, bool SameOrigin, bool RejectRedirects,
-    string Credentials = "omit");
+    string Credentials = "omit", bool CorsMode = false);
 
 /// <summary>A validated, opaque request description for an explicitly opted-in host provider.</summary>
 public sealed class HtmlHostRequest

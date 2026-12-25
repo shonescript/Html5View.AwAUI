@@ -31,7 +31,7 @@ public sealed partial class HtmlDocument : IDisposable
         _canvasReadback = backend ?? throw new ArgumentNullException(nameof(backend));
     }
     private PageScript? _script;
-    /// <summary>Handles errors from trusted inline scripts. Without a subscriber errors propagate to the caller.</summary>
+    /// <summary>Receives errors from trusted scripts. Script errors do not stop document parsing.</summary>
     public event Action<string, Exception>? ScriptError;
     private Action? _notify;
     private Action<double?>? _taskNotify;
@@ -144,6 +144,7 @@ public sealed partial class HtmlDocument : IDisposable
         SuspendStyles();
         SuspendBackgrounds();
         SuspendFonts();
+        SuspendParserScriptRequest();
         CancelHostRequests();
     }
 
@@ -197,6 +198,7 @@ public sealed partial class HtmlDocument : IDisposable
                 _script?.DispatchInput("resize", -1);
             }
             else ApplyMediaPreferences();
+            ResumeParserScriptRequest();
             _layout.Ensure();
             PromoteImages();
             UpdateBackgrounds();
@@ -242,34 +244,12 @@ public sealed partial class HtmlDocument : IDisposable
                     () => _webGlRequested = true);
                 _script.OnError = (source, error) =>
                 {
-                    if (ScriptError is not { } report) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
-                    else report(source, error);
+                    ReportScriptError(source, error);
                 };
                 _dom.DisclosureChanged += _script.QueueToggle;
                 CollectStyleLinks();
                 UpdateTime(_clock?.Invoke() ?? PageTime);
-                for (int i = 0; i < _dom.Scripts.Count; i++)
-                {
-                    if (_script != null)
-                    {
-                        string source = $"script[{i + 1}]";
-                        try { _script.Evaluate(_dom.Scripts[i], source); }
-                        catch (Exception error) when (ScriptError != null &&
-                            error is JsCompileException or JsException or JsLimitExceededException or TimeoutException)
-                        {
-                            if (error is JsLimitExceededException or TimeoutException)
-                            {
-                                // Stop the faulted realm. Continue parsing inert markup,
-                                // preserving the DOM and avoiding a second budget fault.
-                                _dom.DisclosureChanged -= _script.QueueToggle;
-                                _script.Dispose();
-                                _script = null;
-                            }
-                            ScriptError(source, error);
-                        }
-                    }
-                    _dom.ContinueAfterScript();
-                }
+                RunParserScripts();
                 if (_inlineModules && _dom.InlineModules is { } modules)
                     _script?.RunInlineModules(modules);
             }
@@ -313,6 +293,8 @@ public sealed partial class HtmlDocument : IDisposable
     private void OnChange(int id, DomChange change, string? name)
     {
         ChildChanged(id,change,name);
+        if (change == DomChange.Attribute && name == "src" && _dom.Tag(id) == "script")
+            ParserScriptSourceChanged(id);
         if(_allowStyleResources && name=="href" && _dom.Tag(id)=="base")Tree.BackgroundsChanged=true;
         if (change == DomChange.Attribute && name is "type" or "readonly" && id == Tree.Focused)
             SetTextControl(id, id, id);
@@ -344,6 +326,12 @@ public sealed partial class HtmlDocument : IDisposable
             if (_dom.Tag(id) == "video" && name == "poster") UpdateSource(id);
         }
         Request();
+    }
+
+    private void ReportScriptError(string source, Exception error)
+    {
+        try { ScriptError?.Invoke(source, error); }
+        catch { /* Diagnostic callbacks cannot stop document parsing or task delivery. */ }
     }
 
     private void ResizeCanvas(int id)
@@ -532,6 +520,7 @@ public sealed partial class HtmlDocument : IDisposable
         _textControl = -1;
         _disposed = true;
         Detach();
+        CookieWriteRequested = null;
         if (_frameRoot != 0)
         {
             if (_layout != null) _layout.Scrolled -= ChildScrolled;

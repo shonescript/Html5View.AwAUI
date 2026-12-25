@@ -99,7 +99,7 @@ public sealed partial class HtmlDocument
             try
             {
                 var token=StartScriptFetch("GET",source,default,[new("Accept","image/png,image/jpeg,image/gif,image/webp,image/svg+xml")],
-                    new(false,false,"no-referrer"),(response,_)=>CompleteBackground(asset,response));
+                    new(false,false,"strict-origin-when-cross-origin","same-origin"),(response,_)=>CompleteBackground(asset,response));
                 if(!_backgroundIds.ContainsKey(asset.Id))CancelHostRequest(token);
                 else {asset.Request=token;active++;}
             }

@@ -20,7 +20,7 @@ internal static class JsToHtmlChecks
         {
             var page = DomTree.Parse(sample, document: true, trustedDocumentNodes: trustedNodes);
             Equal("p { color: navy; }", page.StyleText);
-            Equal("document.title = \"示例\";", page.Scripts.Single());
+            Equal("document.title = \"示例\";", page.Scripts.Single().Source);
             Equal("<h1>标题</h1><p>A &lt; B &amp; C</p>", page.InnerHtml(page.Body));
         }
 

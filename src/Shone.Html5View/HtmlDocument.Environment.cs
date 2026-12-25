@@ -23,6 +23,8 @@ public sealed partial class HtmlDocument
     }
 
     private Uri? _address;
+    private string _cookie = "";
+    private string _referrer = "";
     private Size _screen;
     private int _maximumTimers = PageTasks.Capacity;
     private bool _reducedMotion, _darkScheme;
@@ -74,6 +76,48 @@ public sealed partial class HtmlDocument
         }
     }
 
+    /// <summary>Host-supplied cookie string exposed to trusted scripts. This does not manage a cookie jar.</summary>
+    public string Cookie
+    {
+        get { Check(); return _cookie; }
+        set
+        {
+            Check();
+            ArgumentNullException.ThrowIfNull(value);
+            if (value.Length > 8192 || value.Any(char.IsControl))
+                throw new ArgumentException("Invalid document cookie string.", nameof(value));
+            _cookie = value;
+        }
+    }
+
+    /// <summary>Host-supplied document referrer exposed to trusted scripts.</summary>
+    public string Referrer
+    {
+        get { Check(); return _referrer; }
+        set
+        {
+            Check();
+            ArgumentNullException.ThrowIfNull(value);
+            if (value.Length > 4096 || value.Any(char.IsControl))
+                throw new ArgumentException("Invalid document referrer.", nameof(value));
+            _referrer = value;
+        }
+    }
+
+    /// <summary>Raised when a trusted script assigns document.cookie. The host decides whether to store it.</summary>
+    public event Action<string>? CookieWriteRequested;
+
+    private string RequestCookieWrite(string value)
+    {
+        const string prefix = "cookie-write:";
+        if (value.Length <= prefix.Length || value.Length > prefix.Length + 4096) return "";
+        string cookie = value[prefix.Length..];
+        if (cookie.Any(char.IsControl)) return "";
+        try { CookieWriteRequested?.Invoke(cookie); }
+        catch { /* Cookie storage is host-owned and cannot interrupt script execution. */ }
+        return "";
+    }
+
     /// <summary>Available display area in CSS pixels. With zero dimensions the script uses the viewport.</summary>
     public Size AvailableScreen
     {
@@ -122,15 +166,21 @@ public sealed partial class HtmlDocument
         return true;
     }
 
-    private string BrowserEnvironment(string key) => key switch
+    private string BrowserEnvironment(string key)
     {
-        "agent" => _userAgent,
-        "href" => Address?.AbsoluteUri ?? "about:blank" + LocationHash,
-        "base" => StyleBase()?.AbsoluteUri ?? _address?.AbsoluteUri ?? "about:blank",
-        "domain" => _address?.Host ?? "",
-        "origin" => _address?.GetLeftPart(UriPartial.Authority) ?? "null",
-        "width" => (_screen.Width > 0 ? _screen.Width : _layout?.Viewport.Width ?? 0).ToString(CultureInfo.InvariantCulture),
-        "height" => (_screen.Height > 0 ? _screen.Height : _layout?.Viewport.Height ?? 0).ToString(CultureInfo.InvariantCulture),
-        _ => ""
-    };
+        if (key.StartsWith("cookie-write:", StringComparison.Ordinal)) return RequestCookieWrite(key);
+        return key switch
+        {
+            "agent" => _userAgent,
+            "href" => Address?.AbsoluteUri ?? "about:blank" + LocationHash,
+            "base" => StyleBase()?.AbsoluteUri ?? _address?.AbsoluteUri ?? "about:blank",
+            "domain" => _address?.Host ?? "",
+            "origin" => _address?.GetLeftPart(UriPartial.Authority) ?? "null",
+            "cookie" => _cookie,
+            "referrer" => _referrer,
+            "width" => (_screen.Width > 0 ? _screen.Width : _layout?.Viewport.Width ?? 0).ToString(CultureInfo.InvariantCulture),
+            "height" => (_screen.Height > 0 ? _screen.Height : _layout?.Viewport.Height ?? 0).ToString(CultureInfo.InvariantCulture),
+            _ => ""
+        };
+    }
 }

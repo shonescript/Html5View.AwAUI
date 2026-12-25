@@ -132,6 +132,8 @@ internal sealed partial class PageScript
             // Other bootstrap classes may still be in their TDZ when this function is declared.
             if (tag === 'canvas') return HTMLCanvasElement.prototype;
             if (tag === 'template') return HTMLTemplateElement.prototype;
+            // Form nodes also use the named-properties proxy, so preserve their interface identity explicitly.
+            if (tag === 'form') return HTMLFormElement.prototype;
             const type = semanticTypes[tag];
             return type ? type.prototype : HTMLElement.prototype;
           }

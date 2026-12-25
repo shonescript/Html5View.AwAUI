@@ -211,7 +211,7 @@ public sealed partial class HtmlDocument
                 if (state == null) return;
                 var token = StartScriptFetch("GET", target, default,
                     [new("Accept", "image/png,image/jpeg,image/gif,image/webp,image/svg+xml")],
-                    new(false, false, "no-referrer"),
+                    new(false, false, "strict-origin-when-cross-origin", "same-origin"),
                     (response, _) => CompleteNetworkImage(id, target, state, response));
                 if (_dom.ImageInfo(id) == state) _imageHostRequests[id] = token;
                 else CancelHostRequest(token);

@@ -1,4 +1,8 @@
 using AwAUI.UI;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Shone.Html5;
 
@@ -6,6 +10,7 @@ namespace Shone.Html5;
 public sealed partial class ShoneBrowser : Shone.WebViewer
 {
     private readonly HttpClient _http;
+    private readonly CookieContainer _cookies = new();
     private CancellationTokenSource? _loading;
 
     public ShoneBrowser(bool legacyPage = false) : this(new HttpClient(new HttpClientHandler
@@ -52,18 +57,20 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     {
         var dispatcher = Root?.Host?.Dispatcher;
         if (dispatcher == null || !IsMounted) return;
+        string referrer = Document?.Address?.AbsoluteUri ?? "";
         var loading = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         _loading = loading;
         SetNavigationStatus("Loading " + address);
         try
         {
-            var html = await FetchPageAsync(_http, new Uri(address), loading.Token).ConfigureAwait(false);
+            var page = await FetchPageWithAddressAsync(_http, _cookies, new Uri(address), loading.Token).ConfigureAwait(false);
             dispatcher.Post(() =>
             {
                 if (!IsMounted || !ReferenceEquals(_loading, loading)) { loading.Dispose(); return; }
                 _loading = null;
                 loading.Dispose();
-                ShowExternalPage(html, address, true);
+                ShowExternalPage(page.Html, page.Address.AbsoluteUri, true);
+                if (Document is { } document) ConfigureExternalDocument(document, page.Address, referrer);
                 SetNavigationStatus("External HTML loaded in InProcessTrusted mode. Scripts and subresources are enabled.");
             });
         }
@@ -84,25 +91,232 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     // total duration and response size are bounded. External HTML stays inert.
     internal static async Task<string> FetchPageAsync(HttpClient http, Uri address, CancellationToken cancellation)
     {
+        var page = await FetchPageWithAddressAsync(http, new CookieContainer(), address, cancellation).ConfigureAwait(false);
+        return page.Html;
+    }
+
+    private static async Task<(string Html, Uri Address)> FetchPageWithAddressAsync(HttpClient http,
+        CookieContainer cookies, Uri address, CancellationToken cancellation)
+    {
         const int maxBytes = 2_000_000;
         for (int redirects = 0; redirects <= 5; redirects++)
         {
             if (address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0)
                 throw new InvalidOperationException("Navigation scheme or credentials rejected.");
             using var request = new HttpRequestMessage(HttpMethod.Get, address);
+            AddCookieHeader(request, cookies, address);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+            StoreCookies(cookies, address, response.Headers);
             if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
             {
                 address = new Uri(address, next);
                 continue;
             }
-            response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength > maxBytes)
                 throw new InvalidOperationException("Document exceeds the demo response budget.");
-            await response.Content.LoadIntoBufferAsync(maxBytes, cancellation).ConfigureAwait(false);
-            return await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
+            byte[] bytes = await ReadBoundedAsync(response.Content, maxBytes, cancellation).ConfigureAwait(false);
+            return (DecodeDocument(bytes, response.Content.Headers.ContentType?.CharSet), address);
         }
         throw new InvalidOperationException("Too many redirects.");
+    }
+
+    private void ConfigureExternalDocument(HtmlDocument document, Uri address, string referrer)
+    {
+        document.Address = address;
+        document.Referrer = referrer;
+        document.Cookie = VisibleCookies(address);
+        document.CookieWriteRequested += value =>
+        {
+            if (document.Address is not { } current) return;
+            try
+            {
+                _cookies.SetCookies(current, value);
+                document.Cookie = VisibleCookies(current);
+            }
+            catch (CookieException) { }
+        };
+        document.SetRequestHandler(token => DispatchDocumentRequest(document, token));
+    }
+
+    private string VisibleCookies(Uri address) => string.Join("; ",
+        _cookies.GetCookies(address).Cast<Cookie>().Where(cookie => !cookie.HttpOnly).Select(cookie => cookie.Name + "=" + cookie.Value));
+
+    private void DispatchDocumentRequest(HtmlDocument document, HtmlHostRequestToken token)
+    {
+        var dispatcher = Root?.Host?.Dispatcher;
+        if (dispatcher == null || !IsMounted)
+        {
+            document.FailHostRequest(token, "The browser host is unavailable.");
+            return;
+        }
+        _ = SendDocumentRequestAsync(document, token, action => dispatcher.Post(action));
+    }
+
+    private async Task SendDocumentRequestAsync(HtmlDocument document, HtmlHostRequestToken token, Action<Action> post)
+    {
+        HtmlHostResponse? response = null;
+        Exception? failure = null;
+        try
+        {
+            response = await FetchHostResponseAsync(document, token, token.Cancellation).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.Cancellation.IsCancellationRequested) { }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException or CookieException)
+        {
+            failure = error;
+        }
+
+        if (token.Cancellation.IsCancellationRequested) return;
+        post(() =>
+        {
+            if (!IsMounted || !ReferenceEquals(Document, document)) return;
+            if (response is not null)
+            {
+                if (ShouldSendCookies(token.Request.FetchPolicy, new Uri(token.Request.Target)))
+                    document.Cookie = VisibleCookies(document.Address ?? new Uri(token.Request.Target));
+                document.CompleteHostRequest(token, response);
+            }
+            else document.FailHostRequest(token, failure?.Message ?? "The host request failed.");
+        });
+    }
+
+    private async Task<HtmlHostResponse> FetchHostResponseAsync(HtmlDocument document, HtmlHostRequestToken token,
+        CancellationToken cancellation)
+    {
+        const int maxBytes = 2_000_000;
+        var requestInfo = token.Request;
+        var policy = requestInfo.FetchPolicy;
+        var address = new Uri(requestInfo.Target);
+        for (int redirects = 0; redirects <= 5; redirects++)
+        {
+            if (address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0)
+                throw new InvalidOperationException("Request URL was rejected by the host.");
+            if (policy?.SameOrigin == true && address.GetLeftPart(UriPartial.Authority) != policy.Origin)
+                throw new InvalidOperationException("Cross-origin request was rejected by the host.");
+
+            using var request = new HttpRequestMessage(new HttpMethod(requestInfo.Method), address);
+            request.Headers.TryAddWithoutValidation("User-Agent", document.UserAgent);
+            if (policy?.CorsMode == true && address.GetLeftPart(UriPartial.Authority) != policy.Origin)
+                request.Headers.TryAddWithoutValidation("Origin", policy.Origin);
+            if (policy?.Referrer is { Length: > 0 } referrer && Uri.TryCreate(referrer, UriKind.Absolute, out var referrerAddress))
+                request.Headers.Referrer = referrerAddress;
+            bool credentials = ShouldSendCookies(policy, address);
+            if (credentials) AddCookieHeader(request, _cookies, address);
+            foreach (var header in requestInfo.Headers)
+            {
+                if (header.Name.Equals("user-agent", StringComparison.OrdinalIgnoreCase) ||
+                    header.Name.Equals("cookie", StringComparison.OrdinalIgnoreCase) ||
+                    header.Name.Equals("referer", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!request.Headers.TryAddWithoutValidation(header.Name, header.Value) && request.Content != null)
+                    request.Content.Headers.TryAddWithoutValidation(header.Name, header.Value);
+            }
+            if (!requestInfo.Body.IsEmpty)
+            {
+                request.Content = new ByteArrayContent(requestInfo.Body.ToArray());
+                foreach (var header in requestInfo.Headers)
+                    if (!request.Headers.Contains(header.Name)) request.Content.Headers.TryAddWithoutValidation(header.Name, header.Value);
+            }
+
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+            if (credentials) StoreCookies(_cookies, address, response.Headers);
+            if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
+            {
+                if (policy?.RejectRedirects == true)
+                    return new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), ReadOnlyMemory<byte>.Empty, address);
+                address = new Uri(address, next);
+                continue;
+            }
+            if (policy is { CorsMode: true } && !CorsResponseAllowed(response.Headers, policy, address))
+                throw new InvalidOperationException("Cross-origin response was rejected by CORS policy.");
+            if (response.Content.Headers.ContentLength > maxBytes)
+                throw new InvalidOperationException("Response exceeds the browser host byte budget.");
+            byte[] body = await ReadBoundedAsync(response.Content, maxBytes, cancellation).ConfigureAwait(false);
+            return new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), body, address,
+                response.ReasonPhrase);
+        }
+        throw new InvalidOperationException("Too many redirects.");
+    }
+
+    private static bool ShouldSendCookies(HtmlFetchPolicy? policy, Uri address) => policy switch
+    {
+        null => false,
+        { Credentials: "include" } => true,
+        { Credentials: "same-origin" } => address.GetLeftPart(UriPartial.Authority) == policy.Origin,
+        _ => false
+    };
+
+    private static bool CorsResponseAllowed(HttpResponseHeaders headers, HtmlFetchPolicy policy, Uri address)
+    {
+        if (address.GetLeftPart(UriPartial.Authority) == policy.Origin) return true;
+        string? allowedOrigin = headers.TryGetValues("Access-Control-Allow-Origin", out var origins) ? origins.FirstOrDefault() : null;
+        bool credentials = policy.Credentials == "include";
+        if (credentials)
+            return allowedOrigin == policy.Origin && headers.TryGetValues("Access-Control-Allow-Credentials", out var values) &&
+                values.Any(value => value.Equals("true", StringComparison.OrdinalIgnoreCase));
+        return allowedOrigin == "*" || allowedOrigin == policy.Origin;
+    }
+
+    private static void AddCookieHeader(HttpRequestMessage request, CookieContainer cookies, Uri address)
+    {
+        string value = cookies.GetCookieHeader(address);
+        if (value.Length != 0) request.Headers.TryAddWithoutValidation("Cookie", value);
+    }
+
+    private static void StoreCookies(CookieContainer cookies, Uri address, HttpResponseHeaders headers)
+    {
+        if (!headers.TryGetValues("Set-Cookie", out var values)) return;
+        foreach (var value in values)
+            try { cookies.SetCookies(address, value); }
+            catch (CookieException) { }
+    }
+
+    private static HtmlHostHeader[] CopyHeaders(HttpResponseMessage response)
+    {
+        var headers = new List<HtmlHostHeader>(16);
+        foreach (var header in response.Headers.Concat(response.Content.Headers))
+        foreach (var value in header.Value)
+        {
+            if (headers.Count == 32 || header.Key.Length > 256 || value.Length > 8192) return headers.ToArray();
+            headers.Add(new HtmlHostHeader(header.Key, value));
+        }
+        return headers.ToArray();
+    }
+
+    private static async Task<byte[]> ReadBoundedAsync(HttpContent content, int maximumBytes, CancellationToken cancellation)
+    {
+        await using var input = await content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+        long? contentLength = content.Headers.ContentLength;
+        int initialCapacity = contentLength is > 0 && contentLength <= maximumBytes ? (int)contentLength.Value : 16_384;
+        using var output = new MemoryStream(Math.Min(maximumBytes, initialCapacity));
+        byte[] buffer = new byte[16_384];
+        while (true)
+        {
+            int read = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false);
+            if (read == 0) break;
+            if (output.Length + read > maximumBytes) throw new InvalidOperationException("Response exceeds the browser host byte budget.");
+            output.Write(buffer, 0, read);
+        }
+        return output.ToArray();
+    }
+
+    private static string DecodeDocument(byte[] bytes, string? contentCharset)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        if (bytes.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf })) return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        if (bytes.AsSpan().StartsWith(new byte[] { 0xff, 0xfe })) return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        if (bytes.AsSpan().StartsWith(new byte[] { 0xfe, 0xff })) return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+        string charset = contentCharset?.Trim().Trim('"', '\'') ?? "";
+        if (charset.Length == 0)
+        {
+            string head = Encoding.ASCII.GetString(bytes, 0, Math.Min(bytes.Length, 2048));
+            Match match = Regex.Match(head, "<meta[^>]+charset\\s*=\\s*['\\\"]?([^\\s'\\\"/>;]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!match.Success) match = Regex.Match(head, "<meta[^>]+content=['\\\"][^'\\\"]*charset\\s*=\\s*([^\\s'\\\";]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (match.Success) charset = match.Groups[1].Value;
+        }
+        if (charset.Equals("gb2312", StringComparison.OrdinalIgnoreCase) || charset.Equals("x-gbk", StringComparison.OrdinalIgnoreCase))
+            charset = "gbk";
+        try { return Encoding.GetEncoding(charset.Length == 0 ? "utf-8" : charset).GetString(bytes); }
+        catch (ArgumentException) { return Encoding.UTF8.GetString(bytes); }
     }
 
     protected override void OnUnmount()

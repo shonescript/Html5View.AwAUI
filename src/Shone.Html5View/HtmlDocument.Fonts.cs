@@ -174,7 +174,7 @@ public sealed partial class HtmlDocument
             {
                 _fontRequests++;
                 var token = StartScriptFetch("GET", key, default, [new("Accept", "font/ttf, font/otf")],
-                    new(false, false, "no-referrer"), (response, _) =>
+                    new(false, false, "strict-origin-when-cross-origin", "same-origin"), (response, _) =>
                     {
                         if (_fontLoads.GetValueOrDefault(key) == transfer) CompleteFont(key, response);
                         else if (response != null) _fontBytes += response.Body.Length;

@@ -131,7 +131,7 @@ public sealed partial class HtmlDocument
             try
             {
                 var token = StartScriptFetch("GET", target, default, [new("Accept", "text/css")],
-                    new(false, false, "no-referrer"), (response, _) => FinishStyle(target, transfer, response));
+                    new(false, false, "strict-origin-when-cross-origin", "same-origin"), (response, _) => FinishStyle(target, transfer, response));
                 if (_styleTransfers.GetValueOrDefault(target) != transfer) CancelHostRequest(token);
                 else { transfer.Token = token; active++; }
             }

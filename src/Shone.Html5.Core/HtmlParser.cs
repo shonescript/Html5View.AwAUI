@@ -5,6 +5,11 @@ namespace Shone.Html5;
 
 internal sealed partial class DomTree
 {
+    internal readonly record struct ParserScript(int Element, string? Source, bool External, bool Async, bool Defer)
+    {
+        internal bool ParserBlocking => !External || !Async && !Defer;
+    }
+
     private static readonly HashSet<string> DocumentTags = new(StringComparer.OrdinalIgnoreCase)
     {
         "html", "head", "body", "title", "style", "script", "main", "article", "section", "nav", "aside", "header", "footer",
@@ -40,6 +45,8 @@ internal sealed partial class DomTree
 
     internal bool Scripting { get; private set; }
     internal int CurrentScript { get; private set; } = -1;
+    internal bool ParserComplete => _parser == null;
+    internal void SetCurrentScript(int element) => CurrentScript = element;
     internal void WriteMarkup(string markup) => _parser?.Write(markup);
     internal void ContinueAfterScript()
     {
@@ -64,7 +71,7 @@ internal sealed partial class DomTree
         private int _html = -1, _head = -1, _body = -1;
         private bool _headClosed;
         private Stack<int>? _templates;
-        private List<string>? _scripts;
+        private List<ParserScript>? _scripts;
         private StringBuilder? _styles;
         private Attr[] _attrs = [];
         private (int Start, int Length)[] _rawValues = [];
@@ -214,7 +221,8 @@ internal sealed partial class DomTree
                     EndTag(tag);
                 }
                 else ReadElement();
-                if (pause && _scripts != null && _scripts.Count > prior) { paused = true; break; }
+                if (pause && _scripts != null && _scripts.Count > prior && _scripts[^1].ParserBlocking)
+                { paused = true; break; }
             }
             FlushMergedText();
             if (!paused && endOfInput && document && _body < 0) EnsureBody();
@@ -811,9 +819,8 @@ internal sealed partial class DomTree
                 break;
             }
             if (!closed) _pos = html.Length;
-            if (end == start) return;
-            string text = tag is "title" or "textarea" ? Decode(start, end) : html[start..end];
-            tree.AppendParsed(id, tree.CreateText(text));
+            string text = end == start ? "" : tag is "title" or "textarea" ? Decode(start, end) : html[start..end];
+            if (text.Length != 0) tree.AppendParsed(id, tree.CreateText(text));
             if (_root != 0 || InTemplate || tree.IsSvg(id) || !tree.Connected(id)) return;
             if (tag == "style" && tree.StyleSheetsChanged == null)
             {
@@ -827,17 +834,20 @@ internal sealed partial class DomTree
                 if (tree.InlineModules?.Count >= 256) throw new InvalidOperationException("Inline module count exceeded.");
                 (tree.InlineModules ??= []).Add(text);
             }
-            else if (tag is "script" or "js" && closed && IsInlineClassic(id))
+            else if (tag is "script" or "js" && closed && IsClassic(id))
             {
                 if (_scripts?.Count >= 1024) throw new InvalidOperationException("Inline script count exceeded.");
-                if (tree.Scripting) tree.CurrentScript = id;
-                (_scripts ??= []).Add(text);
+                bool external = tree.Attribute(id, "src") != null;
+                bool async = external && tree.Attribute(id, "async") != null;
+                bool defer = external && !async && tree.Attribute(id, "defer") != null;
+                if (tree.Scripting && (!external || !async && !defer)) tree.CurrentScript = id;
+                (_scripts ??= []).Add(new(id, external ? null : text, external, async, defer));
             }
         }
 
-        private bool IsInlineClassic(int id)
+        private bool IsClassic(int id)
         {
-            if (tree.Attribute(id, "src") != null || tree.Attribute(id, "nomodule") != null) return false;
+            if (tree.Attribute(id, "nomodule") != null) return false;
             string? type = tree.Attribute(id, "type");
             if (type == null && tree.Attribute(id, "language") is { Length: > 0 } language)
                 type = "text/" + language;
