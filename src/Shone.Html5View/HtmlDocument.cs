@@ -100,6 +100,17 @@ public sealed partial class HtmlDocument : IDisposable
     public bool WebGlRequested => _webGlRequested;
     internal DomTree Dom => _dom;
     internal bool HasScriptRuntime => _script != null;
+    internal double? NextTaskDue
+    {
+        get
+        {
+            double? due = _script?.NextTaskDue;
+            foreach (var entry in _children.Values)
+                if (!entry.Invalid && entry.Child?.NextTaskDue is { } childDue && (due is null || childDue < due))
+                    due = childDue;
+            return due;
+        }
+    }
     public DocumentMetrics Metrics => _layout?.Metrics(_frames) ?? default;
     public float ScrollX => _layout?.ScrollX ?? 0;
     public float ScrollY => _layout?.ScrollY ?? 0;
@@ -157,7 +168,15 @@ public sealed partial class HtmlDocument : IDisposable
         _notify?.Invoke();
     }
 
-    private void RequestTask(double? due) => _taskNotify?.Invoke(due);
+    private void RequestTask(double? due)
+    {
+        foreach (var entry in _children.Values)
+            if (!entry.Invalid && entry.Child?.NextTaskDue is { } childDue && (due is null || childDue < due))
+                due = childDue;
+        _taskNotify?.Invoke(due);
+    }
+
+    private bool TaskDueAt(double time) => NextTaskDue is { } due && due <= time;
 
     /// <summary>Establish the text engine and CSS viewport. Headless callers then advance and paint explicitly.</summary>
     public void Layout(TextEngine text, Size viewport) => Layout(text, viewport, 1);

@@ -209,6 +209,8 @@ powershell -ExecutionPolicy Bypass -NoProfile -File tests/Shone.Html5View.Tests/
 - CSS 覆盖包括 `:lang()`、`:dir()`、`:nth-child(an+b of S)`、百分比 `min/max/clamp`、多图层渐变、线性像素长度、radial circle / ellipse 与 `hwb/lab/lch/color()`。
 - Web API 覆盖包括 File、FileReader 读取 / 中止 / 事件、`Node.compareDocumentPosition()`、StorageManager、scheduler、TreeWalker / NodeIterator、XMLSerializer、popover 反射与 rel-list / script 支持查询。
 - 脚本覆盖包括 inline event handler、inline module 与 defer/module 的文档顺序。渲染覆盖包括 `hr` UA 样式、float clearance 和末尾块外边距折叠。SiteCompare 还需复验同址导航循环抑制与有界异常详情记录。
+- iframe 定时器覆盖应包含 `setTimeout` / `setInterval` 到期推进、取消后重新聚合最早唤醒时间、嵌套 iframe、子文档卸载，以及父子共享页面时钟。实现通过宿主任务调度唤醒顶层帧，未来任务时间不会持续触发逐帧绘制。本项尚未运行行为测试。
+- 媒体播放仍需真实宿主提供 `IHtmlMediaPlayer` 解码与音频输出适配器；仓库当前没有可连接的播放器实现，不能把空 handler 视为已支持。
 - Jaunt 全局属性缓存版本更新需要覆盖定义、删除、动态添加后再次读取以及多个脚本间的缓存刷新。
 
 上述条目没有被本次 Release 编译覆盖为行为断言。编译通过不代表这些动态语义或像素效果已通过验收。

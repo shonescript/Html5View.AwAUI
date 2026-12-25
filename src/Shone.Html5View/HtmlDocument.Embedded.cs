@@ -223,7 +223,10 @@ public sealed partial class HtmlDocument
         }
         child._depth=_depth+1;
         child._budget=_budget;
-        child.Attach(()=>{ Tree.ChangedPixels(id); Request(); });
+        child.Attach(
+            () => { Tree.ChangedPixels(id); Request(); },
+            _ => RequestTask(_script?.NextTaskDue),
+            _clock);
         return child;
     }
     private bool CurrentFrame(int id,Frame frame) => !frame.Invalid&&_dom.ComposedConnected(id)&&
@@ -252,7 +255,7 @@ public sealed partial class HtmlDocument
     private bool ChildrenNeedFrame()
     {
         foreach(var entry in _children.Values)
-            if(!entry.Invalid && entry.Child is {Initialized:true,NeedsFrame:true})return true;
+            if(!entry.Invalid && entry.Child is {Initialized:true} child && (child.NeedsFrame || child.TaskDueAt(PageTime)))return true;
         return false;
     }
     private void UpdateEmbedded(TextEngine text)
@@ -307,7 +310,7 @@ public sealed partial class HtmlDocument
                 _script?.FrameEvent(id,true);
             }
             if(rect.IsEmpty)continue;
-            if(child.NeedsFrame)
+            if(child.NeedsFrame || child.TaskDueAt(PageTime))
             {
                 child.AdvanceFrame(PageTime);
                 child.ConsumeDamage();
