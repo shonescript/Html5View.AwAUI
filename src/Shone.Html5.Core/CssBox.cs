@@ -30,6 +30,11 @@ internal sealed partial class CssCascade
 {
     private static Property SideStyle(int side) => side == 0 ? Property.BorderStyle : (Property)((int)Property.BorderRightStyle + side - 1);
     private static Property SideColor(int side) => side == 0 ? Property.BorderColor : (Property)((int)Property.BorderRightColor + side - 1);
+    private static float BorderStyleCode(ReadOnlySpan<char> token) => token switch
+    {
+        "solid" => 1, "dashed" => 2, "dotted" => 3, "double" => 4,
+        "groove" => 5, "ridge" => 6, "inset" => 7, "outset" => 8, _ => 0
+    };
 
     private static void ParseBorder(ReadOnlySpan<char> name, ReadOnlySpan<char> value, Unit wide, ulong rank, Span<Declaration> block, CssCascade? owner, int single = -1)
     {
@@ -45,8 +50,8 @@ internal sealed partial class CssCascade
             {
                 var token = value[range];
                 if (token.IsEmpty) continue;
-                if (count >= (single >= 0 ? 1 : 4) || token is not ("solid" or "dashed" or "dotted" or "double" or "none" or "hidden")) return;
-                inks[count++] = new() { Number = token switch { "solid" => 1, "dashed" => 2, "dotted" => 3, "double" => 4, _ => 0 }, Y = token is "hidden" ? 1 : 0 };
+                if (count >= (single >= 0 ? 1 : 4) || token is not ("solid" or "dashed" or "dotted" or "double" or "groove" or "ridge" or "inset" or "outset" or "none" or "hidden")) return;
+                inks[count++] = new() { Number = BorderStyleCode(token), Y = token is "hidden" ? 1 : 0 };
             }
             if (count == 0) return;
             if (single >= 0) { Put(block, SideStyle(single), rank, inks[0]); return; }
@@ -65,10 +70,11 @@ internal sealed partial class CssCascade
                 var token = value[..end];
                 value = value[end..].TrimStart();
                 if (!gotStyle && name is not ("border-color" or "outline-width") &&
-                    (token is "solid" or "dashed" or "dotted" or "double" or "none" or "hidden"))
+                    (token is "solid" or "dashed" or "dotted" or "double" or "none" or "hidden" ||
+                     (!outline && token is ("groove" or "ridge" or "inset" or "outset"))))
                 {
                     gotStyle = true;
-                    style.Number = token switch { "solid" => 1, "dashed" => 2, "dotted" => 3, "double" => 4, _ => 0 };
+                    style.Number = BorderStyleCode(token);
                     style.Y = token is "hidden" ? 1 : 0;
                 }
                 else if (!gotWidth && name is "border" or "outline" or "outline-width" && Length(token, Property.BorderTop, out width)) gotWidth = true;
@@ -159,6 +165,6 @@ internal sealed partial class CssCascade
         };
 
         static byte StyleCode(Declaration value, byte inherited) => value.Rank == 0 || value.Unit == Unit.Initial ? (byte)0 :
-            value.Unit == Unit.Inherit ? inherited : (byte)Math.Clamp((int)value.Number, 0, 4);
+            value.Unit == Unit.Inherit ? inherited : (byte)Math.Clamp((int)value.Number, 0, 8);
     }
 }

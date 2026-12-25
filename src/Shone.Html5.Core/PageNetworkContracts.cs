@@ -52,13 +52,13 @@ public sealed class HtmlHostResponse
     {
         if (statusCode is < 200 or > 599) throw new ArgumentOutOfRangeException(nameof(statusCode));
         if (finalUrl != null && (!finalUrl.IsAbsoluteUri || finalUrl.Scheme is not ("http" or "https") ||
-            finalUrl.UserInfo.Length != 0 || finalUrl.AbsoluteUri.Length > 4096))
+            finalUrl.UserInfo.Length != 0 || finalUrl.AbsoluteUri.Length > 8192))
             throw new ArgumentException("Expected a bounded HTTP(S) URL without credentials.", nameof(finalUrl));
         if (statusText is { Length: > 512 } || statusText != null &&
             statusText.Any(c => c < 0x20 && c != '\t' || c == 0x7f || c > 0xff))
             throw new ArgumentException("Expected a bounded HTTP reason phrase.", nameof(statusText));
         var copiedHeaders = headers?.Take(33).ToArray() ?? [];
-        if (copiedHeaders.Length > 32 || body.Length > (finalUrl == null ? 2_000_000 : MaxResourceBytes))
+        if (copiedHeaders.Length > 32 || body.Length > MaxResourceBytes)
             throw new ArgumentOutOfRangeException(nameof(body));
         int total = 0;
         foreach (var header in copiedHeaders)

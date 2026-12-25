@@ -100,7 +100,7 @@ internal static class Program
                     if (response.StatusCode is >= HttpStatusCode.MovedPermanently and <= HttpStatusCode.TemporaryRedirect)
                         throw new InvalidDataException($"Redirect refused to preserve the explicit host allowlist. Location={response.Headers.Location}");
                     response.EnsureSuccessStatusCode();
-                    if (response.Content.Headers.ContentLength is > 4_000_000) throw new InvalidDataException("Response exceeds the 4 MB HTML budget.");
+                    if (response.Content.Headers.ContentLength is > 16 * 1024 * 1024) throw new InvalidDataException("Response exceeds the 16 MiB HTML budget.");
                     await using var stream = await response.Content.ReadAsStreamAsync();
                     using var memory = new MemoryStream();
                     byte[] buffer = new byte[32 * 1024];
@@ -108,7 +108,7 @@ internal static class Program
                     {
                         int read = await stream.ReadAsync(buffer);
                         if (read == 0) break;
-                        if (memory.Length + read > 4_000_000) throw new InvalidDataException("Response exceeds the 4 MB HTML budget.");
+                        if (memory.Length + read > 16 * 1024 * 1024) throw new InvalidDataException("Response exceeds the 16 MiB HTML budget.");
                         memory.Write(buffer, 0, read);
                     }
                     html = System.Text.Encoding.UTF8.GetString(memory.ToArray());

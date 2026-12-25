@@ -237,7 +237,8 @@ internal abstract class PageCanvas : IDisposable
     internal abstract byte[]? ExportPng(int id);
     internal abstract object GetStyle(int id, string name);
     internal abstract void SetStyle(int id, string name, object value);
-    internal const int MaxPixelsPerCall = 16_777_216;
+    // Match the bounded canvas/ImageData working set used by ShoneHtml.
+    internal const int MaxPixelsPerCall = 1_048_576;
     internal abstract byte[]? Read(int id, int x, int y, int width, int height);
     internal abstract void Put(int id, int x, int y, int width, int height, ReadOnlySpan<byte> rgba, PixelRect dirty);
     internal abstract void Paint(int id, DrawingContext target, Rect bounds);

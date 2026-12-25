@@ -36,15 +36,16 @@ internal sealed partial class LayoutTree
     private void PaintBorder(DrawingContext dc, Rect r, BoxEdges edges)
     {
         float middle = r.Height - edges.Top - edges.Bottom;
-        PaintHorizontal(dc, r.Left, r.Top, r.Width, edges.Top, edges.Ink, edges.TopStyle);
-        PaintHorizontal(dc, r.Left, r.Bottom - edges.Bottom, r.Width, edges.Bottom, edges.BottomInk, edges.BottomStyle);
-        PaintVertical(dc, r.Left, r.Top + edges.Top, middle, edges.Left, edges.LeftInk, edges.LeftStyle);
-        PaintVertical(dc, r.Right - edges.Right, r.Top + edges.Top, middle, edges.Right, edges.RightInk, edges.RightStyle);
+        PaintHorizontal(dc, r.Left, r.Top, r.Width, edges.Top, edges.Ink, edges.TopStyle, true);
+        PaintHorizontal(dc, r.Left, r.Bottom - edges.Bottom, r.Width, edges.Bottom, edges.BottomInk, edges.BottomStyle, false);
+        PaintVertical(dc, r.Left, r.Top + edges.Top, middle, edges.Left, edges.LeftInk, edges.LeftStyle, true);
+        PaintVertical(dc, r.Right - edges.Right, r.Top + edges.Top, middle, edges.Right, edges.RightInk, edges.RightStyle, false);
 
-        void PaintHorizontal(DrawingContext dc, float x, float y, float width, float thickness, Color color, byte style)
+        void PaintHorizontal(DrawingContext dc, float x, float y, float width, float thickness, Color color, byte style, bool topOrLeft)
         {
             if (thickness <= 0 || style == 0) return;
             if (style == 1) { Fill(dc, new Rect(x, y, width, thickness), color); return; }
+            if (style is >= 5 and <= 8) { PaintRelief(x, y, width, thickness, color, style, topOrLeft, true); return; }
             if (style == 4)
             {
                 float line = Math.Max(1, thickness / 3);
@@ -79,10 +80,11 @@ internal sealed partial class LayoutTree
                 Fill(dc, new Rect(start, y, len, thickness), color);
             }
         }
-        void PaintVertical(DrawingContext dc, float x, float y, float height, float thickness, Color color, byte style)
+        void PaintVertical(DrawingContext dc, float x, float y, float height, float thickness, Color color, byte style, bool topOrLeft)
         {
             if (thickness <= 0 || style == 0) return;
             if (style == 1) { Fill(dc, new Rect(x, y, thickness, height), color); return; }
+            if (style is >= 5 and <= 8) { PaintRelief(x, y, thickness, height, color, style, topOrLeft, false); return; }
             if (style == 4)
             {
                 float line = Math.Max(1, thickness / 3);
@@ -117,5 +119,35 @@ internal sealed partial class LayoutTree
                 Fill(dc, new Rect(x, start, thickness, len), color);
             }
         }
+
+        void PaintRelief(float x, float y, float width, float height, Color color, byte style, bool topOrLeft, bool horizontal)
+        {
+            Color dark = Shade(color, .6f), light = Shade(color, 1.4f);
+            bool grooveOrRidge = style is 5 or 6;
+            bool outerDark = style switch
+            {
+                5 or 7 => topOrLeft,
+                _ => !topOrLeft
+            };
+            float first = grooveOrRidge ? (horizontal ? height : width) / 2 : horizontal ? height : width;
+            float second = grooveOrRidge ? (horizontal ? height : width) - first : 0;
+            Color outer = outerDark ? dark : light;
+            if (horizontal)
+            {
+                Fill(dc, new Rect(x, y, width, first), outer);
+                if (second > 0) Fill(dc, new Rect(x, y + first, width, second), outerDark ? light : dark);
+            }
+            else
+            {
+                Fill(dc, new Rect(x, y, first, height), outer);
+                if (second > 0) Fill(dc, new Rect(x + first, y, second, height), outerDark ? light : dark);
+            }
+        }
+
+        static Color Shade(Color color, float factor) => Color.FromRgba(
+            (byte)Math.Clamp((int)MathF.Round(color.R * 255 * factor), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(color.G * 255 * factor), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(color.B * 255 * factor), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(color.A * 255), 0, 255));
     }
 }

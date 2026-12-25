@@ -101,7 +101,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     private static async Task<(string Html, Uri Address)> FetchPageWithAddressAsync(HttpClient http,
         CookieContainer cookies, Uri address, CancellationToken cancellation)
     {
-        const int maxBytes = 2_000_000;
+        const int maxBytes = HtmlHostResponse.MaxResourceBytes;
         for (int redirects = 0; redirects <= 5; redirects++)
         {
             if (address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0)

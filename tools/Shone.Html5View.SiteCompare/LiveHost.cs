@@ -11,6 +11,7 @@ namespace Shone.Html5View.SiteCompare;
 /// <summary>Host-equivalent network wiring for live site rendering, mirroring ShoneBrowser.</summary>
 internal sealed class LiveHost : IDisposable
 {
+    private const int MaxSiteResponseBytes = 16 * 1024 * 1024;
     private readonly HttpClient _http;
     private readonly CookieContainer _cookies = new();
     private readonly Queue<HtmlHostRequestToken> _pending = new();
@@ -38,7 +39,7 @@ internal sealed class LiveHost : IDisposable
 
     public async Task<(string Html, Uri Address, int Status)> FetchPageAsync(Uri address, CancellationToken cancellation)
     {
-        const int maxBytes = 4_000_000;
+        const int maxBytes = MaxSiteResponseBytes;
         for (int redirects = 0; redirects <= 5; redirects++)
         {
             if (address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0)
@@ -138,7 +139,7 @@ internal sealed class LiveHost : IDisposable
     private async Task<(string Html, Uri Address)> FetchNavigationAsync(HtmlNavigationRequest navigation, Uri? referrer,
         CancellationToken cancellation)
     {
-        const int maxBytes = 4_000_000;
+        const int maxBytes = MaxSiteResponseBytes;
         Uri address = navigation.Address;
         string method = navigation.Method;
         byte[] body = method == "POST" ? Encoding.UTF8.GetBytes(navigation.Body) : [];
@@ -233,7 +234,7 @@ internal sealed class LiveHost : IDisposable
                     continue;
                 }
                 await using var stream = await response.Content.ReadAsStreamAsync(requestCancellation).ConfigureAwait(false);
-                byte[] body = await document.ReadResourceAsync(stream, requestCancellation).ConfigureAwait(false);
+                byte[] body = await document.ReadResourceAsync(stream, requestCancellation, MaxSiteResponseBytes).ConfigureAwait(false);
                 Interlocked.Add(ref _bytes, body.Length);
                 return (new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), body, address, response.ReasonPhrase), null);
             }

@@ -163,7 +163,7 @@ internal sealed partial class CssCascade
                 var styleProperty = SideStyle(side);
                 var colorProperty = SideColor(side);
                 if (values[(int)styleProperty].Rank == 0)
-                    values[(int)styleProperty] = new() { Rank = 1, Unit = Unit.Px, Number = 1 };
+                    values[(int)styleProperty] = new() { Rank = 1, Unit = Unit.Px, Number = tag == "fieldset" ? 5 : 1 };
                 var widthProperty = (Property)((int)Property.BorderTop + side);
                 if (values[(int)widthProperty].Rank == 0)
                     values[(int)widthProperty] = new() { Rank = 1, Unit = Unit.Px, Number = uaBorderWidth };

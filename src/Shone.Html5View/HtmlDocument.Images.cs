@@ -36,9 +36,10 @@ public sealed class HtmlImageRequest
 
 public sealed partial class HtmlDocument
 {
-    private const int MaxBytes = HtmlHostResponse.MaxResourceBytes, MaxVersions = 256, MaxRequests = 256;
-    private const int MaxActiveImageRequests = 4, MaxQueuedImageRequests = 4096;
+    private const int MaxBytes = HtmlHostResponse.MaxResourceBytes, MaxVersions = 1024, MaxRequests = 1024;
+    private const int MaxActiveImageRequests = 4, MaxQueuedImageRequests = 1024;
     private const long MaxPixels = 24_000_000;
+    private const long MaxPixelsPerImage = 8_000_000;
     private static long s_request;
     private readonly Dictionary<int, HtmlImageRequest> _requests = [], _unsent = [];
     private readonly Dictionary<int, HtmlHostRequestToken> _imageHostRequests = [];
@@ -99,6 +100,25 @@ public sealed partial class HtmlDocument
                 _requests.Remove(request.Id);
                 FinishImage(request.Id, null);
             }
+        }
+
+        // Detach cancels all host requests after this method returns. Retire each active
+        // network-image state before that cancellation can deliver its completion callback,
+        // then keep the replacement state pending so the normal image dispatcher can resume
+        // the request when the document is attached to a viewport again.
+        foreach (int id in _imageHostRequests.Keys.ToArray())
+        {
+            _imageHostRequests.Remove(id);
+            if (_dom.ImageInfo(id) is not { Complete: false } current) continue;
+            var resumed = new DomTree.ImageState(current.Candidate);
+            _dom.ImageStates[id] = resumed;
+            if (_queuedImageById.ContainsKey(id)) continue;
+            if (_queuedImageRequests.Count < MaxQueuedImageRequests)
+            {
+                var node = _queuedImageRequests.AddLast(new QueuedImageRequest(id, resumed));
+                _queuedImageById[id] = node;
+            }
+            else FinishImage(id, null);
         }
     }
 
@@ -405,7 +425,7 @@ public sealed partial class HtmlDocument
             BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(8)) != 13 || !png.AsSpan(12, 4).SequenceEqual("IHDR"u8)) return null;
         int w = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16));
         int h = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20));
-        if (w is < 1 or > 4096 || h is < 1 or > 4096 || !ReserveVersion(w * h)) return null;
+        if (w is < 1 or > 8192 || h is < 1 or > 8192 || (long)w * h > MaxPixelsPerImage || !ReserveVersion(w * h)) return null;
         // Reject duplicate headers before the codec can allocate from a different dimension pair.
         int offset = 33;
         while (true)

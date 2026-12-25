@@ -711,7 +711,7 @@ internal sealed partial class LayoutTree
 
     private bool PaintFieldsetBorder(DrawingContext dc, int id, Rect rect, in BoxStyle style, BoxEdges edges)
     {
-        if (edges.Top <= 0 || edges.TopStyle != 1 || style.Radius.Unit != SizeUnit.Auto) return false;
+        if (edges.Top <= 0 || edges.TopStyle == 0 || style.Radius.Unit != SizeUnit.Auto) return false;
         int legend = _dom.FlatFirst(id);
         while (legend >= 0 && (_dom.Tag(legend) == "#text" && string.IsNullOrWhiteSpace(_dom.TextContent(legend)) ||
             _boxes[legend].Style.Display == BoxDisplay.None)) legend = _dom.FlatNext(legend);
@@ -724,8 +724,9 @@ internal sealed partial class LayoutTree
         float left = Math.Clamp(rect.Left + style.PaddingLeft + label.X, rect.Left, rect.Right);
         float right = Math.Min(rect.Right, left + label.Width);
         PaintBorder(dc, new Rect(rect.Left, top, rect.Width, rect.Bottom - top), edges with { TopStyle = 0 });
-        Fill(dc, new Rect(rect.Left, top, left - rect.Left, edges.Top), edges.Ink);
-        Fill(dc, new Rect(right, top, rect.Right - right, edges.Top), edges.Ink);
+        var topOnly = edges with { Right = 0, Bottom = 0, Left = 0, RightStyle = 0, BottomStyle = 0, LeftStyle = 0 };
+        if (left > rect.Left) PaintBorder(dc, new Rect(rect.Left, top, left - rect.Left, edges.Top), topOnly);
+        if (right < rect.Right) PaintBorder(dc, new Rect(right, top, rect.Right - right, edges.Top), topOnly);
         return true;
     }
 

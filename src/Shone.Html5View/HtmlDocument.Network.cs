@@ -2,24 +2,32 @@ namespace Shone.Html5;
 
 public sealed partial class HtmlDocument
 {
-    internal const int NetworkMaxBodyBytes = 2_000_000;
-    private const int NetworkMaxTargetChars = 4096, NetworkMaxMethodChars = 32, NetworkMaxPending = 64;
+    internal const int NetworkMaxBodyBytes = 1 * 1024 * 1024;
+    private const int NetworkMaxTargetChars = 8192, NetworkMaxMethodChars = 32, NetworkMaxPending = 64;
+    private const int NetworkMaxPageResources = 1024;
     private const int NetworkMaxHeaders = 32, NetworkMaxHeaderChars = 16_384;
     private static long s_networkGeneration;
     private readonly Dictionary<long, HtmlHostRequestToken> _hostRequests = [];
     private int _receivedResourceBytes;
+    private int _startedResourceRequests;
     private long _transportBytes;
 
     // The demo and comparison hosts read concurrently. Charge decoded bytes as
     // they arrive so simultaneous downloads cannot each reserve the page limit.
-    internal async Task<byte[]> ReadResourceAsync(Stream input, CancellationToken cancellation)
+    internal async Task<byte[]> ReadResourceAsync(Stream input, CancellationToken cancellation,
+        int maximumResponseBytes = HtmlHostResponse.MaxResourceBytes)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumResponseBytes);
+        if (maximumResponseBytes > HtmlHostResponse.MaxResourceBytes)
+            throw new ArgumentOutOfRangeException(nameof(maximumResponseBytes));
         using var data = new MemoryStream();
         var buffer = new byte[16_384];
         while (true)
         {
             int count = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false);
             if (count == 0) return data.ToArray();
+            if (data.Length + count > maximumResponseBytes)
+                throw new InvalidOperationException("Response byte budget exceeded.");
             if (Interlocked.Add(ref _transportBytes, count) > HtmlHostResponse.MaxResourceBytes)
                 throw new InvalidOperationException("Page resource byte budget exceeded.");
             data.Write(buffer, 0, count);
@@ -89,8 +97,11 @@ public sealed partial class HtmlDocument
         // The iterator may call back into this document. Admit only after reading it,
         // reserving space for completions even when the host answers synchronously.
         Check();
+        if (_startedResourceRequests >= NetworkMaxPageResources)
+            throw new InvalidOperationException("Page resource count limit was exceeded.");
         if (_hostRequests.Count + _hostCompletions.Count >= NetworkMaxPending)
             throw new InvalidOperationException("Host request budget exceeded.");
+        _startedResourceRequests++;
         var request = new HtmlHostRequest(Interlocked.Increment(ref s_networkGeneration), method,
             target, copiedHeaders, body.ToArray(), fetchPolicy);
         var token = new HtmlHostRequestToken(request, completion);

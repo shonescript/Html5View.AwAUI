@@ -205,7 +205,9 @@ internal sealed partial class LayoutTree
             "grid-template-rows" => pseudo != 0 ? "none" : TrackText((box.Flow as GridFlow)?.RowSizes),
             "font-size" => Pixels(s.FontSize), "line-height" => Pixels(s.LineHeight),
             "font-weight" => s.FontWeight.ToString(CultureInfo.InvariantCulture),
-            "font-family" => s.FontList?.Source ?? s.Family switch
+            // UA monospace defaults (notably pre/code/kbd/samp) must remain visible
+            // even if an inherited or stale concrete font list is attached to the box.
+            "font-family" => s.Family == GenericFamily.Monospace ? "monospace" : s.FontList?.Source ?? s.Family switch
             {
                 GenericFamily.Default or GenericFamily.SansSerif => "sans-serif", GenericFamily.Serif => "serif",
                 GenericFamily.Monospace => "monospace", GenericFamily.System => "system-ui",
@@ -264,7 +266,8 @@ internal sealed partial class LayoutTree
 
     private static string BorderStyleName(byte style) => style switch
     {
-        1 => "solid", 2 => "dashed", 3 => "dotted", 4 => "double", _ => "none"
+        1 => "solid", 2 => "dashed", 3 => "dotted", 4 => "double",
+        5 => "groove", 6 => "ridge", 7 => "inset", 8 => "outset", _ => "none"
     };
 
     internal int OffsetMetric(int id, int kind)

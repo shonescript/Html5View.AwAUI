@@ -57,6 +57,8 @@ public sealed partial class HtmlDocument
                 var header = WebPCodec.ReadInfo(bytes);
                 if (!CanLoad(header.Width,header.Height) || header.FrameCount>128) return null;
                 if (!header.IsAnimated) return ImageDecoder.Decode(bytes,(long)header.Width*header.Height);
+                if (header.FrameCount is < 1 or > 128 ||
+                    (long)header.Width * header.Height * header.FrameCount > 4_194_304) return null;
             }
             else if (!CheckGif(bytes)) return null;
 
@@ -102,7 +104,8 @@ public sealed partial class HtmlDocument
             return null;
         }
 
-        bool CanLoad(int width,int height) => width is >0 and <=4096 && height is >0 and <=4096 && ReserveVersion(width*height);
+        bool CanLoad(int width,int height) => width is >0 and <=4096 && height is >0 and <=4096 &&
+            (long)width * height <= MaxPixelsPerImage && ReserveVersion(width*height);
         Bitmap Join(Playback playback)
         {
             _animatedSources.Add(id,playback);
@@ -120,13 +123,13 @@ public sealed partial class HtmlDocument
         if (data.Length<14) return false;
         int width=BinaryPrimitives.ReadUInt16LittleEndian(data[6..]);
         int height=BinaryPrimitives.ReadUInt16LittleEndian(data[8..]);
-        if (width is <1 or >4096 || height is <1 or >4096 || !ReserveVersion(width*height)) return false;
+        if (width is <1 or >4096 || height is <1 or >4096 || (long)width * height > MaxPixelsPerImage || !ReserveVersion(width*height)) return false;
         int cursor=13+Palette(data[10]),count=0;
         while (cursor<data.Length)
         {
             switch (data[cursor++])
             {
-                case 0x3b: return count!=0 && cursor==data.Length;
+                case 0x3b: return count!=0 && cursor==data.Length && (long)width*height*count<=4_194_304;
                 case 0x21: cursor++; break;
                 case 0x2c:
                     if (++count>128 || cursor+9>data.Length) return false;

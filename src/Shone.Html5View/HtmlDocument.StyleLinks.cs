@@ -92,7 +92,7 @@ public sealed partial class HtmlDocument
                 for(int i=_dom.FirstChild(_dom.Head);i>0;i=_dom.NextSibling(i))
                 {
                     if(_dom.Tag(i)!="base" || _dom.IsSvg(i) || _dom.Attribute(i,"href") is not {} href)continue;
-                    if(href.Length<=4096 && !ContainsControl(href) && TryNavigationAddress(href.Trim(),out var basis))
+                    if(href.Length<=8192 && !ContainsControl(href) && TryNavigationAddress(href.Trim(),out var basis))
                         _styleBase=basis;
                     break;
                 }
@@ -103,15 +103,15 @@ public sealed partial class HtmlDocument
     private bool StyleAddress(string raw, out string target)
     {
         target = "";
-        if (!_allowStyleResources || raw.Length is 0 or > 4096 || raw[0]=='#' || ContainsControl(raw) || raw.Contains('\\'))return false;
+        if (!_allowStyleResources || raw.Length is 0 or > 8192 || raw[0]=='#' || ContainsControl(raw) || raw.Contains('\\'))return false;
         if(StyleBase() is { } baseUrl)
         {
-            if(!Uri.TryCreate(baseUrl,raw,out var resolved) || resolved.AbsoluteUri.Length>4096)return false;
+            if(!Uri.TryCreate(baseUrl,raw,out var resolved) || resolved.AbsoluteUri.Length>8192)return false;
             raw=resolved.AbsoluteUri;
         }
         if(!TryNavigationAddress(raw, out var uri))return false;
         target = uri.GetLeftPart(UriPartial.Query);
-        return target.Length <= 4096;
+        return target.Length <= 8192;
     }
 
     private void SendStyleRequests()

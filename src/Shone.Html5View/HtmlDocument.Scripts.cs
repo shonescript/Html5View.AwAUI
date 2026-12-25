@@ -5,7 +5,7 @@ namespace Shone.Html5;
 
 public sealed partial class HtmlDocument
 {
-    private const int MaxExternalScriptRequests = 512;
+    private const int MaxExternalScriptRequests = 256;
     private const int MaxExternalScriptBytes = HtmlHostResponse.MaxResourceBytes;
 
     private sealed class PendingParserScript(int element)
@@ -55,8 +55,8 @@ public sealed partial class HtmlDocument
     private readonly List<ScheduledScript> _deferredScripts = [];
     private readonly Dictionary<string, ExternalModuleCache> _externalModuleCache = new(StringComparer.Ordinal);
     private const int MaxActiveScriptRequests = 12;
-    private const int MaxModulesPerEntry = 64;
-    private const int MaxExternalModuleCount = 128;
+    private const int MaxModulesPerEntry = 256;
+    private const int MaxExternalModuleCount = 256;
     private int _externalModuleCount;
     private bool _drainingDeferred;
     private bool _deferredWakePending;

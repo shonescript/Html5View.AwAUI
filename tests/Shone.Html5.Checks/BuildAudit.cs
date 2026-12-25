@@ -7,7 +7,7 @@ namespace Shone.Html5;
 // Inspect the built files without loading the demo, the WebView runtime or any target assembly.
 internal static class BuildAudit
 {
-    private const string JauntCommit = "958694646c5064021595d4a140d0d5e17dc5382b";
+    private const string JauntCommit = "5c2cdcb3d35afe7ef5b5f79bd2d41f2f8f5a3905";
 
     internal static void Run(string output)
     {
