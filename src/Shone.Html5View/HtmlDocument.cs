@@ -195,8 +195,11 @@ public sealed partial class HtmlDocument : IDisposable
                 _layout.SetMediaPreferences(_reducedMotion, _darkScheme);
                 ResizeImages();
                 Request();
-                _script?.UpdateMedia(_layout.Media);
-                _script?.DispatchInput("resize", -1);
+                RunScriptTurn("resize", static (script, page) =>
+                {
+                    script.UpdateMedia(page.Tree.Media);
+                    script.DispatchInput("resize", -1);
+                });
             }
             else ApplyMediaPreferences();
             ResumeParserScriptRequest();
@@ -251,8 +254,8 @@ public sealed partial class HtmlDocument : IDisposable
                 CollectStyleLinks();
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 RunParserScripts();
-                if (_inlineModules && _dom.InlineModules is { } modules)
-                    _script?.RunInlineModules(modules);
+                if (_inlineModules && _dom.InlineModules != null)
+                    RunScriptTurn("module", static (script, page) => script.RunInlineModules(page._dom.InlineModules!));
             }
             else
             {
@@ -273,6 +276,7 @@ public sealed partial class HtmlDocument : IDisposable
             UpdateEmbedded(_embeddedText);
             _canvas.Commit();
             CollectImages();
+            _parserNetworkArmed = true;
             QueueParserLifecycle();
         }
         catch { Dispose(); throw; }
@@ -477,11 +481,12 @@ public sealed partial class HtmlDocument : IDisposable
             return;
         }
         ApplyMediaPreferences();
+        if (_parserNetworkArmed) ResumeParserScriptRequest();
         SendImageRequests();
         DrainHostCompletions();
         SendStyleRequests();
         SendFontRequests();
-        _script?.DeliverFetchCompletions();
+        RunScriptTurn("fetch", static (script, _) => script.DeliverFetchCompletions());
         bool imageChanged = SampleImages();
         bool svgChanged = SampleSvg();
         if (imageChanged || svgChanged || ChildrenNeedFrame()) _pending=true;
@@ -494,14 +499,14 @@ public sealed partial class HtmlDocument : IDisposable
         _queuedDuringCommit = false;
         try
         {
-            if (runScript) _script!.RunFrame(PageTime);
+            if (runScript) RunScriptTurn("frame", static (runtime, page) => runtime.RunFrame(page.PageTime));
             DrainDeferredScripts();
             QueueParserLifecycle();
             Tree.Ensure();
             PromoteImages();
             UpdateBackgrounds();
             if (_embeddedText!=null) UpdateEmbedded(_embeddedText);
-            _script?.AfterLayout(Tree);
+            RunScriptTurn("layout", static (runtime, page) => runtime.AfterLayout(page.Tree));
             _commitDrained = true;
             if (_deferredWakePending)
             {

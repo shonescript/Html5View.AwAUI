@@ -92,7 +92,7 @@ internal sealed class LiveHost : IDisposable
             {
                 var result = FetchNavigationAsync(pendingNavigation.Request, pendingNavigation.Referrer, cancellation)
                     .GetAwaiter().GetResult();
-                if (document.CompleteNavigation(pendingNavigation.Request, result.Html) && document.TakeNavigation() is { } next)
+                if (document.CompleteTrustedNavigation(pendingNavigation.Request, result.Html) && document.TakeNavigation() is { } next)
                 {
                     _pending.Clear();
                     _navigations.Clear();

@@ -36,9 +36,86 @@ internal sealed partial class LayoutTree
     private void PaintBorder(DrawingContext dc, Rect r, BoxEdges edges)
     {
         float middle = r.Height - edges.Top - edges.Bottom;
-        Fill(dc, new Rect(r.Left, r.Top, r.Width, edges.Top), edges.Ink);
-        Fill(dc, new Rect(r.Left, r.Bottom - edges.Bottom, r.Width, edges.Bottom), edges.BottomInk);
-        Fill(dc, new Rect(r.Left, r.Top + edges.Top, edges.Left, middle), edges.LeftInk);
-        Fill(dc, new Rect(r.Right - edges.Right, r.Top + edges.Top, edges.Right, middle), edges.RightInk);
+        PaintHorizontal(dc, r.Left, r.Top, r.Width, edges.Top, edges.Ink, edges.TopStyle);
+        PaintHorizontal(dc, r.Left, r.Bottom - edges.Bottom, r.Width, edges.Bottom, edges.BottomInk, edges.BottomStyle);
+        PaintVertical(dc, r.Left, r.Top + edges.Top, middle, edges.Left, edges.LeftInk, edges.LeftStyle);
+        PaintVertical(dc, r.Right - edges.Right, r.Top + edges.Top, middle, edges.Right, edges.RightInk, edges.RightStyle);
+
+        void PaintHorizontal(DrawingContext dc, float x, float y, float width, float thickness, Color color, byte style)
+        {
+            if (thickness <= 0 || style == 0) return;
+            if (style == 1) { Fill(dc, new Rect(x, y, width, thickness), color); return; }
+            if (style == 4)
+            {
+                float line = Math.Max(1, thickness / 3);
+                Fill(dc, new Rect(x, y, width, line), color);
+                Fill(dc, new Rect(x, y + thickness - line, width, line), color);
+                return;
+            }
+            if (style == 3)
+            {
+                float step = Math.Max(2, thickness * 2), radius = thickness / 2;
+                double dotCount = width < thickness ? 1 : 1 + Math.Floor((width - thickness) / (double)step);
+                if (dotCount > 4096 || x + step == x) { Fill(dc, new Rect(x, y, width, thickness), color); return; }
+                Flush(dc);
+                dc.Save();
+                dc.ClipRect(new Rect(x, y, width, thickness));
+                int dots = (int)dotCount;
+                for (int i = 0; i < dots; i++)
+                    dc.FillCircle(new Point((float)((double)x + radius + i * (double)step), y + radius), radius, color);
+                dc.Restore();
+                return;
+            }
+            float dash = Math.Max(3, thickness * 3), gap = dash, advance = dash + gap;
+            double runCount = Math.Ceiling(width / (double)advance);
+            if (runCount > 4096 || x + advance == x) { Fill(dc, new Rect(x, y, width, thickness), color); return; }
+            int count = (int)runCount;
+            for (int i = 0; i < count; i++)
+            {
+                double offset = i * (double)advance;
+                if (offset >= width) break;
+                float start = (float)((double)x + offset);
+                float len = (float)Math.Min(dash, width - offset);
+                Fill(dc, new Rect(start, y, len, thickness), color);
+            }
+        }
+        void PaintVertical(DrawingContext dc, float x, float y, float height, float thickness, Color color, byte style)
+        {
+            if (thickness <= 0 || style == 0) return;
+            if (style == 1) { Fill(dc, new Rect(x, y, thickness, height), color); return; }
+            if (style == 4)
+            {
+                float line = Math.Max(1, thickness / 3);
+                Fill(dc, new Rect(x, y, line, height), color);
+                Fill(dc, new Rect(x + thickness - line, y, line, height), color);
+                return;
+            }
+            if (style == 3)
+            {
+                float step = Math.Max(2, thickness * 2), radius = thickness / 2;
+                double dotCount = height < thickness ? 1 : 1 + Math.Floor((height - thickness) / (double)step);
+                if (dotCount > 4096 || y + step == y) { Fill(dc, new Rect(x, y, thickness, height), color); return; }
+                Flush(dc);
+                dc.Save();
+                dc.ClipRect(new Rect(x, y, thickness, height));
+                int dots = (int)dotCount;
+                for (int i = 0; i < dots; i++)
+                    dc.FillCircle(new Point(x + radius, (float)((double)y + radius + i * (double)step)), radius, color);
+                dc.Restore();
+                return;
+            }
+            float dash = Math.Max(3, thickness * 3), gap = dash, advance = dash + gap;
+            double runCount = Math.Ceiling(height / (double)advance);
+            if (runCount > 4096 || y + advance == y) { Fill(dc, new Rect(x, y, thickness, height), color); return; }
+            int count = (int)runCount;
+            for (int i = 0; i < count; i++)
+            {
+                double offset = i * (double)advance;
+                if (offset >= height) break;
+                float start = (float)((double)y + offset);
+                float len = (float)Math.Min(dash, height - offset);
+                Fill(dc, new Rect(x, start, thickness, len), color);
+            }
+        }
     }
 }

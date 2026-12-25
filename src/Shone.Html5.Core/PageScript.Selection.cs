@@ -151,7 +151,13 @@ internal sealed partial class PageScript
           Document.prototype.createRange=()=>new Range();
           Object.assign(globalThis,{Range,Selection,getSelection:()=>selection});
           Object.defineProperty(Document.prototype,'activeElement',{get(){
-            return this===doc?hitTarget(doc,host.active())??this.body??this.documentElement:null;
+            // The active element is scoped to the document being queried.  A
+            // detached/XML document has no browsing context, while an HTML
+            // document falls back to its body/root when focus is on the
+            // viewport rather than a descendant element.
+            if(this!==doc && this instanceof XMLDocument)return null;
+            const active=this===doc?hitTarget(this,host.active()):null;
+            return active??this.body??this.documentElement??null;
           }});
         """;
 }

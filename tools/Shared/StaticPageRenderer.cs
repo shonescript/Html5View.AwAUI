@@ -4,6 +4,7 @@ using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Imaging;
 using AwAUI.Render;
+using AwAUI.Text;
 using AwAUI.Text.Testing;
 using Shone.Html5;
 
@@ -14,31 +15,49 @@ internal static class StaticPageRenderer
     internal sealed record Result(int Width, int Height, byte[] Rgb, int Nodes, float ContentHeight, long Styles, long Layouts);
     internal sealed record Difference(long ChangedPixels, double ChangedRatio, double MeanAbsoluteChannelError, int MaximumChannelError);
 
-    internal static Result Render(string html, int width, int height, string? evaluate = null, string? baseUrl = null) =>
-        Render(html, width, height, out _, evaluate, baseUrl);
+    internal static TextEngine CreateTextEngine()
+    {
+        var directories = OperatingSystem.IsWindows()
+            ? new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts"),
+                      Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Fonts") }
+            : new[] { "/usr/share/fonts", "/usr/local/share/fonts", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".fonts") };
+        var fonts = new FontCollection { SystemFonts = new DirectorySystemFontProvider(directories.Where(Directory.Exists)) };
+        return new DefaultTextEngine(fonts, BasicTextShaper.Instance,
+            ["Segoe UI", "Microsoft YaHei", "Arial", "sans-serif"], 4096);
+    }
 
-    internal static Result Render(string html, int width, int height, out string? evaluation, string? evaluate = null, string? baseUrl = null)
+    internal static Result Render(string html, int width, int height, string? evaluate = null, string? baseUrl = null,
+        TextEngine? textEngine = null) =>
+        Render(html, width, height, out _, evaluate, baseUrl, textEngine);
+
+    internal static Result Render(string html, int width, int height, out string? evaluation, string? evaluate = null,
+        string? baseUrl = null, TextEngine? textEngine = null)
     {
         evaluation = null;
+        using var readback = new SoftwareRenderBackend();
         using var document = HtmlDocument.Parse(html);
+        document.SetCanvasReadbackBackend(readback);
         if (baseUrl is not null && Uri.TryCreate(baseUrl, UriKind.Absolute, out var address)) document.Address = address;
-        document.Layout(new TestTextEngine(), new Size(width, height));
+        document.Layout(textEngine ?? new TestTextEngine(), new Size(width, height));
         document.AdvanceFrame(0);
         return Paint(document, width, height, evaluate, out evaluation);
     }
 
     /// <summary>Renders with host-supplied network, cookies and script/subresource loading on one owner thread.</summary>
     internal static (Result Result, string? Evaluation) RenderLive(string html, int width, int height,
-        Action<HtmlDocument> configure, Func<HtmlDocument, HtmlDocument> pump, string? evaluate = null, Action<HtmlDocument>? onCreate = null)
+        Action<HtmlDocument> configure, Func<HtmlDocument, HtmlDocument> pump, string? evaluate = null,
+        Action<HtmlDocument>? onCreate = null, TextEngine? textEngine = null)
     {
+        using var readback = new SoftwareRenderBackend();
         HtmlDocument initial = HtmlDocument.Parse(html);
         HtmlDocument active = initial;
         try
         {
+            active.SetCanvasReadbackBackend(readback);
             configure(active);
             onCreate?.Invoke(active);
             var viewport = new Size(width, height);
-            active.Layout(new TestTextEngine(), viewport);
+            active.Layout(textEngine ?? new TestTextEngine(), viewport);
             for (int navigation = 0; navigation <= 16; navigation++)
             {
                 HtmlDocument next = pump(active);
@@ -51,9 +70,10 @@ internal static class StaticPageRenderer
                 active.Detach();
                 active.Dispose();
                 active = next;
+                active.SetCanvasReadbackBackend(readback);
                 configure(active);
                 onCreate?.Invoke(active);
-                active.Layout(new TestTextEngine(), viewport);
+                active.Layout(textEngine ?? new TestTextEngine(), viewport);
             }
             return (Paint(active, width, height, evaluate, out string? evaluation), evaluation);
         }
@@ -72,14 +92,19 @@ internal static class StaticPageRenderer
             document.Evaluate("(()=>{let e=document.createElement('div');e.id='__eval';e.textContent=String(" + evaluate + ");document.body.appendChild(e)})()");
             evaluation = document.GetText("__eval");
         }
+        return PaintArea(document, width, height, height);
+    }
+
+    private static Result PaintArea(HtmlDocument document, int width, int height, int paintHeight)
+    {
         using var backend = new SoftwareRenderBackend();
-        using var target = backend.CreateOffscreenTarget(new PixelSize(width, height), 1);
+        using var target = backend.CreateOffscreenTarget(new PixelSize(width, paintHeight), 1);
         using var drawing = new DrawingContext();
-        document.Paint(drawing, new Rect(0, 0, width, height));
+        document.Paint(drawing, new Rect(0, 0, width, paintHeight));
         target.Render(drawing.Finish(), new RenderOptions(Color.White));
-        byte[] rgba = new byte[checked(width * height * 4)];
-        target.ReadPixels(new PixelRect(0, 0, width, height), rgba, PixelFormat.Rgba8888);
-        byte[] rgb = new byte[checked(width * height * 3)];
+        byte[] rgba = new byte[checked(width * paintHeight * 4)];
+        target.ReadPixels(new PixelRect(0, 0, width, paintHeight), rgba, PixelFormat.Rgba8888);
+        byte[] rgb = new byte[checked(width * paintHeight * 3)];
         for (int source = 0, destination = 0; destination < rgb.Length; source += 4, destination += 3)
         {
             rgb[destination] = rgba[source];
@@ -87,7 +112,37 @@ internal static class StaticPageRenderer
             rgb[destination + 2] = rgba[source + 2];
         }
         var metrics = document.Metrics;
-        return new(width, height, rgb, document.NodeCount, document.ContentHeight, metrics.Styles, metrics.Layouts);
+        return new(width, paintHeight, rgb, document.NodeCount, document.ContentHeight, metrics.Styles, metrics.Layouts);
+    }
+
+    /// <summary>Renders a self-testing page: pumps frames so timers publish their report,
+    /// optionally paints the whole document and extracts a report element's text.</summary>
+    internal static (Result Result, string? Report) RenderPage(string html, int width, int height,
+        string? reportId = null, int settleMs = 0, bool fullPage = false, TextEngine? textEngine = null,
+        Action<HtmlDocument>? onCreate = null)
+    {
+        using var readback = new SoftwareRenderBackend();
+        using var document = HtmlDocument.Parse(html);
+        document.SetCanvasReadbackBackend(readback);
+        onCreate?.Invoke(document);
+        document.Layout(textEngine ?? new TestTextEngine(), new Size(width, height));
+        if (settleMs > 0)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            double timestamp = 0;
+            while (clock.ElapsedMilliseconds < settleMs)
+            {
+                document.AdvanceFrame(timestamp);
+                timestamp += 16;
+                Thread.Sleep(4);
+            }
+        }
+        else document.AdvanceFrame(0);
+        string? report = reportId is null ? null : document.GetText(reportId);
+        int paintHeight = fullPage
+            ? Math.Clamp((int)Math.Ceiling(document.ContentHeight), height, 32_000)
+            : height;
+        return (PaintArea(document, width, height, paintHeight), report);
     }
 
     internal static void WritePpm(string path, int width, int height, ReadOnlySpan<byte> rgb)

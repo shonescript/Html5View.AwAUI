@@ -10,10 +10,12 @@ public sealed partial class HtmlDocument
     /// <summary>Notification only. The document never fetches or opens the address.</summary>
     public event Action<string>? LinkRequested;
     /// <summary>Host opt-in for absolute HTTP(S) navigation. The host owns policy and transport.
-    /// Return approved HTML using CompleteNavigation on the document thread.</summary>
+    /// Return approved HTML using CompleteNavigation on the document thread. The two-argument
+    /// completion keeps the response inert. Use CompleteTrustedNavigation only after the host
+    /// has applied its trusted-network policy.</summary>
     public event Action<HtmlNavigationRequest>? NavigationRequested;
     private HtmlNavigationRequest? _navigation;
-    private (string Source, Uri Address)? _nextHtml;
+    private (string Source, Uri Address, bool Trusted)? _nextHtml;
     private bool _allowNavigation = true;
 
     /// <summary>Restricts full-document navigation while preserving same-document fragment
@@ -34,7 +36,15 @@ public sealed partial class HtmlDocument
     }
 
     /// <summary>Queue inert HTML for the next viewport commit. Stale requests return false.</summary>
-    public bool CompleteNavigation(HtmlNavigationRequest request, string html)
+    public bool CompleteNavigation(HtmlNavigationRequest request, string html) =>
+        CompleteNavigation(request, html, trusted: false);
+
+    /// <summary>Queues host-approved HTML as a trusted document so scripts and external
+    /// resources continue under the current trusted-document policy.</summary>
+    public bool CompleteTrustedNavigation(HtmlNavigationRequest request, string html) =>
+        CompleteNavigation(request, html, trusted: true);
+
+    private bool CompleteNavigation(HtmlNavigationRequest request, string html, bool trusted)
     {
         if (_disposed) return false;
         Check();
@@ -43,7 +53,7 @@ public sealed partial class HtmlDocument
         if (!ReferenceEquals(request, _navigation)) return false;
         if (html.Length > 8_000_000) throw new ArgumentOutOfRangeException(nameof(html));
         _navigation = null;
-        _nextHtml = (html, request.Address);
+        _nextHtml = (html, request.Address, trusted && _trusted);
         Request();
         return true;
     }
@@ -56,7 +66,7 @@ public sealed partial class HtmlDocument
         // A completed navigation was fetched and approved by the host. Preserve
         // the current document's trust and explicit permission restrictions so
         // trusted sites can continue executing after a full-document redirect.
-        var next = _trusted ? new HtmlDocument(pending.Source, true, _inlineModules) : ParseUntrusted(pending.Source);
+        var next = pending.Trusted ? new HtmlDocument(pending.Source, true, _inlineModules) : ParseUntrusted(pending.Source);
         next._scriptsDisabled = _scriptsDisabled;
         next._allowNavigation = _allowNavigation;
         next._allowStyleResources = _allowStyleResources;

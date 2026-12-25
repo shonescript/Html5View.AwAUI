@@ -5,14 +5,26 @@ using AwAUI.UI;
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Svg;
+using System.Xml;
 
 namespace Shone.Html5;
 
 // The page arena remains authoritative. Only an immutable AwAUI vector drawing is
 // cached per root, never a second scriptable document or a rasterized page.
-internal sealed class SvgImage(SvgDocument drawing) : PageSvg
+internal sealed class SvgImage : PageSvg
 {
     private const int MaxChars = 131072;
+    private readonly SvgDocument drawing;
+    private readonly Size intrinsicSize;
+    private readonly Size aspectRatioSize;
+
+    private SvgImage(SvgDocument drawing, Size? intrinsicSize = null, Size? aspectRatioSize = null)
+    {
+        this.drawing = drawing;
+        this.intrinsicSize = intrinsicSize ?? drawing.IntrinsicSize;
+        this.aspectRatioSize = aspectRatioSize ?? drawing.IntrinsicSize;
+    }
+
     internal static PageSvg? LoadImage(string xml,TextEngine text)
     {
         // Isolated vector resource, with no DOM, image resolver or script entry point.
@@ -23,7 +35,40 @@ internal sealed class SvgImage(SvgDocument drawing) : PageSvg
             art.IntrinsicSize.Width is not (>0 and <=1_000_000) ||
             art.IntrinsicSize.Height is not (>0 and <=1_000_000) ||
             art.Diagnostics.Any(d=>d.Code!=SvgDiagnosticCode.UnsupportedFeature)) return null;
-        return new SvgImage(art);
+        var root = ReadRootSizing(xml);
+        var intrinsic = root.HasExplicitDimension ? art.IntrinsicSize : new Size(300, 150);
+        return new SvgImage(art, intrinsic, root.AspectRatio ?? art.IntrinsicSize);
+    }
+
+    private static (bool HasExplicitDimension, Size? AspectRatio) ReadRootSizing(string xml)
+    {
+        try
+        {
+            using var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = MaxChars,
+                IgnoreWhitespace = true
+            });
+            while (reader.Read())
+                if (reader.NodeType == XmlNodeType.Element)
+                {
+                    if (reader.LocalName != "svg") return default;
+                    bool explicitDimension = reader.GetAttribute("width") != null || reader.GetAttribute("height") != null;
+                    var viewBox = reader.GetAttribute("viewBox");
+                    if (viewBox == null) return (explicitDimension, null);
+                    var parts = viewBox.Split([' ', '\t', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length != 4 ||
+                        !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float width) ||
+                        !float.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float height) ||
+                        !float.IsFinite(width) || !float.IsFinite(height) || width <= 0 || height <= 0)
+                        return (explicitDimension, null);
+                    return (explicitDimension, new Size(width, height));
+                }
+        }
+        catch (XmlException) { }
+        return default;
     }
     private static SvgParseOptions Options(TextEngine text) => new()
     {
@@ -48,7 +93,8 @@ internal sealed class SvgImage(SvgDocument drawing) : PageSvg
     };
     private SvgRenderOptions? _options;
     private (SvgDocument Art, Filter? Effect)[]? _layers;
-    internal override Size IntrinsicSize => drawing.IntrinsicSize;
+    internal override Size IntrinsicSize => intrinsicSize;
+    internal override Size AspectRatioSize => aspectRatioSize;
     private int _missing;
     internal override int MissingReferences => _missing;
     private DisplayList? _recording;

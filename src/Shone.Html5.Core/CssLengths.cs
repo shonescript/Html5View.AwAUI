@@ -56,7 +56,7 @@ internal sealed partial class CssCascade
         {
             if (key is not (Property.FontSize or Property.LineHeight) &&
                 (clamp || min || max || key is not (Property.Width or Property.Height or >= Property.MinWidth and <= Property.MaxHeight
-                    or >= Property.Top and <= Property.Left))) return false;
+                    or >= Property.Top and <= Property.Left or Property.TextIndent or Property.Vertical))) return false;
         }
         var formula = new Formula(main, low, high, clamp, min, max);
         if (main.Container != 0 || low.Container != 0 || high.Container != 0) UsesContainers = _usesViewport = true;
@@ -162,7 +162,7 @@ internal sealed partial class CssCascade
             if (formula.Minimum) px = Math.Min(px, Eval(formula.Max));
             if (formula.Maximum) px = Math.Max(px, Eval(formula.Max));
             if (formula.Clamp) px = Math.Max(Eval(formula.Min), Math.Min(px, Eval(formula.Max)));
-            if (value.Key is not (>= Property.MarginTop and <= Property.MarginLeft or >= Property.Top and <= Property.Left))
+            if (value.Key is not (>= Property.MarginTop and <= Property.MarginLeft or >= Property.Top and <= Property.Left or Property.TextIndent or Property.Vertical))
                 px = Math.Max(0, px);
         }
         else

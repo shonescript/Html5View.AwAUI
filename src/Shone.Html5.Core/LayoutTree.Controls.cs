@@ -26,7 +26,7 @@ internal sealed partial class LayoutTree
         {
             var style = _boxes[id].Style;
             float top = Bounds(id).Y + style.PaddingTop;
-            int row = (int)MathF.Floor((click.Value.Y - top) / Math.Max(16, style.LineHeight));
+            int row = (int)MathF.Floor((click.Value.Y - top) / SelectRowHeight(style));
             if (row < 0 || row >= rows) return false;
             next = start + row;
         }
@@ -101,7 +101,7 @@ internal sealed partial class LayoutTree
         int rows = SelectRows(id);
         if (rows <= 1 || options.Count <= rows || _dom.Disabled(id)) return false;
         int first = Math.Clamp(_selectStart.GetValueOrDefault(id), 0, options.Count - rows);
-        float lines = pages ? delta * rows : delta / Math.Max(16, _boxes[id].Style.LineHeight);
+        float lines = pages ? delta * rows : delta / SelectRowHeight(_boxes[id].Style);
         int next = (int)Math.Clamp(first + Math.Sign(delta) * Math.Max(1, MathF.Round(Math.Abs(lines))), 0, options.Count - rows);
         return SetChoiceStart(id, next);
     }
@@ -117,6 +117,8 @@ internal sealed partial class LayoutTree
 
     private int SelectRows(int id) => int.TryParse(_dom.Attribute(id,"size"),out int size) && size>0
         ? Math.Min(1024,size) : _dom.Attribute(id,"multiple")!=null ? 4 : 1;
+
+    private static float SelectRowHeight(BoxStyle style) => Math.Max(style.LineHeight + 3.4f, style.FontSize * 1.45f);
 
     private string OptionLabel(int option) => _dom.Attribute(option,"label") ?? _dom.TextContent(option).Trim();
 
@@ -151,7 +153,8 @@ internal sealed partial class LayoutTree
                 _selectStart[id] = visibleRows <= 1 ? 0 : Math.Min(start, Math.Max(0, options.Count - visibleRows));
             }
             width ??= MathF.Ceiling(longest)+24;
-            height ??= SelectRows(id)*Math.Max(16,s.LineHeight)+4;
+            int selectRows = SelectRows(id);
+            height ??= selectRows == 1 ? Math.Max(s.LineHeight, s.FontSize * 1.26f) : selectRows * SelectRowHeight(s);
             return;
         }
         if (tag == "progress") { width ??= 10*s.FontSize; height ??= s.FontSize; return; }
@@ -166,15 +169,15 @@ internal sealed partial class LayoutTree
                 case "file": width ??= 16*s.FontSize; break;
                 case "button": case "submit": case "reset":
                     width ??= ChoiceLabel(id,ButtonText(id),s).Width+16;
-                    height ??= s.LineHeight+6;
+                    height ??= s.LineHeight;
                     return;
             }
         }
         bool multiline = tag == "textarea";
         float columns = Dimension(id, multiline ? "cols" : "size") is > 0 and var count ? count : 20;
         float rows = Dimension(id, "rows") is > 0 and var lines ? lines : 2;
-        width ??= Dimension(id, "width") ?? Math.Min(1000000, columns * s.FontSize * .5f + 8);
-        height ??= Dimension(id, "height") ?? (multiline ? Math.Min(1000000, rows * s.LineHeight) : Math.Max(20, s.LineHeight));
+        width ??= Dimension(id, "width") ?? Math.Min(1000000, columns * s.FontSize * (multiline ? .6f : .615f) + 8);
+        height ??= Dimension(id, "height") ?? Math.Min(1000000, (multiline ? rows : 1) * s.LineHeight);
     }
 
     private string ButtonText(int id) => _dom.FormValue(id) is { Length: > 0 } value ? value :
@@ -244,7 +247,7 @@ internal sealed partial class LayoutTree
             case "select":
                 int rows=SelectRows(id),chosen=_dom.SelectedOption(id),index=0;
                 bool multiple=_dom.Attribute(id,"multiple")!=null;
-                float line=rows==1?h:Math.Max(16,style.LineHeight);
+                float line=rows==1?h:SelectRowHeight(style);
                 if (!_visibleOptions.TryGetValue(id, out var options)) return true;
                 int total = options.Count;
                 int first = rows == 1 ? 0 : Math.Clamp(_selectStart.GetValueOrDefault(id), 0, Math.Max(0, total - rows));

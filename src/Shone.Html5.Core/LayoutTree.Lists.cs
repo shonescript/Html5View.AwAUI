@@ -33,7 +33,7 @@ internal sealed partial class LayoutTree
         if (!_markerCache.TryGetValue(key, out var layout))
         {
             if (_markerCache.Count >= 512) _markerCache.Clear();
-            layout = _text.CreateLayout(open ? "▼ Details" : "▶ Details", Formatting(style with { WhiteSpace = WhiteSpace.NoWrap }), 1_000_000);
+            layout = _text.CreateLayout(open ? "▼ Details" : "▶ Details", Formatting(style with { WhiteSpace = WhiteSpace.NoWrap, TextIndent = default }), 1_000_000);
             _markerCache.Add(key, layout);
             _paragraphs++;
         }
@@ -114,7 +114,7 @@ internal sealed partial class LayoutTree
         if (!_markerCache.TryGetValue(key, out var layout))
         {
             if (_markerCache.Count >= 512) _markerCache.Clear();
-            var format = Formatting(style with { WhiteSpace = WhiteSpace.NoWrap });
+            var format = Formatting(style with { WhiteSpace = WhiteSpace.NoWrap, TextIndent = default });
             layout = _text.CreateLayout(MarkerLabel(style.Marker, number), format, 1_000_000);
             _paragraphs++;
             _markerCache.Add(key, layout);

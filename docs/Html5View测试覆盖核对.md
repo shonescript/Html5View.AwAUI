@@ -52,7 +52,8 @@
 
 - JS 页面脚本预算统一调整为 8 MiB 源码、4,194,304 AST 节点、512 层可捕获调用栈、20M 指令和 768 MiB 跟踪分配。该调整只改变有界上限，不能把历史 `ScriptErrors` 站点直接记为 Passed。
 - CSS 选择器预算调整为 1,048,576，变量环境调整为 2,048 项，浮动排除保留独立预算的安全降级。`backdrop-filter` 已按 v0.8 批准的有界层路径接入，后端不支持场景保留安全退化语义。
-- SiteCompare LiveHost 已接通脚本导航和可信导航文档替换，并把并发资源统计改为原子汇总。外链模块图、动态 `import()` 和有界 import maps 已接入。WOFF1、Storage、传统 performance timing、`Document.hasFocus()`、`HTMLScriptElement` 和 XHR `withCredentials` 维持已实现状态。
+- SiteCompare LiveHost 已接通脚本导航和可信导航文档替换，并把并发资源统计改为原子汇总。默认 `CompleteNavigation` 继续保持惰性文档，只有宿主显式调用 `CompleteTrustedNavigation` 才继承可信脚本与资源策略。外链模块图、动态 `import()`、内联模块和有界 import maps 已接入。WOFF1、Storage、传统 performance timing、`Document.hasFocus()`、`HTMLScriptElement` 和 XHR `withCredentials` 维持已实现状态。
+- DOM 边界保护已补齐 `activeElement`、`elementFromPoint`、动态 `instanceof` 右值、`customElements.define` 原型和 iframe 命名属性构造器检查，仍需最终覆盖核对产生断言证据。GIF 播放已区分无 loop 扩展的一次播放与显式无限循环，并修复 parser lifecycle 重复排队导致的 `NeedsFrame` 残留。
 - `H-0227` 的 import-map 行为在最终 Jaunt 等价断言执行前仍保持 Pending。V8/ClearScript/ShoneJs 命名条目须在 Jaunt 上完成同输入、操作和断言后才能改为 `JauntReplacement`。当前 34 条 JauntReplacement 和其余 Pending 均未因本阶段编译通过而提升。
 
 ## ShoneHtml.Tests 文件清单

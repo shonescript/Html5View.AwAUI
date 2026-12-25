@@ -17,7 +17,7 @@ internal static class Program
         string? listPath = null, baselineDirectory = null;
         bool dumpHtml = false;
         string? evaluate = null;
-        bool setAddress = false, live = false;
+        bool setAddress = false, live = false, realFonts = false;
         string output = Path.Combine(Environment.CurrentDirectory, "artifacts", "sitecompare");
         int width = 1280, height = 900;
         for (int i = 0; i < args.Length; i++)
@@ -34,6 +34,7 @@ internal static class Program
                 case "--eval": evaluate = Value(); break;
                 case "--set-address": setAddress = true; break;
                 case "--live": live = true; break;
+                case "--real-fonts": realFonts = true; break;
                 case "--help": Usage(); return 0;
                 default: Console.Error.WriteLine($"Unknown option {args[i]}."); Usage(); return 2;
             }
@@ -48,6 +49,7 @@ internal static class Program
         using var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
         var results = new List<SiteResult>(sites.Length);
+        AwAUI.Text.TextEngine? textEngine = realFonts ? StaticPageRenderer.CreateTextEngine() : null;
         foreach (Site site in sites)
         {
             var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -84,7 +86,7 @@ internal static class Program
                     (rendered, evaluation) = StaticPageRenderer.RenderLive(html, width, height,
                         doc => host.Configure(doc, doc.Address ?? page.Address, doc.Referrer),
                         doc => host.Pump(doc, CancellationToken.None),
-                        evaluate, doc => doc.ScriptError += (_, failure) => errors.Add(failure.GetBaseException().Message));
+                        evaluate, doc => doc.ScriptError += (_, failure) => errors.Add(failure.GetBaseException().Message), textEngine);
                     resourceRequests = host.Requests;
                     resourceBytes = host.Bytes;
                     scriptErrors = errors.Count == 0 ? null : string.Join(" | ", errors.Take(8));
@@ -116,7 +118,7 @@ internal static class Program
                         htmlPath = Path.Combine(output, key + ".html");
                         await File.WriteAllTextAsync(htmlPath, html);
                     }
-                    rendered = StaticPageRenderer.Render(html, width, height, out evaluation, evaluate, setAddress ? site.Url : null);
+                    rendered = StaticPageRenderer.Render(html, width, height, out evaluation, evaluate, setAddress ? site.Url : null, textEngine);
                     (image, diffImage, difference) = await SaveRenderAsync(site.Name, rendered, width, height, baselineDirectory, output);
                     status = difference is null && baselineDirectory is not null ? "baseline-missing" : "rendered-static-html";
                 }
@@ -143,9 +145,10 @@ internal static class Program
         {
             createdUtc = DateTimeOffset.UtcNow,
             viewport = new { width, height },
-            mode = live
+            mode = (live
                 ? "Live host network: redirects, cookies, browser UA, charset detection, external scripts, stylesheets, images and fonts."
-                : "static HTML source only. Scripts, redirects, cookies and external subresources are not executed or loaded.",
+                : "static HTML source only. Scripts, redirects, cookies and external subresources are not executed or loaded.")
+                + (realFonts ? " Real system fonts via AwAUI.Text.DefaultTextEngine." : " TestTextEngine placeholder glyphs."),
             browserBaselineDirectory = baselineDirectory,
             sites = results
         }, new JsonSerializerOptions { WriteIndented = true }));
@@ -180,5 +183,5 @@ internal static class Program
         return name.Length is > 0 and <= 80 ? name : "site";
     }
 
-    private static void Usage() => Console.WriteLine("Usage: Shone.Html5View.SiteCompare --sites sites.json [--baseline-dir browser-ppm-directory] [--output directory] [--width px] [--height px] [--dump-html] [--eval expression] [--set-address] [--live]");
+    private static void Usage() => Console.WriteLine("Usage: Shone.Html5View.SiteCompare --sites sites.json [--baseline-dir browser-ppm-directory] [--output directory] [--width px] [--height px] [--dump-html] [--eval expression] [--set-address] [--live] [--real-fonts]");
 }

@@ -6,6 +6,15 @@ internal sealed partial class CssCascade
 {
     internal static string? GetProperty(string? cssText, string name) => GetProperty(cssText, name, out _);
 
+    private static bool SameProperty(ReadOnlySpan<char> key, string name)
+    {
+        if (VariableName(name)) return key.Equals(name, StringComparison.Ordinal);
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        return key.Equals(name, comparison) ||
+            name.Equals("overflow-wrap", comparison) && key.Equals("word-wrap", comparison) ||
+            name.Equals("word-wrap", comparison) && key.Equals("overflow-wrap", comparison);
+    }
+
     internal static string? GetProperty(string? cssText, string name, out bool important)
     {
         important = false;
@@ -17,7 +26,7 @@ internal sealed partial class CssCascade
         string? found = null;
         while (Next(ref css, out var key, out var value))
         {
-            if (!key.Equals(name, VariableName(name) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)) continue;
+            if (!SameProperty(key, name)) continue;
             bool priority = StripPriority(ref value);
             if ((value.IsEmpty && !VariableName(name)) || (important && !priority)) continue;
             found = value.ToString();
@@ -37,6 +46,7 @@ internal sealed partial class CssCascade
         {
             if (value.IsEmpty && !VariableName(key)) continue;
             string name = VariableName(key) ? key.ToString() : key.ToString().ToLowerInvariant();
+            if (name == "word-wrap") name = "overflow-wrap";
             if (seen.Add(name)) names.Add(name);
         }
         return names.ToArray();
@@ -66,7 +76,7 @@ internal sealed partial class CssCascade
         bool replaced = false;
         while (Next(ref css, out var key, out var old))
         {
-            if (key.Equals(name, VariableName(name) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+            if (SameProperty(key, name))
             {
                 if (!replacement.IsEmpty && !replaced)
                 {
@@ -117,6 +127,7 @@ internal sealed partial class CssCascade
         Span<char> key = stackalloc char[32];
         int n = name.AsSpan().ToLowerInvariant(key);
         if (n <= 0 || key[..n] is not ("float" or "clear" or "position" or "inset" or "left" or "right" or "top" or "bottom" or
+            "word-break" or "word-wrap" or "overflow-wrap" or "resize" or
             "columns" or "column-count" or "column-width" or "column-fill" or "column-span" or "break-before" or "break-after" or "break-inside")) return true;
         StripPriority(ref text);
         Span<char> value = stackalloc char[512];
@@ -125,7 +136,7 @@ internal sealed partial class CssCascade
         Span<Declaration> values = stackalloc Declaration[(int)Property.Count];
         values.Clear();
         ParseDeclaration(key[..n], value[..size], 0, values);
-        foreach (ref readonly var slot in values[(int)Property.Float..]) if (slot.Rank != 0) return true;
+        foreach (ref readonly var slot in values) if (slot.Rank != 0) return true;
         return false;
     }
 

@@ -481,18 +481,22 @@ internal sealed partial class PageScript
             }
             get timeout(){return this._timeout??0}
             set timeout(value){
-              const ms=Number(value);
-              if(!Number.isFinite(ms)||ms<0||ms>2147483647)throw new RangeError('Invalid timeout');
-              this._timeout=Math.floor(ms);
+              // XHR uses Web IDL unsigned long (including modulo conversion and NaN → 0).
+              this._timeout=(+value)>>>0;
               if(this._sent)this._armTimeout();
             }
             _armTimeout(){
               host.clearInternalTask(this._timer|0);
               const c=this._controller;
-              if(this.timeout)this._timer=timer(host.internalTask,()=>{
+              if(!this.timeout)return;
+              // The task queue accepts signed delays. Split long deadlines without
+              // restarting the timeout when the page changes it after send().
+              const remaining=Math.max(0,Math.ceil(this.timeout-(host.now()-this._started)));
+              this._timer=timer(host.internalTask,()=>{
                 if(!this._active(c))return;
+                if(host.now()-this._started<this.timeout){this._armTimeout();return}
                 c.abort();this._finish(c,'timeout');
-              },Math.max(0,this.timeout-(host.now()-this._started)),[]);
+              },Math.min(2147483647,remaining),[]);
             }
             get withCredentials(){return this._withCredentials}
             set withCredentials(value){

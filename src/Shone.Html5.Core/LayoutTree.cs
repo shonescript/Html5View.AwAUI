@@ -32,6 +32,7 @@ internal sealed partial class LayoutTree
     private CssCascade _css;
     private readonly Dictionary<int,CssCascade> _scopes = [];
     private bool _usesFilters;
+    internal bool UsesBackdrop { get; private set; }
     // Node numbers belong to the shared DOM arena. A small secondary document
     // may start at a large index. Allocate only pages actually used by it.
     private struct BoxStore
@@ -507,6 +508,7 @@ internal sealed partial class LayoutTree
         after = TransitionStyle(id, source, after, entering && source.Display != BoxDisplay.None);
         after = ApplyWebEffect(id, after);
         _usesFilters |= after.Filter != null || after.BackdropFilter != null;
+        UsesBackdrop |= after.BackdropFilter != null;
         descend |= variablesChanged;
         if (descend && _dom.IsSvg(id) && _vectors.Remove(id)) ChangedPixels(id);
         if (box.Measured && after.Flow?.Edges is { } edges)
@@ -628,6 +630,8 @@ internal sealed partial class LayoutTree
             before.TextShadow != after.TextShadow || before.Invisible != after.Invisible || before.IgnorePointer != after.IgnorePointer || before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
             before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.FontWeight != after.FontWeight || before.FontList != after.FontList ||
             before.LetterSpacing != after.LetterSpacing || before.WordSpacing != after.WordSpacing ||
+            before.WordBreak != after.WordBreak || before.OverflowWrap != after.OverflowWrap || before.TextIndent != after.TextIndent ||
+            before.VerticalOffset != after.VerticalOffset || before.Resize != after.Resize ||
             before.FontStyle != after.FontStyle || before.Family != after.Family || before.WhiteSpace != after.WhiteSpace || before.Marker != after.Marker ||
             before.Align != after.Align || before.Vertical != after.Vertical || before.CaptionBelow != after.CaptionBelow ||
             before.Collapse != after.Collapse || before.SpacingX != after.SpacingX || before.SpacingY != after.SpacingY;
@@ -669,6 +673,7 @@ internal sealed partial class LayoutTree
             RefreshFontSelection();
             _fixed.Clear();
             _usesFilters = false;
+            UsesBackdrop = false;
             _refreshVisible = true;
             Resolve(_documentRoot, true);
             Measure(_documentRoot, _viewport.Width, _viewport.Height);
@@ -1097,10 +1102,10 @@ internal sealed partial class LayoutTree
     private static readonly string[] Arial = ["Arial"], Georgia = ["Georgia"], Tahoma = ["Tahoma"],
         TimesNewRoman = ["Times New Roman"], Verdana = ["Verdana"], CourierNew = ["Courier New"];
 
-    private static TextStyle Font(in BoxStyle s) => new()
+    private static TextStyle Font(in BoxStyle s, float baselineShift = 0) => new()
     {
         FontSize = s.FontSize, LineHeight = LineHeight.Pixels(s.LineHeight),
-        LetterSpacing = s.LetterSpacing, WordSpacing = s.WordSpacing,
+        LetterSpacing = s.LetterSpacing, WordSpacing = s.WordSpacing, BaselineShift = baselineShift,
         FontWeight = new FontWeight(Math.Clamp(s.FontWeight, 1, 1000)), FontStyle = s.FontStyle,
         FontFamilies = s.FontList?.Names ?? s.Family switch
         {
@@ -1118,13 +1123,25 @@ internal sealed partial class LayoutTree
     private ParagraphStyle? _lastFormat;
     private BoxStyle _lastStyle;
 
+    private static bool SameParagraph(in BoxStyle a, in BoxStyle b) =>
+        a.WhiteSpace == b.WhiteSpace && a.Align == b.Align && a.WordBreak == b.WordBreak &&
+        a.OverflowWrap == b.OverflowWrap && a.TextIndent == b.TextIndent && SameFont(a, b);
+
     private ParagraphStyle Formatting(in BoxStyle style)
     {
-        if (_lastFormat != null && style.WhiteSpace == _lastStyle.WhiteSpace && style.Align == _lastStyle.Align && SameFont(style, _lastStyle)) return _lastFormat;
+        if (_lastFormat != null && SameParagraph(style, _lastStyle)) return _lastFormat;
         _lastStyle = style;
         return _lastFormat = new ParagraphStyle
         {
-            TextStyle = Font(style), LineHeight = LineHeight.Pixels(style.LineHeight), WhiteSpace = style.WhiteSpace, TextAlign = style.Align
+            TextStyle = Font(style), LineHeight = LineHeight.Pixels(style.LineHeight), WhiteSpace = style.WhiteSpace, TextAlign = style.Align,
+            WordBreak = style.WordBreak switch
+            {
+                CssWordBreak.BreakAll => WordBreak.BreakAll, CssWordBreak.KeepAll => WordBreak.KeepAll, _ => WordBreak.Normal
+            },
+            // Legacy word-break: break-word forces anywhere without changing the computed overflow-wrap.
+            OverflowWrap = style.WordBreak == CssWordBreak.BreakWord ? OverflowWrap.Anywhere : style.OverflowWrap,
+            TextIndent = style.TextIndent.Unit == SizeUnit.Pixels ? style.TextIndent.Value : style.TextIndent.Offset,
+            TextIndentPercent = style.TextIndent.Unit == SizeUnit.Fraction ? style.TextIndent.Value : 0
         };
     }
 
@@ -1146,8 +1163,7 @@ internal sealed partial class LayoutTree
         {
             string text = _dom.TextContent(first);
             if (OnlyCollapsible(text, root.WhiteSpace)) return null;
-            if (_probes.TryGetValue(first, out var probe) && probe.Text == text &&
-                probe.Style.WhiteSpace == root.WhiteSpace && probe.Style.Align == root.Align && SameFont(probe.Style, root))
+            if (_probes.TryGetValue(first, out var probe) && probe.Text == text && SameParagraph(probe.Style, root))
             {
                 probe.Layout.Layout(width);
                 return SingleText(owner, first, slot, probe.Layout);
@@ -1188,17 +1204,60 @@ internal sealed partial class LayoutTree
     private RunScratch? _runScratch;
     private ParagraphBuilder? _builder;
 
+    private float InlineShift(in BoxStyle style, in BoxStyle parent, bool placeholder = false)
+    {
+        // Match the conventional UA offsets against the parent em. Positive values raise the baseline.
+        switch (style.Vertical)
+        {
+            case CellAlign.Sub: return -(parent.FontSize / 5 + 1);
+            case CellAlign.Super: return parent.FontSize / 3 + 1;
+            case CellAlign.Length: return style.VerticalOffset.Resolve(style.LineHeight) ?? 0;
+            case CellAlign.Baseline: return 0;
+        }
+        if (placeholder) return 0; // the formatter aligns atomic boxes against the actual line
+        var (above, below, _) = Metrics(style);
+        var (parentAbove, parentBelow, xHeight) = Metrics(parent);
+        float leading = (style.LineHeight - above - below) / 2;
+        float parentLeading = (parent.LineHeight - parentAbove - parentBelow) / 2;
+        return style.Vertical switch
+        {
+            CellAlign.Middle => (xHeight - above + below) / 2,
+            CellAlign.TextTop => parentAbove - above - leading,
+            CellAlign.TextBottom => below + leading - parentBelow,
+            CellAlign.Top => parentAbove + parentLeading - above - leading,
+            CellAlign.Bottom => below + leading - parentBelow - parentLeading,
+            _ => 0
+        };
+
+        (float Above, float Below, float XHeight) Metrics(in BoxStyle s)
+        {
+            var font = Font(s);
+            var names = font.FontFamilies.Count == 0 ? _text.DefaultFontFamilies : font.FontFamilies;
+            var metrics = _text.Fonts.Match(new FontQuery(names, font.FontWeight, font.FontStyle))?.Metrics ?? default;
+            float scale = metrics.GetScale(s.FontSize);
+            if (scale == 0) return (.8f * s.FontSize, .2f * s.FontSize, .5f * s.FontSize);
+            return (metrics.Ascender * scale, -metrics.Descender * scale,
+                metrics.XHeight > 0 ? metrics.XHeight * scale : .5f * s.FontSize);
+        }
+    }
+
     private Paragraph? BuildRuns(int owner, int first, int end, float width, float height, int slot)
     {
         var root = _boxes[owner].Style;
         WhiteSpace? mode = null;
+        CssWordBreak? wordBreak = null;
+        OverflowWrap? overflowWrap = null;
         bool mixed = false, afterSpace = true;
         for (int i = first; i != end && !mixed; i = _dom.FlatNext(i)) CollectMode(i);
         // AwAUI has a paragraph-wide white-space setting. Hand it the original, unmodified runs
         // for uniform paragraphs; only mixed paragraphs need local collapse before shaping.
         var space = !mixed ? mode ?? root.WhiteSpace :
             root.WhiteSpace is WhiteSpace.Pre or WhiteSpace.NoWrap ? WhiteSpace.Pre : WhiteSpace.PreWrap;
-        var formatting = Formatting(root with { WhiteSpace = space });
+        var formatting = Formatting(root with
+        {
+            WhiteSpace = space, WordBreak = mixed ? root.WordBreak : wordBreak ?? root.WordBreak,
+            OverflowWrap = mixed ? root.OverflowWrap : overflowWrap ?? root.OverflowWrap
+        });
         var builder = _builder;
         _builder = null; // measuring an inline-block may recursively build another paragraph
         if (builder == null) builder = _text.CreateParagraphBuilder(formatting);
@@ -1215,7 +1274,7 @@ internal sealed partial class LayoutTree
         float inkOverflow = 0;
         int offset = 0;
         bool content = false;
-        for (int i = first; i != end; i = _dom.FlatNext(i)) AppendInline(i);
+        for (int i = first; i != end; i = _dom.FlatNext(i)) AppendInline(i, owner, 0);
         if (!content && objects.Count == 0)
         {
             ReleaseScratch();
@@ -1269,22 +1328,21 @@ internal sealed partial class LayoutTree
         {
             ref readonly var style = ref _boxes[node].Style;
             if (style.Display == BoxDisplay.None) return;
-            if (_dom.Tag(node) == "#text")
-            {
-                mode ??= style.WhiteSpace;
-                mixed = mode != style.WhiteSpace;
-            }
-            else if (style.Display < BoxDisplay.Block &&
+            if (_dom.Tag(node) == "#text" || style.Display < BoxDisplay.Block &&
                 (CascadeAt(node).PseudoContent(node, true) is { Length: > 0 } || CascadeAt(node).PseudoContent(node, false) is { Length: > 0 }))
             {
                 mode ??= style.WhiteSpace;
                 mixed = mode != style.WhiteSpace;
+                wordBreak ??= style.WordBreak;
+                overflowWrap ??= style.OverflowWrap;
+                if (wordBreak != style.WordBreak) wordBreak = root.WordBreak;
+                if (overflowWrap != style.OverflowWrap) overflowWrap = root.OverflowWrap;
             }
             else if (style.Display is not (BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex))
                 for (int c = _dom.FlatFirst(node); c >= 0 && !mixed; c = _dom.FlatNext(c)) CollectMode(c);
         }
 
-        void AppendInline(int node)
+        void AppendInline(int node, int parent, float shift)
         {
             ref var b = ref _boxes[node];
             if (b.Style.Display == BoxDisplay.None) return;
@@ -1302,7 +1360,14 @@ internal sealed partial class LayoutTree
                 float objectWidth = b.Style.Display is BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex
                     ? ShrinkToFit(node, width) : width;
                 Measure(node, objectWidth, height);
-                builder.AddPlaceholder(new PlaceholderStyle(b.Local.Width, b.Local.Height));
+                var alignment = b.Style.Vertical switch
+                {
+                    CellAlign.Middle => PlaceholderAlignment.Middle, CellAlign.Top => PlaceholderAlignment.Top,
+                    CellAlign.Bottom => PlaceholderAlignment.Bottom, CellAlign.TextTop => PlaceholderAlignment.TextTop,
+                    CellAlign.TextBottom => PlaceholderAlignment.TextBottom, _ => PlaceholderAlignment.Baseline
+                };
+                shift += InlineShift(b.Style, _boxes[parent].Style, placeholder: true);
+                builder.AddPlaceholder(new PlaceholderStyle(b.Local.Width, b.Local.Height, alignment, float.NaN, shift));
                 objects.Add(node);
                 afterSpace = false;
                 offset++;
@@ -1312,15 +1377,16 @@ internal sealed partial class LayoutTree
             inkOverflow = Math.Max(inkOverflow, EffectOverflow(b.Style));
             int range = ranges.Count;
             ranges.Add(default);
-            AppendGenerated(node, true);
+            shift += InlineShift(b.Style, _boxes[parent].Style);
+            AppendGenerated(node, true, shift);
             if (tag is "#text" or "br")
             {
                 string value = tag == "br" ? "\u2028" : _dom.TextContent(node);
                 if (value.Length != 0)
                 {
                     if (!content) content = !OnlyCollapsible(value, b.Style.WhiteSpace);
-                    bool push = !SameFont(root, b.Style);
-                    if (push) builder.PushStyle(Font(b.Style));
+                    bool push = shift != 0 || !SameFont(root, b.Style);
+                    if (push) builder.PushStyle(Font(b.Style, shift));
                     int[]? offsets = null;
                     if (mixed) offsets = AddMixedText(builder, value, b.Style.WhiteSpace, ref afterSpace);
                     else builder.AddText(value);
@@ -1335,12 +1401,12 @@ internal sealed partial class LayoutTree
                     }
                 }
             }
-            else for (int c = _dom.FlatFirst(node); c >= 0; c = _dom.FlatNext(c)) AppendInline(c);
-            AppendGenerated(node, false);
+            else for (int c = _dom.FlatFirst(node); c >= 0; c = _dom.FlatNext(c)) AppendInline(c, node, shift);
+            AppendGenerated(node, false, shift);
             ranges[range] = (node, start, offset);
         }
 
-        void AppendGenerated(int node, bool before)
+        void AppendGenerated(int node, bool before, float shift)
         {
             if (_boxes[node].Style.Display >= BoxDisplay.Block) return;
             var cascade = CascadeAt(node);
@@ -1351,8 +1417,9 @@ internal sealed partial class LayoutTree
                 throw new InvalidOperationException("Generated pseudo-text layout budget exceeded.");
             _pseudoTextWork += value.Length;
             int start = offset;
-            bool push = !SameFont(root, style);
-            if (push) builder.PushStyle(Font(style));
+            shift += InlineShift(style, _boxes[node].Style);
+            bool push = shift != 0 || !SameFont(root, style);
+            if (push) builder.PushStyle(Font(style, shift));
             if (mixed) AddMixedText(builder, value, style.WhiteSpace, ref afterSpace);
             else builder.AddText(value);
             if (push) builder.Pop();

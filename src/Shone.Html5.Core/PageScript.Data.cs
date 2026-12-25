@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 using Jaunt;
 
 namespace Shone.Html5;
@@ -11,6 +12,7 @@ internal sealed partial class PageScript
 
     private void BindBinary(JsEngine engine)
     {
+        engine.SetFunction<string, bool, JsValue>("__page_base64", Base64String);
         // Keep bridge strings below Jaunt's per-string cap, even for a multi-MiB response.
         engine.SetFunction<int, string>("__page_bodyChunk", index =>
         {
@@ -64,7 +66,47 @@ internal sealed partial class PageScript
         });
     }
 
+    // The page realm permits 8 Mi UTF-16 code units per string. Check expansion before
+    // allocating bridge buffers. Undefined signals a budget limit, null a malformed input.
+    private static JsValue Base64String(string input, bool encode)
+    {
+        const int maxLength = 8 * 1024 * 1024;
+        if (input.Length > (encode ? maxLength / 4 * 3 : maxLength)) return default;
+        if (encode)
+        {
+            foreach (char c in input)
+                if (c > byte.MaxValue) return JsValue.Null;
+            return Convert.ToBase64String(Encoding.Latin1.GetBytes(input));
+        }
+
+        // Forgiving Base64 permits ASCII whitespace and omitted padding, but a supplied
+        // '=' must be part of a correctly padded, complete final quartet.
+        var chars = new char[input.Length + 2];
+        int count = 0;
+        foreach (char c in input)
+            if (c is not ('\t' or '\n' or '\f' or '\r' or ' ')) chars[count++] = c;
+        if (count % 4 != 0)
+        {
+            if (count % 4 == 1 || chars[count - 1] == '=') return JsValue.Null;
+            while (count % 4 != 0) chars[count++] = '=';
+        }
+        var bytes = new byte[count / 4 * 3];
+        if (!Convert.TryFromBase64Chars(chars.AsSpan(0, count), bytes, out int length)) return JsValue.Null;
+        return Encoding.Latin1.GetString(bytes, 0, length);
+    }
+
     private const string DataBindings = """
+          function convertBase64(input,encode,count){
+            if(!count)throw new TypeError('Expected a string');
+            const value=host.base64(semanticString(input),encode);
+            if(value===undefined)throw new RangeError('Base64 string limit exceeded');
+            if(value===null)throw new DOMException('Invalid character in Base64 operation','InvalidCharacterError');
+            return value;
+          }
+          Object.assign(globalThis,{
+            btoa(value){return convertBase64(value,true,arguments.length)},
+            atob(value){return convertBase64(value,false,arguments.length)}
+          });
           function byteView(input){
             if(input instanceof ArrayBuffer)return new Uint8Array(input);
             if(ArrayBuffer.isView(input))return new Uint8Array(input.buffer,input.byteOffset,input.byteLength);

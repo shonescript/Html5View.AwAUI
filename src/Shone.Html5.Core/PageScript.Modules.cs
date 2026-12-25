@@ -283,6 +283,14 @@ internal sealed partial class PageScript
             complete(null, new OperationCanceledException("Dynamic module import was cancelled.", cancellationToken));
             return;
         }
+        // Inline modules are already compiled in the page-owned resolver. The
+        // asynchronous resolver is also installed for external dynamic imports,
+        // so preserve the local module path before applying HTTP(S) URL policy.
+        if (_modules?.Resolve(specifier, referrerId) is { } local)
+        {
+            complete(local, null);
+            return;
+        }
         if (!TryResolveDynamicModuleAddress(specifier, referrerId, out Uri address))
         {
             complete(null, new InvalidOperationException($"Cannot resolve module '{specifier}'"));

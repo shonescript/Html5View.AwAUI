@@ -5,6 +5,7 @@ internal sealed partial class PageScript
     private const string TimingBindings = """
           // Keep insertion order internally. A named timestamp uses the last added
           // mark, while public entry lists sort by startTime and preserve ties.
+          const timingLimit=4096;
           let timings=[];
           const reservedTimes=new Set(('navigationStart unloadEventStart unloadEventEnd redirectStart redirectEnd '+
             'fetchStart domainLookupStart domainLookupEnd connectStart connectEnd secureConnectionStart requestStart '+
@@ -29,9 +30,100 @@ internal sealed partial class PageScript
             throw new DOMException('Unknown performance mark: '+name,'SyntaxError');
           }
           function recordTime(name,entryType,startTime,duration,detail){
-            if(timings.length>=4096||name.length>4096)throw new RangeError('Performance entry limit exceeded');
+            if(timings.length>=timingLimit||name.length>4096)throw new RangeError('Performance entry limit exceeded');
             const entry=Object.freeze({name,entryType,startTime,duration,detail:detail??null});
-            timings.push(entry);return entry;
+            timings.push(entry);
+            for(const state of timingObservers){
+              if(state.types.has(entryType))queueTimingEntry(state,entry);
+            }
+            return entry;
+          }
+          // Publish only the entry types for which this realm produces actual data.
+          const timingTypes=Object.freeze(['mark','measure']);
+          const timingObservers=new Set(), timingStates=new WeakMap(), timingLists=new WeakMap();
+          let timingDelivery=false;
+          function queueTimingEntry(state,entry){
+            if(!timingDelivery){
+              timer(host.internalTask,deliverTimings,0,[]);
+              timingDelivery=true;
+            }
+            if(state.entries.length<timingLimit)state.entries.push(entry);
+            else state.dropped++;
+          }
+          function takeTimings(state){
+            const entries=state.entries;
+            state.entries=[];
+            return entries;
+          }
+          function deliverTimings(){
+            timingDelivery=false;
+            for(const state of Array.from(timingObservers)){
+              if(!state.entries.length)continue;
+              const list=Object.create(PerformanceObserverEntryList.prototype);
+              timingLists.set(list,takeTimings(state).sort((a,b)=>a.startTime-b.startTime));
+              const droppedEntriesCount=state.dropped;
+              state.dropped=0;
+              try{state.callback.call(state.observer,list,state.observer,{droppedEntriesCount})}
+              catch(error){host.report(error)}
+            }
+          }
+          class PerformanceObserverEntryList {
+            constructor(){throw new TypeError('Illegal constructor')}
+            getEntries(){return timingLists.get(this).slice()}
+            getEntriesByType(type){
+              if(!arguments.length)throw new TypeError('Expected an entry type');
+              type=semanticString(type);
+              return timingLists.get(this).filter(entry=>entry.entryType===type);
+            }
+            getEntriesByName(name,type){
+              if(!arguments.length)throw new TypeError('Expected an entry name');
+              name=semanticString(name);
+              if(type!==undefined)type=semanticString(type);
+              return timingLists.get(this).filter(entry=>entry.name===name&&(type===undefined||entry.entryType===type));
+            }
+          }
+          class PerformanceObserver {
+            static get supportedEntryTypes(){return timingTypes}
+            constructor(callback){
+              if(typeof callback!=='function')throw new TypeError('Expected an observer callback');
+              timingStates.set(this,{observer:this,callback,mode:null,types:new Set(),entries:[],dropped:0});
+            }
+            observe(options){
+              const state=timingStates.get(this), {type,entryTypes,buffered}=options;
+              if((type===undefined)===(entryTypes===undefined))throw new TypeError('Specify either type or entryTypes');
+              const mode=type===undefined?'multiple':'single';
+              if(state.mode!==null&&state.mode!==mode)
+                throw new DOMException('Cannot change observation mode','InvalidModificationError');
+              let types,bufferType;
+              if(mode==='multiple'){
+                if(entryTypes===null||typeof entryTypes!=='object')throw new TypeError('Expected a sequence of entry types');
+                types=new Set();
+                for(const value of entryTypes){
+                  const name=semanticString(value);
+                  if(timingTypes.includes(name))types.add(name);
+                }
+                if(!types.size)return;
+              }else{
+                const name=semanticString(type);
+                if(!timingTypes.includes(name))return;
+                types=new Set(state.types);
+                types.add(name);
+                if(buffered)bufferType=name;
+              }
+              if(!timingObservers.has(state)&&timingObservers.size>=256)throw new RangeError('Performance observer limit exceeded');
+              if(bufferType)for(const entry of timings){
+                if(entry.entryType===bufferType)queueTimingEntry(state,entry);
+              }
+              state.mode=mode;
+              state.types=types;
+              timingObservers.add(state);
+            }
+            disconnect(){
+              const state=timingStates.get(this);
+              timingObservers.delete(state);
+              state.types.clear();state.entries=[];state.dropped=0;
+            }
+            takeRecords(){return takeTimings(timingStates.get(this))}
           }
           function timingList(receiver,name,type){
             timingReceiver(receiver);
@@ -93,6 +185,6 @@ internal sealed partial class PageScript
           });
           const pageNavigation=Object.freeze({type:0,redirectCount:0});
           const pagePerformance=new Performance();
-          Object.assign(globalThis,{Performance,performance:pagePerformance});
+          Object.assign(globalThis,{Performance,PerformanceObserver,PerformanceObserverEntryList,performance:pagePerformance});
         """;
 }

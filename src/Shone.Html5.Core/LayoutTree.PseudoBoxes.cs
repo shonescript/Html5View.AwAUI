@@ -55,6 +55,7 @@ internal sealed partial class LayoutTree
         if (pseudo.Style != style) _fullDamage = true;
         pseudo.InFlow = inFlow;
         pseudo.Style = style;
+        UsesBackdrop |= style.BackdropFilter != null;
     }
 
     private bool AdvancePseudoBoxes(double timestamp)
@@ -70,6 +71,7 @@ internal sealed partial class LayoutTree
             if (!playback.Done) _activePseudos++;
             changed |= next != box.Style;
             box.Style = next;
+            UsesBackdrop |= next.BackdropFilter != null;
         }
         return changed;
     }
@@ -158,10 +160,10 @@ internal sealed partial class LayoutTree
                 if (!shape.Rect.IsFinite || shape.Rect.IsEmpty) return;
                 dc.ClipRoundRect(shape);
             }
-        bool layer = s.Filter != null || s.BackdropFilter != null || s.Opacity < 1 || s.Mask != null;
+            if (s.BackdropFilter != null) PaintBackdropFilter(dc, s, rect, output);
+            bool layer = s.Filter != null || s.Opacity < 1 || s.Mask != null;
             if (layer) dc.PushLayer(new LayerOptions(s.Opacity, BlendMode.SrcOver,
                 s.Mask == null ? input : output, s.Mask == null ? s.Filter : null));
-            if (s.BackdropFilter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, input, s.BackdropFilter));
             if (s.Mask != null && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, input, s.Filter));
             var rounded = CssMotion.RoundBox(rect, s.Radius);
             if (s.Shadow.Enabled && s.Shadow.Effect?.Inset != true) PaintShadow(dc, rect, s);
@@ -176,7 +178,6 @@ internal sealed partial class LayoutTree
                 if (s.Filter != null) dc.PopLayer();
                 dc.FillRect(rect, new Paint(s.Mask.BrushFor(rect), BlendMode.DstIn));
             }
-            if (s.BackdropFilter != null) dc.PopLayer();
             if (layer) dc.PopLayer();
             _paintedBottom = float.PositiveInfinity;
         }
@@ -189,23 +190,54 @@ internal sealed partial class LayoutTree
         var shape = CssMotion.RoundBox(rect, style.Radius);
         Flush(dc);
         if (edges.Top == edges.Right && edges.Top == edges.Bottom && edges.Top == edges.Left &&
+            edges.TopStyle == edges.RightStyle && edges.TopStyle == edges.BottomStyle && edges.TopStyle == edges.LeftStyle &&
             edges.Ink == edges.RightInk && edges.Ink == edges.BottomInk && edges.Ink == edges.LeftInk)
         {
-            if (edges.Top > 0) dc.StrokeRoundRect(shape.Inflate(-edges.Top / 2), edges.Ink, new Stroke(edges.Top));
+            PaintRounded(shape, edges.Top, edges.Ink, edges.TopStyle);
             return;
         }
-        void Side(float width, Color color, Rect limit)
+        void Side(float width, Color color, byte borderStyle, Rect limit)
         {
-            if (width <= 0 || color.IsTransparent) return;
+            if (width <= 0 || color.IsTransparent || borderStyle == 0) return;
             dc.Save();
             dc.ClipRect(limit);
-            dc.StrokeRoundRect(shape.Inflate(-width / 2), color, new Stroke(width));
+            PaintRounded(shape, width, color, borderStyle);
             dc.Restore();
         }
         float w = rect.Width / 2, h = rect.Height / 2;
-        Side(edges.Top, edges.Ink, new(rect.X, rect.Y, rect.Width, h));
-        Side(edges.Bottom, edges.BottomInk, new(rect.X, rect.Y + h, rect.Width, h));
-        Side(edges.Left, edges.LeftInk, new(rect.X, rect.Y, w, rect.Height));
-        Side(edges.Right, edges.RightInk, new(rect.X + w, rect.Y, w, rect.Height));
+        Side(edges.Top, edges.Ink, edges.TopStyle, new(rect.X, rect.Y, rect.Width, h));
+        Side(edges.Bottom, edges.BottomInk, edges.BottomStyle, new(rect.X, rect.Y + h, rect.Width, h));
+        Side(edges.Left, edges.LeftInk, edges.LeftStyle, new(rect.X, rect.Y, w, rect.Height));
+        Side(edges.Right, edges.RightInk, edges.RightStyle, new(rect.X + w, rect.Y, w, rect.Height));
+
+        void PaintRounded(RoundRect path, float width, Color color, byte borderStyle)
+        {
+            if (width <= 0 || color.IsTransparent || borderStyle == 0) return;
+            if (borderStyle == 4 && width >= 3)
+            {
+                float line = width / 3;
+                dc.StrokeRoundRect(path.Inflate(-line / 2), color, new Stroke(line));
+                dc.StrokeRoundRect(path.Inflate(-width + line / 2), color, new Stroke(line));
+                return;
+            }
+            if (borderStyle is not (2 or 3) || borderStyle == 4)
+            {
+                dc.StrokeRoundRect(path.Inflate(-width / 2), color, new Stroke(width));
+                return;
+            }
+
+            float dash = borderStyle == 2 ? width * 3 : Math.Max(float.Epsilon, width * .01f);
+            float gap = borderStyle == 2 ? dash : Math.Max(float.Epsilon, width * 2 - dash);
+            double step = dash + gap;
+            double runs = Math.Ceiling(2 * ((double)rect.Width + rect.Height) / step);
+            if (!double.IsFinite(runs) || runs > 4096)
+            {
+                dc.StrokeRoundRect(path.Inflate(-width / 2), color, new Stroke(width));
+                return;
+            }
+            var cap = borderStyle == 3 ? StrokeCap.Round : StrokeCap.Butt;
+            var stroke = new Stroke(width, cap, StrokeJoin.Round, 4, [dash, gap]);
+            dc.StrokeRoundRect(path.Inflate(-width / 2), color, stroke);
+        }
     }
 }

@@ -57,7 +57,9 @@ internal sealed record FlowStyle
     internal bool AvoidBreak { get; init; }
     internal bool Columns => ColumnCount != 0 || ColumnWidth != 0;
 }
-internal enum CellAlign : byte { Baseline, Top, Middle, Bottom }
+internal enum CellAlign : byte { Baseline, Top, Middle, Bottom, TextTop, TextBottom, Sub, Super, Length }
+internal enum CssWordBreak : byte { Normal, BreakAll, KeepAll, BreakWord }
+internal enum CssResize : byte { None, Both, Horizontal, Vertical, Block, Inline }
 [Flags]
 internal enum AutoMargin : byte { None = 0, Top = 1, Right = 2, Bottom = 4, Left = 8 }
 
@@ -92,6 +94,9 @@ internal readonly record struct BoxStyle
     internal GenericFamily Family { get; init; }
     internal MarkerType Marker { get; init; }
     internal WhiteSpace WhiteSpace { get; init; }
+    internal CssWordBreak WordBreak { get; init; }
+    internal OverflowWrap OverflowWrap { get; init; }
+    internal BoxSize TextIndent { get; init; }
     internal TextDecorationLine Decoration { get; init; }
     internal TextDecorationStyle DecorationStyle { get; init; }
     internal float LetterSpacing { get; init; }
@@ -100,6 +105,8 @@ internal readonly record struct BoxStyle
     internal GridStyle? Grid { get; init; }
     internal TextAlign Align { get; init; }
     internal CellAlign Vertical { get; init; }
+    internal BoxSize VerticalOffset { get; init; }
+    internal CssResize Resize { get; init; }
     internal AutoMargin AutoMargins { get; init; }
     internal bool FixedTable { get; init; }
     internal bool Collapse { get; init; }
@@ -162,8 +169,7 @@ internal readonly record struct BoxStyle
     internal BoxSize Radius { get; init; }
     internal bool MatrixRequired => Motion?.Path != null || HasTransform && !Transform.IsTranslation;
     internal Filter? Filter { get; init; }
-    // AwAUI has no scene readback API. This is represented as a bounded layer
-    // effect and safely degrades to the element layer when sampling is unavailable.
+    // Sample the existing surface with DrawBackdrop before painting this box.
     internal Filter? BackdropFilter { get; init; }
     internal CssAnimation? Animation { get; init; }
     internal OverflowMode OverflowX { get; init; }
@@ -231,7 +237,7 @@ internal abstract class PageCanvas : IDisposable
     internal abstract byte[]? ExportPng(int id);
     internal abstract object GetStyle(int id, string name);
     internal abstract void SetStyle(int id, string name, object value);
-    internal const int MaxPixelsPerCall = 4096;
+    internal const int MaxPixelsPerCall = 16_777_216;
     internal abstract byte[]? Read(int id, int x, int y, int width, int height);
     internal abstract void Put(int id, int x, int y, int width, int height, ReadOnlySpan<byte> rgba, PixelRect dirty);
     internal abstract void Paint(int id, DrawingContext target, Rect bounds);

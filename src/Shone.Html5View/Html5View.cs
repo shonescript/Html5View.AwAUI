@@ -20,6 +20,7 @@ public sealed partial class Html5View : Component
     private Size _size;
     private float _zoom = 1;
     private bool _queued, _inFrame, _suppressClick;
+    private bool _drawViewport;
     private long? _dragPointer;
     private long? _scrollPointer;
     private float _scrollGrabOffset;
@@ -90,8 +91,8 @@ public sealed partial class Html5View : Component
         Id = "html5-viewport",
         Ref = _surface,
         Style = "display:block;width:100%;height:100%;flex:1 1 auto",
-        Draw = RecordScene == null ? null : DrawCalibration,
-        DrawTile = RecordScene == null ? DrawTile : null,
+        Draw = RecordScene != null ? DrawCalibration : _drawViewport ? DrawViewport : null,
+        DrawTile = RecordScene == null && !_drawViewport ? DrawTile : null,
         TileSize = 512,
         OnContentBoxChanged = (box, _) =>
         {
@@ -314,7 +315,15 @@ public sealed partial class Html5View : Component
             surface.CustomTextInputClient = _page.ActiveTextInputClient;
             UpdateScrollbar(_page, viewport);
             var damage = _page.ConsumeDamage();
-            if (zoomChanged) surface.InvalidatePaint();
+            // A backdrop can read adjacent tiles before they have been recorded. Keep
+            // a single ordered display list for these pages, without flattening to a bitmap.
+            if (_drawViewport != _page.Tree.UsesBackdrop)
+            {
+                _drawViewport = !_drawViewport;
+                InvalidateFromLayout();
+                surface.InvalidatePaint();
+            }
+            else if (zoomChanged || _drawViewport && !damage.IsEmpty) surface.InvalidatePaint();
             else if (!damage.IsEmpty) surface.InvalidatePaint(new Rect(surface.LastContentBox.X + damage.X * _zoom,
                 surface.LastContentBox.Y + damage.Y * _zoom, damage.Width * _zoom, damage.Height * _zoom));
         }
@@ -349,6 +358,8 @@ public sealed partial class Html5View : Component
         if (!ReferenceEquals(_page, Document)) _page?.Dispose();
         _page = null;
     }
+
+    private void DrawViewport(DrawingSurfacePaintContext frame) => DrawTile(frame, frame.ContentBox);
 
     private void DrawTile(DrawingSurfacePaintContext frame, Rect tile)
     {

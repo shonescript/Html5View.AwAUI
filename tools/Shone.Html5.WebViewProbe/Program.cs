@@ -31,6 +31,12 @@ internal static class Program
                 case "--output": SitesProbe.Output = Value(); break;
                 case "--wait-ms": SitesProbe.WaitMs = int.Parse(Value()); break;
                 case "--nav-timeout": SitesProbe.NavTimeoutMs = int.Parse(Value()); break;
+                case "--scroll-captures":
+                    string planPath = Value();
+                    string planJson = File.ReadAllText(planPath);
+                    SitesProbe.ScrollPlan = System.Text.Json.JsonSerializer.Deserialize<List<ScrollStep>>(planJson,
+                        new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? [];
+                    break;
             }
         }
         bool sitesMode = SitesProbe.ListPath is not null;

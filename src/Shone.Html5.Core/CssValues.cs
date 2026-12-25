@@ -8,11 +8,18 @@ namespace Shone.Html5;
 
 internal sealed partial class CssCascade
 {
+    internal static string ColorText(Color color)
+    {
+        static int Byte(float channel) => (int)Math.Clamp(channel * 255 + .5f, 0, 255);
+        string rgb = $"{Byte(color.R)}, {Byte(color.G)}, {Byte(color.B)}";
+        return color.IsOpaque ? $"rgb({rgb})" : FormattableString.Invariant($"rgba({rgb}, {color.A:0.######})");
+    }
+
     private enum Property : byte
     {
         Display, Width, Height, PaddingTop, PaddingRight, PaddingBottom, PaddingLeft,
         MarginTop, MarginRight, MarginBottom, MarginLeft, FontSize, LineHeight, Bold,
-        FontStyle, Family, WhiteSpace, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, BorderBox,
+        FontStyle, Family, WhiteSpace, WordBreak, OverflowWrap, TextIndent, Decoration, Marker, Foreground, Background, Opacity, Transform, Clip, BorderBox,
         FixedTable, Collapse, SpacingX, SpacingY, Vertical, Align, CaptionBelow, Grid, ContainerType, ContainerName, AspectRatio, SvgFill, SvgStroke, SvgStrokeWidth, Visibility, PointerEvents,
         Float, Clear, Position, Top, Right, Bottom, Left, ColumnCount, ColumnWidth, ColumnFill, ColumnSpan,
         BreakBefore, BreakAfter, BreakInside, MinWidth, MinHeight, MaxWidth, MaxHeight,
@@ -23,10 +30,10 @@ internal sealed partial class CssCascade
         OutlineColor, OutlineWidth, OutlineStyle, BorderRightColor, BorderBottomColor, BorderLeftColor, ClipPath,
         BackgroundX, BackgroundY, BackgroundRepeat, BackgroundSize, BorderRightStyle, BorderBottomStyle, BorderLeftStyle,
         OffsetPath, OffsetDistance, OffsetRotate, OffsetAnchor, BorderRadius, OutlineOffset,
-        DecorationStyle, LetterSpacing, WordSpacing, ClipX, Count
+        DecorationStyle, LetterSpacing, WordSpacing, ClipX, Resize, Count
     }
 
-    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, FitContent, MinContent, MaxContent, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression }
+    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, FitContent, MinContent, MaxContent, Keyword, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression }
 
     private struct Declaration
     {
@@ -53,6 +60,7 @@ internal sealed partial class CssCascade
             "initial" => Unit.Initial,
             "inherit" => Unit.Inherit,
             "unset" => name is "font" or "font-size" or "line-height" or "font-weight" or "font-style" or "font-family" or
+                "word-break" or "overflow-wrap" or "word-wrap" or "text-indent" or
                 "white-space" or "pointer-events" or "visibility" or "color" or "text-shadow" or "list-style-type" or "list-style" or "border-spacing" or "border-collapse" or
                 "text-align" or "caption-side" or "letter-spacing" or "word-spacing" ? Unit.Inherit : Unit.Initial,
             _ => Unit.Px
@@ -269,6 +277,10 @@ internal sealed partial class CssCascade
             "visibility" => Property.Visibility,
             "pointer-events" => Property.PointerEvents,
             "white-space" => Property.WhiteSpace,
+            "word-break" => Property.WordBreak,
+            "overflow-wrap" or "word-wrap" => Property.OverflowWrap,
+            "text-indent" => Property.TextIndent,
+            "resize" => Property.Resize,
             "text-decoration" or "text-decoration-line" => Property.Decoration,
             "list-style-type" or "list-style" => Property.Marker,
             "color" => Property.Foreground,
@@ -422,7 +434,24 @@ internal sealed partial class CssCascade
                 case Property.Family:
                     value.Number = (int)Family(s);
                     break;
-                case Property.FixedTable or Property.Collapse or Property.CaptionBelow or Property.Vertical or Property.Align:
+                case Property.Vertical:
+                    value.Unit = Unit.Keyword;
+                    value.Number = s switch
+                    {
+                        "top" => (int)CellAlign.Top,
+                        "middle" => (int)CellAlign.Middle,
+                        "bottom" => (int)CellAlign.Bottom,
+                        "text-top" => (int)CellAlign.TextTop,
+                        "text-bottom" => (int)CellAlign.TextBottom,
+                        "sub" => (int)CellAlign.Sub,
+                        "super" => (int)CellAlign.Super,
+                        "baseline" => (int)CellAlign.Baseline,
+                        _ => -1
+                    };
+                    if (value.Number < 0 && !Length(s, key, out value, owner)) return;
+                    break;
+                case Property.WordBreak or Property.OverflowWrap or Property.Resize:
+                case Property.FixedTable or Property.Collapse or Property.CaptionBelow or Property.Align:
                 case Property.PointerEvents or Property.Visibility or Property.FontStyle or Property.WhiteSpace or Property.Display or Property.Position or Property.BorderBox:
                 case Property.Float or Property.Clear or Property.ColumnFill or Property.ColumnSpan or Property.BreakBefore or Property.BreakAfter or Property.BreakInside:
                     int code = key switch
@@ -471,13 +500,26 @@ internal sealed partial class CssCascade
                         Property.FixedTable => s switch { "auto" => 0, "fixed" => 1, _ => -1 },
                         Property.Collapse => s switch { "separate" => 0, "collapse" => 1, _ => -1 },
                         Property.CaptionBelow => s switch { "top" => 0, "bottom" => 1, _ => -1 },
-                        Property.Vertical => s switch
+                        Property.WordBreak => s switch
                         {
-                            "top" => (int)CellAlign.Top,
-                            "middle" => (int)CellAlign.Middle,
-                            "bottom" => (int)CellAlign.Bottom,
-                            "baseline" => (int)CellAlign.Baseline,
+                            "normal" => (int)CssWordBreak.Normal,
+                            "break-all" => (int)CssWordBreak.BreakAll,
+                            "keep-all" => (int)CssWordBreak.KeepAll,
+                            "break-word" => (int)CssWordBreak.BreakWord,
                             _ => -1
+                        },
+                        Property.OverflowWrap => s switch
+                        {
+                            "normal" => (int)OverflowWrap.Normal,
+                            "anywhere" => (int)OverflowWrap.Anywhere,
+                            "break-word" => (int)OverflowWrap.BreakWord,
+                            _ => -1
+                        },
+                        Property.Resize => s switch
+                        {
+                            "none" => (int)CssResize.None, "both" => (int)CssResize.Both,
+                            "horizontal" => (int)CssResize.Horizontal, "vertical" => (int)CssResize.Vertical,
+                            "block" => (int)CssResize.Block, "inline" => (int)CssResize.Inline, _ => -1
                         },
                         Property.Align => s switch
                         {
@@ -1119,7 +1161,7 @@ internal sealed partial class CssCascade
         else if (s.EndsWith("pt")) { scale = 96f / 72; s = s[..^2]; }
         else if (s.EndsWith("cqw") || s.EndsWith("cqi")) { result.Unit = Unit.Cqi; s = s[..^3]; }
         else if (ViewportUnit(ref s, out var unit)) result.Unit = unit;
-        else if (s.EndsWith("%") && key is >= Property.MinWidth and <= Property.MaxHeight or >= Property.PaddingTop and <= Property.MarginLeft or Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.FontSize or Property.LineHeight)
+        else if (s.EndsWith("%") && key is >= Property.MinWidth and <= Property.MaxHeight or >= Property.PaddingTop and <= Property.MarginLeft or Property.Width or Property.Height or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.FontSize or Property.LineHeight or Property.TextIndent or Property.Vertical)
         {
             result.Unit = Unit.Fraction;
             s = s[..^1];
@@ -1127,7 +1169,7 @@ internal sealed partial class CssCascade
         else if (key == Property.LineHeight) result.Unit = Unit.Multiple;
         else unitless = true;
         if (!Number(s, out float raw) || (unitless && raw != 0)) return false;
-        if (raw < 0 && key is not (>= Property.MarginTop and <= Property.MarginLeft or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.OutlineOffset or Property.LetterSpacing or Property.WordSpacing)) return false;
+        if (raw < 0 && key is not (>= Property.MarginTop and <= Property.MarginLeft or Property.Left or Property.Top or Property.Right or Property.Bottom or Property.OutlineOffset or Property.LetterSpacing or Property.WordSpacing or Property.TextIndent or Property.Vertical)) return false;
         result.Number = result.Unit == Unit.Fraction ? raw / 100 : raw * scale;
         return true;
     }

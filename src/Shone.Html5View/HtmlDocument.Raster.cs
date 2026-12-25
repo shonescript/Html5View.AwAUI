@@ -86,7 +86,11 @@ public sealed partial class HtmlDocument
                 foreach (var frame in frames) frame?.Dispose();
                 throw;
             }
-            var playback = new Playback(share ? source : "",frames,ends,animation.LoopCount,PageTime);
+            // AwAUI exposes GIF loop count as zero for both an omitted loop
+            // extension and an explicit infinite loop on some decoder paths.
+            // The file-level extension is authoritative for the HTML behavior.
+            int plays = format == ImageFormat.Gif && !HasGifLoopExtension(bytes) ? 1 : animation.LoopCount;
+            var playback = new Playback(share ? source : "",frames,ends,plays,PageTime);
             _playbacks.Add(playback);
             _animationFrames+=count;
             _pixels+=pixels;
@@ -106,6 +110,9 @@ public sealed partial class HtmlDocument
             return playback.Frames[playback.Index];
         }
     }
+
+    private static bool HasGifLoopExtension(ReadOnlySpan<byte> data) => data.IndexOf("NETSCAPE2.0"u8) >= 0 ||
+        data.IndexOf("ANIMEXTS1.0"u8) >= 0;
 
     // Reject oversized canvas or local image descriptors before the GIF compositor allocates.
     private bool CheckGif(ReadOnlySpan<byte> data)

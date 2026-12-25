@@ -192,6 +192,7 @@ internal sealed partial class LayoutTree
                 !Equals(next.Filter, style.Filter) || !Equals(next.BackdropFilter, style.BackdropFilter) || next.Motion != style.Motion;
             if (!geometry && next.Opacity == style.Opacity && next.ClipPath == style.ClipPath) continue;
             _usesFilters |= next.Filter != null || next.BackdropFilter != null;
+            UsesBackdrop |= next.BackdropFilter != null;
             style = style with { Opacity = next.Opacity, Transform = next.Transform, HasTransform = next.HasTransform,
                 Filter = next.Filter, BackdropFilter = next.BackdropFilter, ClipPath = next.ClipPath, Motion = next.Motion };
             EffectDamage(id, geometry);

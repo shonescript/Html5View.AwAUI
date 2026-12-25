@@ -74,7 +74,7 @@ internal sealed partial class PageScript : IDisposable
             CompileOptions = CompileOptions,
             Limits = new JsLimits
             {
-                Timeout = Deadline, MaxInstructions = WorkLimit, MaxStackDepth = 512, CatchableStackOverflow = true,
+                Timeout = Deadline, MaxInstructions = WorkLimit, MaxStackDepth = 512,
                 MaxPendingJobs = 4096, MaxTrackedBytes = 768L * 1024 * 1024, MaxStringLength = 8 * 1024 * 1024
             },
             UnhandledRejection = e => _reported ??= new InvalidOperationException("Unhandled Promise rejection: " + e.Reason)
@@ -1004,6 +1004,7 @@ internal sealed partial class PageScript : IDisposable
             'transformOrigin','userSelect','borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius',
             'offsetPath','offsetAnchor','offsetDistance','offsetRotate','clipPath','filter','backdropFilter','mask','maskImage','visibility','aspectRatio','container','containerName','containerType',
             'borderRadius','objectFit','objectPosition','overflowX','textOverflow','letterSpacing','wordSpacing',
+            'wordBreak','overflowWrap','wordWrap','textIndent','resize',
             'cursor','pointerEvents','boxShadow','textShadow','outline','outlineOffset',
             'display','font','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
             'textDecorationLine','textDecorationStyle','listStyleType','overflow','overflowY','position','top','left','boxSizing',

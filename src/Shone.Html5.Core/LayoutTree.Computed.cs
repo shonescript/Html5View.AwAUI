@@ -62,12 +62,7 @@ internal sealed partial class LayoutTree
         _ => fallback
     };
 
-    private static string CssColor(Color color)
-    {
-        static int Byte(float channel) => (int)Math.Clamp(channel * 255 + .5f, 0, 255);
-        string rgb = $"{Byte(color.R)}, {Byte(color.G)}, {Byte(color.B)}";
-        return color.IsOpaque ? $"rgb({rgb})" : $"rgba({rgb}, {NumberText(color.A)})";
-    }
+    private static string CssColor(Color color) => CssCascade.ColorText(color);
 
     private static string DisplayName(BoxDisplay display) => display switch
     {
@@ -170,7 +165,7 @@ internal sealed partial class LayoutTree
             "text-shadow" => s.TextShadow.Enabled ? $"{CssColor(s.TextShadow.Color)} {Pixels(s.TextShadow.X)} {Pixels(s.TextShadow.Y)} {Pixels(s.TextShadow.Effect?.Blur ?? 0)}" : "none",
             "color" => CssColor(s.Foreground), "background-color" => CssColor(s.Background),
             "background-image" when s.Backdrop is {} picture => "url(\""+picture.Candidate.Source.Replace("\"","\\\"")+"\")",
-            "background-image" when s.Image==null => "none",
+            "background-image" => s.Image?.ComputedText ?? "none",
             "background-position-x"=>BackgroundOffset(s.Backdrop,true),
             "background-position-y"=>BackgroundOffset(s.Backdrop,false),
             "background-position"=>BackgroundOffset(s.Backdrop,true)+" "+BackgroundOffset(s.Backdrop,false),
@@ -191,10 +186,10 @@ internal sealed partial class LayoutTree
                 (motion.AutoRotate ? "auto " : "") + NumberText(motion.Angle * (180 / MathF.PI)) + "deg",
             "border-radius" or "border-top-left-radius" or "border-bottom-left-radius" or "border-top-right-radius" or "border-bottom-right-radius"
                 => Dimension(s.Radius, "0px"),
-            "border-top-style" => edges?.Hidden(0) == true ? "hidden" : t > 0 ? "solid" : "none",
-            "border-right-style" => edges?.Hidden(1) == true ? "hidden" : r > 0 ? "solid" : "none",
-            "border-bottom-style" => edges?.Hidden(2) == true ? "hidden" : b > 0 ? "solid" : "none",
-            "border-left-style" => edges?.Hidden(3) == true ? "hidden" : l > 0 ? "solid" : "none",
+            "border-top-style" => edges?.Hidden(0) == true ? "hidden" : BorderStyleName(edges?.TopStyle ?? 0),
+            "border-right-style" => edges?.Hidden(1) == true ? "hidden" : BorderStyleName(edges?.RightStyle ?? 0),
+            "border-bottom-style" => edges?.Hidden(2) == true ? "hidden" : BorderStyleName(edges?.BottomStyle ?? 0),
+            "border-left-style" => edges?.Hidden(3) == true ? "hidden" : BorderStyleName(edges?.LeftStyle ?? 0),
             "filter" => FilterText(id, s.Filter),
             "backdrop-filter" => FilterText(id, s.BackdropFilter),
             "z-index" => s.Grid?.ZIndex?.ToString(CultureInfo.InvariantCulture) ?? "auto",
@@ -210,9 +205,38 @@ internal sealed partial class LayoutTree
             "grid-template-rows" => pseudo != 0 ? "none" : TrackText((box.Flow as GridFlow)?.RowSizes),
             "font-size" => Pixels(s.FontSize), "line-height" => Pixels(s.LineHeight),
             "font-weight" => s.FontWeight.ToString(CultureInfo.InvariantCulture),
-            "font-family" => s.FontList?.Source ?? (s.Family == GenericFamily.Default ? "sans-serif" : s.Family.ToString()),
+            "font-family" => s.FontList?.Source ?? s.Family switch
+            {
+                GenericFamily.Default or GenericFamily.SansSerif => "sans-serif", GenericFamily.Serif => "serif",
+                GenericFamily.Monospace => "monospace", GenericFamily.System => "system-ui",
+                GenericFamily.TimesNewRoman => "\"Times New Roman\"", GenericFamily.CourierNew => "\"Courier New\"",
+                _ => s.Family.ToString()
+            },
             "font-style" => s.FontStyle.ToString().ToLowerInvariant(),
             "text-align" => s.Align.ToString().ToLowerInvariant(),
+            "resize" => s.Resize.ToString().ToLowerInvariant(),
+            "list-style-type" => s.Marker switch
+            {
+                MarkerType.LowerAlpha => "lower-alpha", MarkerType.UpperAlpha => "upper-alpha",
+                MarkerType.LowerRoman => "lower-roman", MarkerType.UpperRoman => "upper-roman",
+                _ => s.Marker.ToString().ToLowerInvariant()
+            },
+            "text-indent" => Dimension(s.TextIndent, "0px"),
+            "vertical-align" => s.Vertical switch
+            {
+                CellAlign.Length => Dimension(s.VerticalOffset, "0px"),
+                CellAlign.TextTop => "text-top", CellAlign.TextBottom => "text-bottom",
+                _ => s.Vertical.ToString().ToLowerInvariant()
+            },
+            "word-break" => s.WordBreak switch
+            {
+                CssWordBreak.BreakAll => "break-all", CssWordBreak.KeepAll => "keep-all",
+                CssWordBreak.BreakWord => "break-word", _ => "normal"
+            },
+            "overflow-wrap" or "word-wrap" => s.OverflowWrap switch
+            {
+                OverflowWrap.Anywhere => "anywhere", OverflowWrap.BreakWord => "break-word", _ => "normal"
+            },
             "text-decoration-line" or "text-decoration" => s.Decoration.ToString().ToLowerInvariant().Replace("linethrough","line-through").Replace(", "," "),
             "white-space" => s.WhiteSpace switch
             {
@@ -237,6 +261,11 @@ internal sealed partial class LayoutTree
             _ => pseudo != 0 ? "" : CssCascade.GetProperty(_dom.Attribute(id, "style"), name) ?? ""
         };
     }
+
+    private static string BorderStyleName(byte style) => style switch
+    {
+        1 => "solid", 2 => "dashed", 3 => "dotted", 4 => "double", _ => "none"
+    };
 
     internal int OffsetMetric(int id, int kind)
     {

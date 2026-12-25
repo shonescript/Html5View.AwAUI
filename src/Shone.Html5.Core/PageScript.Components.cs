@@ -112,7 +112,9 @@ internal sealed partial class PageScript
             define(name,ctor,options={}){
               name=String(name);
               if(!validComponentName(name))throw new DOMException('Invalid custom name','SyntaxError');
-              if(typeof ctor!=='function'||!(ctor.prototype instanceof HTMLElement))throw new TypeError('Expected HTMLElement constructor');
+              const prototype=ctor?.prototype;
+              if(typeof ctor!=='function'||(prototype===null||typeof prototype!=='object')||!(prototype instanceof HTMLElement))
+                throw new TypeError('Expected HTMLElement constructor');
               if(definitions.has(name)||constructors.has(ctor)||options?.extends!=null)
                 throw new DOMException('Duplicate or unsupported definition','NotSupportedError');
               if(definitions.size>=256)throw new RangeError('Definition limit');

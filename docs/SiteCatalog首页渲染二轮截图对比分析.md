@@ -102,7 +102,7 @@
 1. `LiveHost` 已覆盖重定向、Cookie、UA、字符集（含 GBK/UTF-8 BOM）、2 MiB 子资源预算与 owner-thread 同步泵（`tools/Shone.Html5View.SiteCompare/LiveHost.cs:35-242`），与 `ShoneBrowser` 宿主行为一致；首轮的"外链脚本不加载"已基本解决（`fishbowl` 136 请求、`sina` 61 请求、`csdn` 40 请求、`amap` 39 请求）。
 2. 未接入 `NavigationRequested`（见 JS 类第 5 点）；`Pump` 固定 120 帧 / 1500ms settle / 总计 12s 上限，长链路 SPA 与慢站可能未充分 settle。
 3. 字体、CDN 灰度、登录态与第三方追踪与真实浏览器存在环境差异；`dianping`/`weibo` 的访客风控页即属此类。
-4. **测试口径限制**：`StaticPageRenderer` 用 `TestTextEngine`（`tools/Shared/StaticPageRenderer.cs:25,37`）替代真实字体引擎，左侧文字是测试字形条。评估版面时应以区块位置、尺寸、高度、图片与 `layoutError` 趋势为主；精确文字差异需改用真实字体引擎或真实宿主渲染另测。
+4. **测试口径限制**：第 2–6 节的 `StaticPageRenderer` 用 `TestTextEngine`（`tools/Shared/StaticPageRenderer.cs:25,41`）替代真实字体引擎，左侧文字是测试字形条，评估版面时应以区块位置、尺寸、高度、图片与 `layoutError` 趋势为主；真实字体引擎对照见第 7 节。
 5. WebView2 基线中 `sina` 12s 超时、`sohu` Navigation failed: 9，分别使用了 retry4/retry2 截图，基线本身不稳定。
 
 ## 4. 修复优先级建议
@@ -155,12 +155,32 @@ node artifacts/sitecompare/compare-shots.mjs
 
 ## 6. 未验证项
 
-- 真实字体引擎下的文字排版与像素级差异（当前 `TestTextEngine` 只输出测试字形条）。
 - 动画、视频播放、Canvas/WebGL 与音频在真实宿主中的表现（静态截图未覆盖）。
 - 登录态、Cookie 持久化、跨页导航与 SPA 路由（LiveHost 未接 `NavigationRequested`）。
 - `weibo`、`dianping` 等风控站通过访客校验后的真实首页（本轮双侧均停留在验证/访客页）。
-- 修复后重新运行全量 38 站的对比结果；本报告所有数据对应二轮修复后的当前代码快照。
+- 修复后重新运行全量 38 站的对比结果；第 2–6 节表格数据对应 `--real-fonts` 接入前、`TestTextEngine` 下的二轮代码快照，第 7 节为真实字体引擎复测结果。
+
+## 7. 补充：真实字体引擎对照（`--real-fonts`）
+
+左侧截图此前只有色块/黑条，是因为 `StaticPageRenderer` 传入了 `AwAUI.Text.Testing.TestTextEngine`：它用定宽占位字形（box glyph）测量与绘制文字，只用于布局验收，不加载系统字体。这不影响布局逻辑，但使并排截图中的文字不可读、像素差异被字形差异放大。
+
+现已为 `StaticPageRenderer` 增加 `TextEngine?` 可选参数与 `CreateTextEngine()`（使用 `AwAUI.Text.DefaultTextEngine` + `FontCollection` + `DirectorySystemFontProvider`，加载 Windows 系统字体及 `Segoe UI`/`Microsoft YaHei`/`Arial` 回退），并在 `SiteCompare` 增加 `--real-fonts` 开关；默认仍保留 `TestTextEngine` 以免破坏既有确定性基线。
+
+```sh
+dotnet run -c Release --project tools/Shone.Html5View.SiteCompare -- \
+  --sites artifacts/sitecompare/sites-catalog.json \
+  --output artifacts/sitecompare/live38-fonts --live --real-fonts
+node artifacts/sitecompare/compare-shots.mjs \
+  artifacts/sitecompare/live38-fonts artifacts/sitecompare/pairs-fonts \
+  artifacts/sitecompare/pixel-metrics-fonts.json
+```
+
+复测结果（`artifacts/sitecompare/live38-fonts/report.json`、`pairs-fonts/`、`pixel-metrics-fonts.json`）：
+
+- 左侧文字、图片、背景、边框等元素均已正常同屏呈现；`cnblogs`、`baidu`、`sogou`、`h5test`、`ebtool` 等站点中文/英文排版可读，与右侧 WebView2 的版面对照具备直接可比性。
+- 37/38 完成渲染（仅 `bilibili` 因 `Tracked allocation budget of 805306368 bytes exceeded` 失败）；该次运行包含设计团队在二轮报告之后提交/未提交的进一步修复（如导航、CSS 变量、调用栈、脚本预算等），因此站点通过数高于第 2 节快照。
+- 37 个可对照站点平均 `changedRatio = 0.620`、`meanChannelError = 79.63`、`layoutError = 77.91`（上一版 32 站为 0.630 / 85.83 / 84.55）；`sogou` 降至 0.048 / 2.86，`baidu` 0.067 / 14.08，`cnblogs` 0.279 / 20.38，`ebtool` 0.325 / 32.10，`arc` 0.348 / 85.53。剩余差异主要来自脚本未完成的动态内容、图片缺失与视觉样式，而非文字占位字形。
 # 历史快照说明
 
-> 本文件记录的是 2026-12-25 修复前的二轮截图快照。当前代码已经接入 `NavigationRequested`、可信导航文档替换、`performance` 传统 timing、Storage、`Document.hasFocus()`、`HTMLScriptElement`、XHR `withCredentials`、有界 WOFF1、CSS 复杂度/变量/float 安全降级和 import maps。文件中的 32/38 统计、旧预算错误和“宿主缺口”描述不能作为当前修复结果。最终全量网站复测会在所有修复收尾后统一执行。
+> 本文件记录的是 2026-12-25 修复前的二轮截图快照。当前代码已经接入 `NavigationRequested`、默认惰性导航与显式可信导航文档替换、外链/内联模块图、`performance` 传统 timing、Storage、`Document.hasFocus()`、`HTMLScriptElement`、XHR `withCredentials`、有界 WOFF1、CSS 复杂度/变量/float 安全降级和 import maps。文件中的 32/38 统计、旧预算错误和“宿主缺口”描述不能作为当前修复结果。最终全量网站复测会在所有修复收尾后统一执行。
 

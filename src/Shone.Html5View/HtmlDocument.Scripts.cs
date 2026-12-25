@@ -13,6 +13,7 @@ public sealed partial class HtmlDocument
         internal readonly int Element = element;
         internal long Generation;
         internal HtmlHostRequestToken? Token;
+        internal bool ParserContinued;
     }
 
     private sealed class ScheduledScript(int index, DomTree.ParserScript item)
@@ -60,6 +61,10 @@ public sealed partial class HtmlDocument
     private bool _drainingDeferred;
     private bool _deferredWakePending;
     private bool _lifecycleRequested;
+    // Parser-blocking external classic scripts are admitted on the first frame
+    // after initial layout. This keeps initial DOM construction synchronous while
+    // preserving the host-owned fetch boundary.
+    private bool _parserNetworkArmed;
 
     private void RunParserScripts()
     {
@@ -83,8 +88,18 @@ public sealed partial class HtmlDocument
                     ContinueParserScript();
                     continue;
                 }
-                _pendingParserScript = new(item.Element);
-                StartPendingParserScript();
+                var pending = _pendingParserScript = new(item.Element);
+                string? scriptSource = _dom.Attribute(item.Element, "src")?.Trim();
+                bool deferrable = scriptSource is { Length: > 0 and <= 4096 } &&
+                    !ContainsControl(scriptSource) && !scriptSource.Contains('\\') && TryScriptAddress(scriptSource, out _);
+                // Invalid or local sources settle at parse time. Valid HTTP(S)
+                // parser requests wait until the first frame owns the fetch turn.
+                if (_parserNetworkArmed || !deferrable) StartPendingParserScript();
+                else
+                {
+                    pending.ParserContinued = true;
+                    ContinueParserScript();
+                }
                 return;
             }
 
@@ -95,21 +110,39 @@ public sealed partial class HtmlDocument
         DrainDeferredScripts();
     }
 
+    // A hard Jaunt limit faults the entire realm. Release its callbacks and report the
+    // failing turn, keeping the already parsed DOM available for layout and painting.
+    private void ReportTurnError(string source, Exception error)
+    {
+        if (error is JsLimitExceededException or TimeoutException or JsEngineFaultedException && _script is { } runtime)
+        {
+            _script = null;
+            _dom.DisclosureChanged -= runtime.QueueToggle;
+            runtime.Dispose();
+            _pending = true;
+        }
+        ReportScriptError(source, error);
+    }
+
+    private void RunScriptTurn(string source, Action<PageScript, HtmlDocument> action)
+    {
+        if (_script is not { } runtime) return;
+        try { action(runtime, this); }
+        catch (Exception error) when (error is JsException or JsLimitExceededException or TimeoutException or JsEngineFaultedException)
+        {
+            ReportTurnError(source, error);
+        }
+    }
+
     private void EvaluateParserScript(string source, string name, int element)
     {
         if (_script is not { } runtime) return;
         int previous = _dom.CurrentScript;
         _dom.SetCurrentScript(element);
         try { runtime.Evaluate(source, name); }
-        catch (Exception error) when (error is JsCompileException or JsException or JsLimitExceededException or TimeoutException)
+        catch (Exception error) when (error is JsCompileException or JsException or JsLimitExceededException or TimeoutException or JsEngineFaultedException)
         {
-            if (error is JsLimitExceededException or TimeoutException)
-            {
-                _dom.DisclosureChanged -= runtime.QueueToggle;
-                runtime.Dispose();
-                _script = null;
-            }
-            ReportScriptError(name, error);
+            ReportTurnError(name, error);
         }
         finally { _dom.SetCurrentScript(previous); }
     }
@@ -409,6 +442,8 @@ public sealed partial class HtmlDocument
         try { runtime.RunExternalModule(rootId, error => CompleteExternalModuleGraph(graph, error)); }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
+            if (error is JsLimitExceededException or TimeoutException or JsEngineFaultedException)
+                ReportTurnError(rootId, error);
             CompleteExternalModuleGraph(graph, error);
         }
     }
@@ -481,7 +516,7 @@ public sealed partial class HtmlDocument
     {
         if (!ReferenceEquals(_pendingParserScript, pending) || pending.Generation != generation) return;
         _pendingParserScript = null;
-        ContinueParserScript();
+        if (!pending.ParserContinued) ContinueParserScript();
         RunParserScripts();
         QueueParserLifecycle();
         Request();
@@ -574,9 +609,14 @@ public sealed partial class HtmlDocument
 
     private void QueueParserLifecycle()
     {
+        // Queue DOMContentLoaded/load only after the parser and all deferred
+        // scripts have completed.  Once queued, keep the request latched so a
+        // frame after dispatch does not enqueue the lifecycle turn again.
+        if (_lifecycleRequested || !_dom.ParserComplete || _pendingParserScript != null ||
+            _deferredScripts.Count != 0 || _scheduledScripts.Any(script => !script.Executed))
+            return;
         _lifecycleRequested = true;
-        if (_lifecycleRequested && _dom.ParserComplete && _pendingParserScript == null)
-            _script?.QueueLifecycleEvents();
+        _script?.QueueLifecycleEvents();
     }
 
     private void DisposeParserScripts()

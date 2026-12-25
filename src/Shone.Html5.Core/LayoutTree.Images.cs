@@ -8,6 +8,9 @@ namespace Shone.Html5;
 internal abstract class PageSvg
 {
     internal abstract Size IntrinsicSize { get; }
+    // SVG images can have a fallback intrinsic size while retaining an aspect ratio
+    // supplied by viewBox. Layout uses this separately for auto sizing and object-fit.
+    internal virtual Size AspectRatioSize => IntrinsicSize;
     internal virtual int MissingReferences => 0;
     internal abstract bool Draw(DrawingContext dc, Rect bounds, Color currentColor);
 }
@@ -165,6 +168,9 @@ internal sealed partial class LayoutTree
         _ => _dom.ImageInfo(id)?.Natural ?? default
     };
 
+    private Size NaturalRatio(int id) => _imageVectors.TryGetValue(id, out var vector)
+        ? vector.AspectRatioSize : Natural(id);
+
     private float ReplacedWidth(int id)
     {
         var style = _boxes[id].Style;
@@ -172,19 +178,29 @@ internal sealed partial class LayoutTree
         if (!style.WidthSpecified && Dimension(id, "width") is { } attrWidth) return attrWidth;
         var size = Natural(id);
         float? height = style.HeightSize.Resolve(_boxes[id].AvailableHeight) ?? (style.HeightSpecified ? null : Dimension(id, "height"));
-        if (height is > 0 && size is { Width: > 0, Height: > 0 }) return height.Value * size.Width / size.Height;
+        var ratio = NaturalRatio(id);
+        if (height is > 0 && ratio is { Width: > 0, Height: > 0 }) return height.Value * ratio.Width / ratio.Height;
         return size.Width > 0 ? size.Width : Alt(id)?.Width ?? 0;
     }
 
     private void MeasureImage(int id, ref float? width, ref float? height)
     {
         var size = Natural(id);
+        var ratio = NaturalRatio(id);
         if (_dom.Tag(id) is "canvas" or "iframe") { width ??= 300; height ??= 150; }
         else if (_dom.Tag(id)=="audio") { width ??= 300; height ??= 54; }
         else if (!size.IsEmpty)
         {
-            width ??= height * size.Width / size.Height ?? size.Width;
-            height ??= width * size.Height / size.Width;
+            if (width == null && height == null)
+            {
+                width = size.Width;
+                height = size.Height;
+            }
+            else
+            {
+                width ??= height * ratio.Width / ratio.Height ?? size.Width;
+                height ??= width * ratio.Height / ratio.Width;
+            }
         }
         else
         {
@@ -210,7 +226,7 @@ internal sealed partial class LayoutTree
         else if (_imageVectors.TryGetValue(id,out var resource))
         {
             var style = _boxes[id].Style;
-            var dest = style.Placement.Fit(inner, Natural(id), style.Fit);
+            var dest = style.Placement.Fit(inner, NaturalRatio(id), style.Fit);
             dc.Save();
             try
             {
@@ -223,7 +239,7 @@ internal sealed partial class LayoutTree
         {
             Published?.Invoke(image);
             var style = _boxes[id].Style;
-            var dest = style.Placement.Fit(inner, Natural(id), style.Fit);
+            var dest = style.Placement.Fit(inner, NaturalRatio(id), style.Fit);
             if (dest == inner) dc.DrawImage(image, inner);
             else
             {

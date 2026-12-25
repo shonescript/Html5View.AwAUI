@@ -170,6 +170,7 @@ internal sealed partial class PageScript
             return DOMRectList.from(host.rects(idOf(this)),r=>new DOMRect(...r));
           };
           function hitTarget(scope,id){
+            if(id<0)return null;
             let element=node(id);
             while(element){
               const root=element.getRootNode();

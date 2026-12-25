@@ -11,6 +11,10 @@ internal sealed record BoxEdges(float Top, float Right, float Bottom, float Left
     internal Color BottomInk { get; init; } = Ink;
     internal Color LeftInk { get; init; } = Ink;
     internal byte HiddenSides { get; init; }
+    internal byte TopStyle { get; init; }
+    internal byte RightStyle { get; init; }
+    internal byte BottomStyle { get; init; }
+    internal byte LeftStyle { get; init; }
     internal bool Hidden(int side) => (HiddenSides & (1 << side)) != 0;
     internal float InsetScale { get; init; } = 1;
     internal BoxStyle Resolve(BoxStyle style, float width) => style with
@@ -41,8 +45,8 @@ internal sealed partial class CssCascade
             {
                 var token = value[range];
                 if (token.IsEmpty) continue;
-                if (count >= (single >= 0 ? 1 : 4) || token is not ("solid" or "none" or "hidden")) return;
-                inks[count++] = new() { Number = token is "solid" ? 1 : 0, Y = token is "hidden" ? 1 : 0 };
+                if (count >= (single >= 0 ? 1 : 4) || token is not ("solid" or "dashed" or "dotted" or "double" or "none" or "hidden")) return;
+                inks[count++] = new() { Number = token switch { "solid" => 1, "dashed" => 2, "dotted" => 3, "double" => 4, _ => 0 }, Y = token is "hidden" ? 1 : 0 };
             }
             if (count == 0) return;
             if (single >= 0) { Put(block, SideStyle(single), rank, inks[0]); return; }
@@ -61,10 +65,10 @@ internal sealed partial class CssCascade
                 var token = value[..end];
                 value = value[end..].TrimStart();
                 if (!gotStyle && name is not ("border-color" or "outline-width") &&
-                    (token is "solid" or "none" or "hidden" || outline && token is "dashed" or "dotted"))
+                    (token is "solid" or "dashed" or "dotted" or "double" or "none" or "hidden"))
                 {
                     gotStyle = true;
-                    style.Number = token switch { "solid" => 1, "dashed" => 2, "dotted" => 3, _ => 0 };
+                    style.Number = token switch { "solid" => 1, "dashed" => 2, "dotted" => 3, "double" => 4, _ => 0 };
                     style.Y = token is "hidden" ? 1 : 0;
                 }
                 else if (!gotWidth && name is "border" or "outline" or "outline-width" && Length(token, Property.BorderTop, out width)) gotWidth = true;
@@ -147,7 +151,14 @@ internal sealed partial class CssCascade
             RightInk = SideInk(values[(int)Property.BorderRightColor], parent?.RightInk),
             HiddenSides = hidden, InsetScale = insetScale,
             BottomInk = SideInk(values[(int)Property.BorderBottomColor], parent?.BottomInk),
-            LeftInk = SideInk(values[(int)Property.BorderLeftColor], parent?.LeftInk)
+            LeftInk = SideInk(values[(int)Property.BorderLeftColor], parent?.LeftInk),
+            TopStyle = StyleCode(values[(int)Property.BorderStyle], parent?.TopStyle ?? 0),
+            RightStyle = StyleCode(values[(int)Property.BorderRightStyle], parent?.RightStyle ?? 0),
+            BottomStyle = StyleCode(values[(int)Property.BorderBottomStyle], parent?.BottomStyle ?? 0),
+            LeftStyle = StyleCode(values[(int)Property.BorderLeftStyle], parent?.LeftStyle ?? 0)
         };
+
+        static byte StyleCode(Declaration value, byte inherited) => value.Rank == 0 || value.Unit == Unit.Initial ? (byte)0 :
+            value.Unit == Unit.Inherit ? inherited : (byte)Math.Clamp((int)value.Number, 0, 4);
     }
 }

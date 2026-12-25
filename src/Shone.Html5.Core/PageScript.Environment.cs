@@ -14,7 +14,7 @@ internal sealed partial class PageScript
               return Uint8Array.fromBase64(host.binary('sha256',...binaryChunks(bytes))).buffer;
             }},
             getRandomValues(view){
-              if(!ArrayBuffer.isView(view)||!integerViews.some(type=>view instanceof type))
+              if(!ArrayBuffer.isView(view)||!integerViews.some(type=>typeof type==='function'&&view instanceof type))
                 throw new DOMException('Expected an integer typed array','TypeMismatchError');
               if(view.byteLength>65536)throw new DOMException('Random value quota exceeded','QuotaExceededError');
               new Uint8Array(view.buffer,view.byteOffset,view.byteLength).set(host.random(view.byteLength));

@@ -43,7 +43,7 @@ public sealed partial class HtmlDocument
     {
         if (!Tree.SetMediaPreferences(_reducedMotion, _darkScheme)) return;
         ResizeImages();
-        _script?.UpdateMedia(Tree.Media);
+        RunScriptTurn("matchMedia", static (script, page) => script.UpdateMedia(page.Tree.Media));
     }
 
     /// <summary>Host-supplied document identity. Changes neither access policy nor network permissions.</summary>

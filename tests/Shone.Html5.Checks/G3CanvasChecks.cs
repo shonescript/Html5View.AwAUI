@@ -39,7 +39,7 @@ internal static class G3CanvasChecks
             try {pen.createImageData(0,0)}catch(e){if(e.name==='IndexSizeError')caught++}
             try {pen.drawImage({},0,0)}catch(e){if(e instanceof TypeError)caught++}
             try {pen.getImageData(0,0,1,1)}catch(e){if(e.name==='NotSupportedError')caught++}
-            try {pen.createImageData(65,64)}catch(e){if(e instanceof RangeError)caught++}
+            try {pen.createImageData(8193,1)}catch(e){if(e instanceof RangeError)caught++}
             if(caught!==5)throw Error('validation '+caught);
             pen.save(); pen.translate(110,40); pen.beginPath(); pen.rect(0,0,10,20); pen.clip();
             pen.fillStyle='red'; pen.fillRect(0,0,30,10);

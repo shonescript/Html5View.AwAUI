@@ -113,7 +113,7 @@ internal sealed partial class PageScript
             if(typeof values==='number'){
               if(values<0)return;
               const result=node(values);
-              if(!form&&result instanceof HTMLIFrameElement&&(!windowName||host.attr(values,'name')===key))
+              if(!form&&typeof HTMLIFrameElement==='function'&&result instanceof HTMLIFrameElement&&(!windowName||host.attr(values,'name')===key))
                 return frameView(result)??undefined;
               return result;
             }

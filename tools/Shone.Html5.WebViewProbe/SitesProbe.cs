@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using AwAUI;
 using AwAUI.Desktop;
@@ -13,12 +14,15 @@ internal sealed record SiteProbeEntry(string Name, string Url);
 
 internal sealed record SiteProbeResult(string Name, string Url, string? FinalUrl, string? Title,
     int? Elements, int? Images, int? Scripts, int? Stylesheets, float? ContentHeight,
-    int? VisibleTextLength, string? DataResult, string? Error, string? Snapshot);
+    int? VisibleTextLength, string? DataResult, string? Error, string? Snapshot, string? ReportText = null);
+
+internal sealed record ScrollStep(string Name, float Y);
 
 /// <summary>Captures WebView2 baselines for the same site list used by SiteCompare.</summary>
 internal static class SitesProbe
 {
     internal static string? ListPath, Output;
+    internal static List<ScrollStep> ScrollPlan = [];
     internal static int WaitMs = 2500, NavTimeoutMs = 12000;
     private static TaskCompletionSource? _initialReady;
 
@@ -72,14 +76,15 @@ internal static class SitesProbe
               stylesheets: document.styleSheets.length,
               contentHeight: Math.max(document.body? document.body.scrollHeight : 0, document.documentElement? document.documentElement.scrollHeight : 0),
               visibleTextLength: (document.body?.innerText || '').trim().length,
-              dataResult: document.body? document.body.getAttribute('data-result') : null
+              dataResult: document.body? document.body.getAttribute('data-result') : null,
+              reportText: (document.getElementById('report')||document.getElementById('report-escaped')||{}).textContent || null
             })}catch(e){return JSON.stringify({error:String(e)})}})()
             """;
         foreach (var site in sites)
         {
             string? error = null, snapshot = null, finalUrl = null, title = null;
             int? elements = null, images = null, scripts = null, stylesheets = null, visibleText = null;
-            string? dataResult = null;
+            string? dataResult = null, reportText = null;
             float? height = null;
             try
             {
@@ -102,6 +107,19 @@ internal static class SitesProbe
                             snapshot = Path.GetFullPath(Path.Combine(output, SafeName(site.Name) + ".png"));
                             PngCodec.Save(bitmap, snapshot);
                         }
+                        if (ScrollPlan is { Count: > 0 })
+                        {
+                            foreach (var step in ScrollPlan)
+                            {
+                                string script = "window.scrollTo(0," + step.Y.ToString(CultureInfo.InvariantCulture) + ")";
+                                await EvaluateAsync(window, controller, script, ct).ConfigureAwait(false);
+                                await Task.Delay(120, ct);
+                                using var shot = await controller.CaptureSnapshotAsync(ct).ConfigureAwait(false);
+                                if (shot is null) continue;
+                                string path = Path.Combine(output, SafeName(site.Name) + "-" + SafeName(step.Name) + ".png");
+                                PngCodec.Save(shot, Path.GetFullPath(path));
+                            }
+                        }
                         var eval = await EvaluateAsync(window, controller, metrics, ct).ConfigureAwait(false);
                         if (eval.Ok && eval.Json is not null)
                         {
@@ -119,6 +137,7 @@ internal static class SitesProbe
                             height = root.TryGetProperty("contentHeight", out var h) && h.TryGetSingle(out var hv) ? hv : null;
                             visibleText = root.TryGetProperty("visibleTextLength", out var v) && v.TryGetInt32(out var vv) ? vv : null;
                             dataResult = root.TryGetProperty("dataResult", out var dr) ? dr.GetString() : null;
+                            reportText = root.TryGetProperty("reportText", out var rt) ? rt.GetString() : null;
                         }
                         else error = "EvaluateScript failed: " + eval.Error;
                     }
@@ -141,8 +160,8 @@ internal static class SitesProbe
                 }
             }
             catch (Exception ex) { error = ex.GetBaseException().Message; }
-            results.Add(new(site.Name, site.Url, finalUrl, title, elements, images, scripts, stylesheets, height, visibleText, dataResult, error, snapshot));
-            Console.WriteLine($"{site.Name,-12} {error ?? "ok"} final={finalUrl} elements={elements} text={visibleText} h={height} snapshot={snapshot}");
+            results.Add(new(site.Name, site.Url, finalUrl, title, elements, images, scripts, stylesheets, height, visibleText, dataResult, error, snapshot, reportText));
+            Console.WriteLine($"{site.Name,-12} {error ?? "ok"} final={finalUrl} elements={elements} text={visibleText} h={height} report={reportText?.Length ?? 0} snapshot={snapshot}");
         }
         string report = Path.Combine(output, "report.json");
         await File.WriteAllTextAsync(report, JsonSerializer.Serialize(new

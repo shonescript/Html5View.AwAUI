@@ -12,6 +12,8 @@ internal sealed partial class LayoutTree
     private int _rectCount;
     private Color _ink, _backdrop;
     private float _paintedBottom;
+    private int _backdropCommands;
+    private double _backdropPixels, _deviceScale;
     private readonly List<int> _fixedPaint = [];
     private void OrderFixed()
     {
@@ -366,6 +368,9 @@ internal sealed partial class LayoutTree
         _paints++;
         SvgVisible = SvgMissing = SvgPainted = 0;
         _rectCount = 0;
+        _backdropCommands = 0;
+        _backdropPixels = 0;
+        _deviceScale = Dpr / Math.Max(.001, Math.Sqrt(Math.Abs(dc.CurrentTransform.GetDeterminant())));
         dc.Save();
         try
         {
@@ -513,6 +518,31 @@ internal sealed partial class LayoutTree
             expanded.Width, expanded.Height);
     }
 
+    private void PaintBackdropFilter(DrawingContext dc, in BoxStyle style, Rect rect, Rect clip)
+    {
+        // Sample the current surface before opening the element's own isolated layer.
+        // Cap the source including blur outsets. Skipping a command must leave foreground ink intact.
+        if (style.BackdropFilter is not { IsEmpty: false } filter || dc.Depth >= 64 || _backdropCommands >= 128) return;
+        var visible = rect.Intersect(clip);
+        if (visible.IsEmpty || !visible.IsFinite) return;
+        var input = FilterInput(filter, visible).Union(filter.Inflate(visible)).TransformBounds(dc.CurrentTransform);
+        double width = Math.Ceiling(input.Width * _deviceScale) + 2, height = Math.Ceiling(input.Height * _deviceScale) + 2;
+        if (!input.IsFinite || width > 8192 || height > 8192 || !(width * height <= 16_777_216 - _backdropPixels)) return;
+        _backdropCommands++;
+        _backdropPixels += width * height;
+        _paintedBottom = float.PositiveInfinity;
+        Flush(dc);
+        if (visible == rect || style.Radius.Unit == SizeUnit.Auto)
+            dc.DrawBackdrop(CssMotion.RoundBox(visible, style.Radius), filter, style.Opacity);
+        else
+        {
+            dc.Save();
+            dc.ClipRoundRect(CssMotion.RoundBox(rect, style.Radius));
+            dc.DrawBackdrop(new RoundRect(visible, 0), filter, style.Opacity);
+            dc.Restore();
+        }
+    }
+
     private void PaintBoxLayer(DrawingContext dc, int id, Rect rect, Rect clip)
     {
         ref var box = ref _boxes[id];
@@ -544,19 +574,14 @@ internal sealed partial class LayoutTree
         if (output.IsEmpty || !output.IsFinite) return;
         clip = FilterInput(s.Filter, output);
         if (!clip.IsFinite || clip.IsEmpty) return;
-        bool backdropLayer = s.BackdropFilter != null;
-        bool layer = s.Opacity < 1 || mask || s.Filter != null || backdropLayer;
+        if (!s.Invisible && s.BackdropFilter != null) PaintBackdropFilter(dc, s, rect, output);
+        bool layer = s.Opacity < 1 || mask || s.Filter != null;
         if (layer)
         {
             if (!s.Invisible && !mask && s.Filter == null && PaintFlatOpacity(dc, id, rect)) return;
             _paintedBottom = float.PositiveInfinity;
             Flush(dc);
             dc.PushLayer(new LayerOptions(s.Opacity, BlendMode.SrcOver, mask ? output : clip, mask ? null : s.Filter));
-            // AwAUI's public DrawingContext cannot read back the already
-            // composited scene. Keep backdrop-filter on a bounded layer so it
-            // still has a deterministic visual effect, and degrade safely to
-            // the element layer when a backend does not support sampling.
-            if (backdropLayer) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, clip, s.BackdropFilter));
             if (mask && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, clip, s.Filter));
         }
         if (!s.Invisible)
@@ -577,7 +602,11 @@ internal sealed partial class LayoutTree
             }
             if (s.Backdrop!=null && id!=CanvasBackground)PaintBackdrop(dc,id,rect,clip);
             if (s.Shadow.Effect?.Inset == true) PaintShadow(dc, rect, s);
-            if (s.Flow?.Edges is { } edges && !CollapsedPart(id)) PaintStyledBorder(dc, rect, s, edges);
+            if (s.Flow?.Edges is { } edges && !CollapsedPart(id))
+            {
+                PaintStyledBorder(dc, rect, s, edges);
+                if (_dom.Tag(id) == "fieldset") PaintFieldsetLegendGap(dc, id, rect, s, edges);
+            }
             if (s.Marker != MarkerType.None && _dom.Tag(id) == "li") PaintMarker(dc, id, rect, s);
         }
         var outlineClip = clip;
@@ -638,7 +667,6 @@ internal sealed partial class LayoutTree
                 if (s.Filter != null) dc.PopLayer();
                 dc.FillRect(rect, new Paint(s.Mask!.BrushFor(rect), BlendMode.DstIn));
             }
-            if (backdropLayer) dc.PopLayer();
             dc.PopLayer();
         }
     }
@@ -679,6 +707,27 @@ internal sealed partial class LayoutTree
         }
         dc.Restore();
         _paintedBottom = float.PositiveInfinity;
+    }
+
+    private void PaintFieldsetLegendGap(DrawingContext dc, int id, Rect rect, in BoxStyle style, BoxEdges edges)
+    {
+        if (edges.Top <= 0) return;
+        int legend = _dom.FlatFirst(id);
+        if (legend <= 0 || _dom.Tag(legend) != "legend") return;
+        var legendStyle = _boxes[legend].Style;
+        var label = ChoiceLabel(legend, _dom.TextContent(legend), legendStyle);
+        float left = rect.Left + style.PaddingLeft - 4;
+        float width = label.Width + 8;
+        if (left < rect.Left || left + width > rect.Right || width <= 0) return;
+        Color fill = style.Background;
+        if (fill.IsTransparent)
+        {
+            int parent = _dom.FlatParent(id);
+            fill = parent > 0 ? _boxes[parent].Style.Background : Color.Transparent;
+        }
+        if (fill.IsTransparent) fill = Color.White;
+        Flush(dc);
+        dc.FillRect(new Rect(left, rect.Top, width, edges.Top + 1), fill);
     }
 
     private void PaintInline(DrawingContext dc, Paragraph paragraph, in BoxStyle root, float x, float y, Rect clip)

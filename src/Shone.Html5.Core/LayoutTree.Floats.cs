@@ -124,7 +124,8 @@ internal sealed partial class LayoutTree
             // boundary when the next exclusion expires or a column can break.
             ChargeFlow(1 + text.Length / 16);
             _paragraphs++;
-            var layout = _text.CreateLayout(text, Formatting(style), available);
+            // Fragments separated by float bands or columns continue the same paragraph.
+            var layout = _text.CreateLayout(text, FragmentStyle(style, sourceStart), available);
             if (layout.LineCount == 0) break;
             if (layout.GetLine(0).Width > available && float.IsFinite(band.Next))
             {
@@ -143,10 +144,10 @@ internal sealed partial class LayoutTree
                 {
                     int start = layout.GetLine(i).StartOffset;
                     int stop = i + 1 == line ? finish : layout.GetLine(i + 1).StartOffset;
-                    if (stop > start) AddText(owner, first, flow, Shape(text[start..stop], style, available), left, dy, ref cursor, sourceStart + start, stop - start);
+                    if (stop > start) AddText(owner, first, flow, Shape(text[start..stop], style, available, sourceStart + start), left, dy, ref cursor, sourceStart + start, stop - start);
                 }
             }
-            else AddText(owner, first, flow, finish == text.Length ? layout : Shape(text[..finish], style, available), left, dy, ref cursor, sourceStart, finish);
+            else AddText(owner, first, flow, finish == text.Length ? layout : Shape(text[..finish], style, available, sourceStart), left, dy, ref cursor, sourceStart, finish);
             sourceStart += finish;
             if (finish == text.Length) break;
             text = text[finish..];
@@ -154,10 +155,13 @@ internal sealed partial class LayoutTree
         y = cursor - dy;
     }
 
-    private TextLayout Shape(string text, in BoxStyle style, float width)
+    private ParagraphStyle FragmentStyle(in BoxStyle style, int start) =>
+        start == 0 || style.TextIndent == default ? Formatting(style) : Formatting(style with { TextIndent = default });
+
+    private TextLayout Shape(string text, in BoxStyle style, float width, int start)
     {
         _paragraphs++;
-        return _text.CreateLayout(text, Formatting(style), width);
+        return _text.CreateLayout(text, FragmentStyle(style, start), width);
     }
 
     private void AddText(int owner, int leaf, FragmentFlow flow, TextLayout layout, float x, float dy, ref float y, int start, int length)

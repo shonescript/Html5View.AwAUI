@@ -227,6 +227,9 @@ internal sealed partial class LayoutTree
         }
     }
 
+    // CSS 2.1 §17.5.3 treats inline-only vertical-align values as baseline on table cells.
+    private static bool BaselineCell(CellAlign align) => align is not (CellAlign.Top or CellAlign.Middle or CellAlign.Bottom);
+
     private void PlaceCells(TableScratch data, TableFlow flow)
     {
         var rows = CollectionsMarshal.AsSpan(data.Rows);
@@ -242,7 +245,7 @@ internal sealed partial class LayoutTree
                 int span = TableAttributes.ColSpan(_dom.Attribute(n, "colspan"));
                 int down = TableAttributes.RowSpan(_dom.Attribute(n, "rowspan"));
                 int end = down == 0 ? section.Limit : Math.Min(section.Limit, i + down);
-                if (end > i + 1 || _boxes[n].Style.Vertical == CellAlign.Baseline) flow.IndependentCells = false;
+                if (end > i + 1 || BaselineCell(_boxes[n].Style.Vertical)) flow.IndependentCells = false;
                 while (x < data.Tracks.Count && data.Tracks[x].Until > i)
                 {
                     x++;
@@ -276,7 +279,7 @@ internal sealed partial class LayoutTree
                 float width = SpanWidth(tracks, cell.Column, cell.Span);
                 cell.Top = top;
                 cell.Height = MeasureCell(cell.Id, width, availableHeight, cell.Text);
-                if (_boxes[cell.Id].Style.Vertical == CellAlign.Baseline)
+                if (BaselineCell(_boxes[cell.Id].Style.Vertical))
                 {
                     cell.Baseline = FirstBaseline(cell.Id);
                     row.Baseline = Math.Max(row.Baseline, cell.Baseline);
@@ -286,7 +289,7 @@ internal sealed partial class LayoutTree
                 foreach (ref var cell in cells[row.First..row.Limit])
                 {
                     ref var box = ref _boxes[cell.Id];
-                    if (box.Style.Vertical != CellAlign.Baseline) continue;
+                    if (!BaselineCell(box.Style.Vertical)) continue;
                     cell.Baseline = row.Baseline - cell.Baseline;
                     float content = (box.Flow?.Total ?? 0) + box.Style.PaddingTop + box.Style.PaddingBottom;
                     cell.Height = Math.Max(cell.Height, content + cell.Baseline);
@@ -359,7 +362,7 @@ internal sealed partial class LayoutTree
         box.Local = rect;
         if (box.Flow is not { } flow) return;
         float extra = Math.Max(0, rect.Height - box.Style.PaddingTop - box.Style.PaddingBottom - flow.Total);
-        flow.ContentOffset = box.Style.Vertical switch { CellAlign.Middle => extra / 2, CellAlign.Bottom => extra, CellAlign.Baseline => baseline, _ => 0 };
+        flow.ContentOffset = box.Style.Vertical switch { CellAlign.Middle => extra / 2, CellAlign.Bottom => extra, CellAlign.Top => 0, _ => baseline };
     }
 
     private void AttachBox(int owner, int id, float advance)

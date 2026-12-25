@@ -232,9 +232,7 @@ internal sealed partial class PageScript
         {
             byte[]? rgba = canvas.Read(Id(ref c), c.GetInt32(0), c.GetInt32(1), c.GetInt32(2), c.GetInt32(3));
             if (rgba == null) return default;
-            var values = new JsValue[rgba.Length];
-            for (int i = 0; i < rgba.Length; i++) values[i] = (int)rgba[i];
-            return c.CreateArray(values);
+            return Convert.ToBase64String(rgba);
         });
         engine.SetFunction("__page_putPixels", (ref JsCallContext c) =>
         {
@@ -311,30 +309,32 @@ internal sealed partial class PageScript
                 number('d','m22',1),number('e','m41',0),number('f','m42',0));
             }
           }
-          function pixelSize(w,h) {
+          const readbackToken={};
+          function pixelSize(w,h,maxPixels=8388608) {
             if (!w || !h) throw new DOMException('Empty image','IndexSizeError');
-            if (w*h>4096) throw new RangeError('Canvas pixel budget exceeded');
+            if (w>8192 || h>8192 || w*h>maxPixels) throw new RangeError('Canvas pixel budget exceeded');
           }
           const pixelBuffers=new WeakSet(),livePixels=[];
-          let pixelBytes=0;
-          function chargePixels(data){
+          let pixelBytes=0,ordinaryPixelBytes=0;
+          function chargePixels(data,readback=false){
             const buffer=data.buffer;
             if(pixelBuffers.has(buffer))return;
-            const size=buffer.byteLength;
-            if(livePixels.length>=4096||pixelBytes+size>33554432){
+            const size=data.byteLength;
+            if(livePixels.length>=4096||pixelBytes+size>67108864||!readback&&ordinaryPixelBytes+size>33554432){
               let keep=0;
               for(const entry of livePixels){
-                if(entry.ref.deref()===undefined)pixelBytes-=entry.size;
+                if(entry.ref.deref()===undefined){pixelBytes-=entry.size;if(entry.ordinary)ordinaryPixelBytes-=entry.size;}
                 else livePixels[keep++]=entry;
               }
               livePixels.length=keep;
-              if(keep>=4096||pixelBytes+size>33554432)throw new RangeError('Page pixel budget exceeded');
+              if(keep>=4096||pixelBytes+size>67108864||!readback&&ordinaryPixelBytes+size>33554432)throw new RangeError('Page pixel budget exceeded');
             }
-            livePixels.push({ref:new WeakRef(buffer),size});
-            pixelBuffers.add(buffer);pixelBytes+=size;
+            livePixels.push({ref:new WeakRef(buffer),size,ordinary:!readback});
+            pixelBuffers.add(buffer);pixelBytes+=size;if(!readback)ordinaryPixelBytes+=size;
           }
           class ImageData {
-            constructor(w,h,rows) {
+            constructor(w,h,rows,internalToken) {
+              const readback=internalToken===readbackToken;
               let data;
               if(w instanceof Uint8ClampedArray){
                 data=w; w=h>>>0;
@@ -342,9 +342,9 @@ internal sealed partial class PageScript
                 h=rows===undefined ? data.length/(4*w) : rows>>>0;
                 if(!Number.isInteger(h) || w*h*4!==data.length) throw new DOMException('Invalid size','IndexSizeError');
               } else { w=w>>>0; h=h>>>0; }
-              pixelSize(w,h);
+              pixelSize(w,h,readback?16777216:8388608);
               data??=new Uint8ClampedArray(w*h*4);
-              chargePixels(data);
+              chargePixels(data,readback);
               Object.defineProperties(this,{width:{value:w},height:{value:h},colorSpace:{value:'srgb'},data:{value:data}});
             }
           }
@@ -413,14 +413,15 @@ internal sealed partial class PageScript
               if(w===undefined) host.paintText.call(this,true,String(text),+x,+y);
               else host.paintText.call(this,true,String(text),+x,+y,+w);
             }
-            createImageData(w,h) { return w instanceof ImageData ? new ImageData(w.width,w.height) : new ImageData(Math.abs(w|0),Math.abs(h|0)); }
+            createImageData(w,h) { return w instanceof ImageData ? new ImageData(w.width,w.height,undefined,readbackToken) : new ImageData(Math.abs(w|0),Math.abs(h|0)); }
             getImageData(x,y,w,h) {
               x|=0; y|=0; w|=0; h|=0;
               if(w<0){x+=w;w=-w;} if(h<0){y+=h;h=-h;}
-              const result=new ImageData(w,h);
+              pixelSize(w,h,16777216);
+              const result=new ImageData(w,h,undefined,readbackToken);
               const values=host.readPixels.call(this,x,y,w,h);
               if (!values) throw new DOMException('Unsupported canvas readback operation or budget exceeded','NotSupportedError');
-              result.data.set(values); return result;
+              result.data.set(Uint8Array.fromBase64(values)); return result;
             }
             putImageData(image,x,y,sx,sy,w,h) {
               if (!(image instanceof ImageData)) throw new TypeError('Expected ImageData');

@@ -43,7 +43,7 @@ internal sealed partial class PageScript
                 const buffer=visit(value.buffer,depth+1);
                 if(value instanceof DataView)result=new DataView(buffer,value.byteOffset,value.byteLength);
                 else{
-                  const type=[...integerViews,Float32Array,Float64Array].find(t=>value instanceof t);
+              const type=[...integerViews,Float32Array,Float64Array].find(t=>typeof t==='function'&&value instanceof t);
                   if(!type)throw cloneError();
                   result=new type(buffer,value.byteOffset,value.length);
                 }
