@@ -6,6 +6,12 @@ internal sealed partial class PageScript
           const integerViews=[Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,
             BigInt64Array,BigUint64Array];
           globalThis.crypto={
+            randomUUID(){
+              const bytes=host.random(16);
+              bytes[6]=(bytes[6]&15)|64; bytes[8]=(bytes[8]&63)|128;
+              const hex=bytes.map(value=>value.toString(16).padStart(2,'0')).join('');
+              return hex.slice(0,8)+'-'+hex.slice(8,12)+'-'+hex.slice(12,16)+'-'+hex.slice(16,20)+'-'+hex.slice(20);
+            },
             subtle:{async digest(algorithm,input){
               if(String(algorithm?.name??algorithm).toUpperCase()!=='SHA-256')
                 throw new DOMException('Unsupported hash','NotSupportedError');
@@ -114,7 +120,16 @@ internal sealed partial class PageScript
             return store;
           }
           const localStorage=createStorage(),sessionStorage=createStorage();
+          const storageManager=Object.freeze({
+            async estimate(){
+              const usage=storageState(localStorage).characters*2;
+              return Object.freeze({usage,quota:2097152,usageDetails:Object.freeze({localStorage:usage})});
+            },
+            async persist(){return false},
+            async persisted(){return false}
+          });
           Object.assign(globalThis,{Storage,localStorage,sessionStorage});
+          Object.defineProperty(globalThis.navigator,'storage',{value:storageManager,enumerable:true});
           // IndexedDB is intentionally unavailable. Publish a bounded async
           // failure instead of exposing a host database or filesystem.
           const databaseRequests=new WeakMap();
@@ -188,6 +203,7 @@ internal sealed partial class PageScript
             if(typeof globalThis.console[method]!=='function')globalThis.console[method]=()=>{};
           Object.defineProperties(globalThis,{
             origin:{get:()=>host.environment('origin')},
+            isSecureContext:{get:()=>host.environment('secure')==='true'},
             scrollX:{get:host.scrollX},pageXOffset:{get:host.scrollX},
             scrollY:{get:host.scrollY},pageYOffset:{get:host.scrollY}
           });

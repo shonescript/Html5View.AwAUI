@@ -294,6 +294,8 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<int>("__page_clearTimer", id => ClearTimer(id));
             engine.SetFunction<JsValue, int, int>("__page_internalTask", (callback, delay) => ScheduleTimer(callback, delay, false, true));
             engine.SetFunction<int>("__page_clearInternalTask", id => ClearTimer(id, true));
+            engine.SetFunction<JsValue, int, int, int>("__page_schedulerTask", (callback, delay, priority) =>
+                ScheduleTimer(callback, delay, false, true, Math.Clamp(priority, 0, 2)));
             engine.SetFunction<JsValue>("__page_report", value => _reported ??= JsException.FromThrownValue(value));
             engine.SetFunction<JsValue>("__page_reportJob", value =>
             {

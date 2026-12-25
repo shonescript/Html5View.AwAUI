@@ -44,6 +44,7 @@ public sealed partial class HtmlDocument
         internal readonly HashSet<string> Registered = new(StringComparer.Ordinal);
         internal string? RootId;
         internal int ModuleCount;
+        internal long Bytes;
     }
 
     private sealed record ExternalModuleCache(Uri Address, IReadOnlyList<Jaunt.JsModuleRequest> Dependencies);
@@ -57,6 +58,7 @@ public sealed partial class HtmlDocument
     private const int MaxActiveScriptRequests = 12;
     private const int MaxModulesPerEntry = 256;
     private const int MaxExternalModuleCount = 256;
+    private const int MaxExternalModuleBytes = 16 * 1024 * 1024;
     private int _externalModuleCount;
     private bool _drainingDeferred;
     private bool _deferredWakePending;
@@ -344,6 +346,9 @@ public sealed partial class HtmlDocument
                 existingRuntime.RegisterExternalModuleAlias(id, requestedId, type);
             return;
         }
+        if (bytes.Length > MaxExternalModuleBytes - graph.Bytes)
+            throw new InvalidOperationException("External module graph byte budget exceeded.");
+        graph.Bytes += bytes.Length;
         graph.Discovered.Add(moduleKey);
         if (type == null) graph.RootId ??= id;
         if (graph.ModuleCount >= MaxModulesPerEntry)

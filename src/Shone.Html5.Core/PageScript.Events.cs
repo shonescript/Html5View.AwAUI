@@ -9,7 +9,7 @@ internal readonly record struct PagePointer(float X, float Y, int Id = 1, string
 internal sealed partial class PageScript
 {
     private const string HandlerBindings = """
-          for (const type of ['click','load','error','input','beforeinput','compositionstart','compositionupdate','compositionend','scroll','wheel','toggle','keydown','resize','readystatechange','loadend',
+          for (const type of ['click','load','error','input','beforeinput','beforematch','compositionstart','compositionupdate','compositionend','scroll','wheel','toggle','keydown','resize','readystatechange','loadend',
             'blur','focus','focusin','focusout','dblclick','mousedown','mouseup','mousemove','mouseenter','mouseleave','mouseover','mouseout',
             'pointerdown','pointermove','pointerup','pointercancel','pointerover','pointerout','pointerenter','pointerleave','keyup','keypress','abort','timeout','submit','invalid','reset','change','hashchange','finish','cancel','slotchange',
             'open','message','close','progress','loadstart','loadedmetadata','loadeddata','durationchange','canplay','playing','play','pause','timeupdate','seeking','seeked','ended','volumechange','ratechange']) {

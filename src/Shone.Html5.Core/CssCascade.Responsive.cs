@@ -219,15 +219,125 @@ internal sealed partial class CssCascade
         if (name == "nth-child")
         {
             if (!Take(ref selector, '(')) return false;
-            int end = selector.IndexOf(')');
-            if (end is < 1 or > 32) return false;
-            value = selector[..end].Trim().ToString().ToLowerInvariant();
-            if (value is not ("odd" or "even") && !int.TryParse(value, out _)) return false;
+            int end = FindTopLevel(selector, ")");
+            if (end is < 1 or > 256) return false;
+            var argument = selector[..end].Trim();
+            int of = NthOfIndex(argument);
+            var formula = of < 0 ? argument : argument[..of].TrimEnd();
+            if (!TryParseAnB(formula, out int a, out int b)) return false;
+            value = $"{a},{b}";
+            Group? options = null;
+            if (of >= 0)
+            {
+                var filter = argument[(of + 2)..].Trim();
+                if (filter.IsEmpty) return false;
+                options = CompileGroup(filter, null, 0);
+                if (options.Alternatives.Length == 0) return false;
+            }
+            selector = selector[(end + 1)..];
+            test = new(name, ':', value, Options: options);
+            return true;
+        }
+        else if (name is "lang" or "dir")
+        {
+            if (!Take(ref selector, '(')) return false;
+            int end = FindTopLevel(selector, ")");
+            if (end is < 1 or > 256) return false;
+            var argument = selector[..end].Trim();
+            if (name == "dir")
+            {
+                value = argument.ToString().ToLowerInvariant();
+                if (value is not ("ltr" or "rtl")) return false;
+            }
+            else
+            {
+                if (!TryParseLanguageRanges(argument, out value)) return false;
+            }
             selector = selector[(end + 1)..];
         }
         else if (name is not ("root" or "first-child" or "last-child" or "only-child" or "empty" or "hover" or "active" or "focus" or "focus-within" or
             "enabled" or "disabled" or "checked" or "required" or "optional" or "placeholder-shown" or "link" or "any-link")) return false;
         test = new(name, ':', value);
+        return true;
+    }
+
+    private static int NthOfIndex(ReadOnlySpan<char> argument)
+    {
+        int round = 0, square = 0;
+        char quote = '\0';
+        for (int i = 0; i + 1 < argument.Length; i++)
+        {
+            char c = argument[i];
+            if (c == '\\') { i++; continue; }
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (c is '\'' or '"') { quote = c; continue; }
+            if (round == 0 && square == 0 && char.IsWhiteSpace(c))
+            {
+                int word = i;
+                while (word < argument.Length && char.IsWhiteSpace(argument[word])) word++;
+                if (word + 2 <= argument.Length && argument[word..].StartsWith("of", StringComparison.OrdinalIgnoreCase) &&
+                    (word + 2 == argument.Length || char.IsWhiteSpace(argument[word + 2])))
+                    return word;
+                i = word - 1;
+                continue;
+            }
+            if (c == '(') round++;
+            else if (c == ')' && round > 0) round--;
+            else if (c == '[') square++;
+            else if (c == ']' && square > 0) square--;
+        }
+        return -1;
+    }
+
+    private static bool TryParseAnB(ReadOnlySpan<char> formula, out int a, out int b)
+    {
+        a = 0;
+        b = 0;
+        Span<char> compact = stackalloc char[64];
+        int length = 0;
+        foreach (char c in formula)
+        {
+            if (char.IsWhiteSpace(c)) continue;
+            if (length == compact.Length) return false;
+            compact[length++] = char.ToLowerInvariant(c);
+        }
+        var text = compact[..length];
+        if (text.SequenceEqual("odd")) { a = 2; b = 1; return true; }
+        if (text.SequenceEqual("even")) { a = 2; b = 0; return true; }
+        int n = text.IndexOf('n');
+        if (n < 0) return int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out b);
+        if (text[(n + 1)..].IndexOf('n') >= 0) return false;
+        var coefficient = text[..n];
+        if (coefficient.IsEmpty || coefficient.SequenceEqual("+")) a = 1;
+        else if (coefficient.SequenceEqual("-")) a = -1;
+        else if (!int.TryParse(coefficient, System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out a)) return false;
+        var offset = text[(n + 1)..];
+        if (offset.IsEmpty) return true;
+        if (offset[0] is not ('+' or '-')) return false;
+        return int.TryParse(offset, System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out b);
+    }
+
+    private static bool TryParseLanguageRanges(ReadOnlySpan<char> argument, out string value)
+    {
+        value = "";
+        var ranges = new List<string>();
+        while (!argument.IsEmpty)
+        {
+            int comma = FindTopLevel(argument, ",");
+            var range = argument[..comma].Trim();
+            if (range.Length >= 2 && range[0] is '\'' or '"' && range[^1] == range[0]) range = range[1..^1];
+            if (range.IsEmpty) return false;
+            foreach (char c in range)
+                if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '*')) return false;
+            ranges.Add(range.ToString().ToLowerInvariant());
+            if (comma == argument.Length) break;
+            argument = argument[(comma + 1)..];
+        }
+        if (ranges.Count == 0) return false;
+        value = string.Join(',', ranges);
         return true;
     }
 
@@ -246,6 +356,8 @@ internal sealed partial class CssCascade
         switch (test.Name)
         {
             case "root": return dom.Parent(id) == 0;
+            case "dir": return Direction(dom, id) == test.Value;
+            case "lang": return LanguageMatches(dom, id, test.Value);
             case "focus": return dom.FocusTarget == id;
             case "hover": return dom.FlatContains(id, dom.HoverTarget);
             case "active": return dom.FlatContains(id, dom.PressedTarget);
@@ -261,6 +373,17 @@ internal sealed partial class CssCascade
             case "first-child": return ElementSibling(dom, id, true, ref budget) < 0;
             case "last-child": return ElementSibling(dom, id, false, ref budget) < 0;
             case "only-child": return ElementSibling(dom, id, true, ref budget) < 0 && ElementSibling(dom, id, false, ref budget) < 0;
+            case "nth-child":
+                int ordinal = 0;
+                int parent = dom.Parent(id);
+                for (int sibling = parent < 0 ? -1 : dom.FirstChild(parent); sibling >= 0; sibling = dom.NextSibling(sibling))
+                {
+                    Require(--budget >= 0);
+                    if (!dom.IsElement(sibling) || test.Options is { } filter && !MatchesAny(dom, filter, sibling, ref budget)) continue;
+                    ordinal++;
+                    if (sibling == id) break;
+                }
+                return NthMatches(test.Value, ordinal);
             case "empty":
                 for (int c = dom.FirstChild(id); c >= 0; c = dom.NextSibling(c))
                 {
@@ -270,12 +393,72 @@ internal sealed partial class CssCascade
                 return true;
             default:
                 int ordinal = dom.ElementOrdinal(id, ref budget);
-                return test.Value switch
-                {
-                    "odd" => (ordinal & 1) != 0,
-                    "even" => (ordinal & 1) == 0,
-                    _ => int.TryParse(test.Value, out int expected) && ordinal == expected
-                };
+                return false;
         }
+    }
+
+    private static bool MatchesAny(DomTree dom, Group group, int id, ref int budget)
+    {
+        foreach (var alternative in group.Alternatives)
+            if (Matches(dom, alternative, id, ref budget)) return true;
+        return false;
+    }
+
+    private static bool NthMatches(string formula, int position)
+    {
+        int comma = formula.IndexOf(',');
+        if (comma < 1 || !int.TryParse(formula.AsSpan(0, comma), out int a) ||
+            !int.TryParse(formula.AsSpan(comma + 1), out int b)) return false;
+        int offset = position - b;
+        if (a == 0) return offset == 0;
+        return offset % a == 0 && offset / a >= 0;
+    }
+
+    private static string? Direction(DomTree dom, int id)
+    {
+        for (int current = id; current > 0; current = dom.Parent(current))
+        {
+            var value = dom.Attribute(current, "dir");
+            if (value == null) continue;
+            value = value.Trim().ToLowerInvariant();
+            if (value is "ltr" or "rtl") return value;
+            if (value == "auto") return null;
+        }
+        return "ltr";
+    }
+
+    private static bool LanguageMatches(DomTree dom, int id, string ranges)
+    {
+        string? language = null;
+        for (int current = id; current > 0; current = dom.Parent(current))
+        {
+            language = dom.Attribute(current, "lang") ?? dom.Attribute(current, "xml:lang");
+            if (language != null) break;
+        }
+        if (string.IsNullOrWhiteSpace(language)) return false;
+        var tags = language.Trim().ToLowerInvariant().Split('-');
+        foreach (string range in ranges.Split(','))
+        {
+            if (range == "*") return true;
+            var subtags = range.Split('-');
+            int tagIndex = 0;
+            bool matched = true;
+            foreach (string subtag in subtags)
+            {
+                if (subtag == "*")
+                {
+                    if (tagIndex < tags.Length) tagIndex++;
+                    continue;
+                }
+                if (tagIndex >= tags.Length || !tags[tagIndex].Equals(subtag, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = false;
+                    break;
+                }
+                tagIndex++;
+            }
+            if (matched) return true;
+        }
+        return false;
     }
 }

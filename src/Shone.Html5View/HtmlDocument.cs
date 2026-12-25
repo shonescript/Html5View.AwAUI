@@ -303,6 +303,10 @@ public sealed partial class HtmlDocument : IDisposable
         if(_allowStyleResources && name=="href" && _dom.Tag(id)=="base")Tree.BackgroundsChanged=true;
         if (change == DomChange.Attribute && name is "type" or "readonly" && id == Tree.Focused)
             SetTextControl(id, id, id);
+        // Images created with new Image() are intentionally detached while their
+        // source is assigned. They still load and must be able to queue load/error.
+        if (change == DomChange.Attribute && _dom.Tag(id) == "img" && name is "src" or "srcset" or "sizes" or "loading")
+            UpdateSource(id);
         if(_dom.HasSvgAnimations && (change==DomChange.Children || _dom.IsSvg(id))) _svgDirty=true;
         if(change==DomChange.Children || name is "src" or "srcdoc" or "sandbox")
         {
@@ -327,7 +331,6 @@ public sealed partial class HtmlDocument : IDisposable
             if (_dom.Tag(id) == "source" && _dom.Tag(_dom.Parent(id)) == "picture" && name is "srcset" or "sizes" or "media" or "type")
                 RefreshPicture(_dom.Parent(id));
             if (_dom.Tag(id) == "canvas" && name is "width" or "height") ResizeCanvas(id);
-            if (_dom.Tag(id) == "img" && name is "src" or "srcset" or "sizes" or "loading") UpdateSource(id);
             if (_dom.Tag(id) == "video" && name == "poster") UpdateSource(id);
         }
         Request();

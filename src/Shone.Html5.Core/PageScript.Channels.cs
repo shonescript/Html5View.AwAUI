@@ -302,7 +302,6 @@ internal sealed partial class PageScript
             }
           }
           semanticStringAttribute(HTMLVideoElement,'poster');
-          class HTMLIFrameElement extends HTMLElement {}
           Object.assign(semanticTypes,{audio:HTMLAudioElement,video:HTMLVideoElement,iframe:HTMLIFrameElement});
           for(const key of ['src','srcdoc','name','width','height'])semanticStringAttribute(HTMLIFrameElement,key);
           Object.assign(globalThis,{WebSocket,HTMLMediaElement,HTMLAudioElement,HTMLVideoElement,HTMLIFrameElement});

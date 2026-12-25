@@ -47,46 +47,165 @@ internal sealed partial class CssCascade
     {
         color = default;
         if (text[^1] != ')') return false;
-        bool polar = text.StartsWith("oklch(");
+        bool oklab = text.StartsWith("oklab(") || text.StartsWith("oklch(");
+        bool polar = text.StartsWith("oklch(") || text.StartsWith("lch(");
         var args = text[6..^1].Trim();
+        if (!oklab) args = text[(polar ? 4 : 4)..^1].Trim();
         float alpha = 1;
+        if (!ColorArguments(args, out var values, out alpha) || values.Length != 3) return false;
+        if (!oklab)
+        {
+            if (!Number(values[0], out float light)) return false;
+            if (values[0].EndsWith('%')) light *= .01f;
+            if (polar)
+            {
+                if (!Number(values[1].AsSpan().TrimEnd('%'), out float chroma)) return false;
+                if (values[1].EndsWith('%')) chroma *= 1.5f;
+                if (!Angle(values[2], out float angle)) return false;
+                float radians = angle * (MathF.PI / 180);
+                var lab = new Vector3(light, chroma * MathF.Cos(radians), chroma * MathF.Sin(radians));
+                color = Srgb(FromCieLab(lab), alpha);
+                return true;
+            }
+            if (!Axis(values[1], 1.25f, out float a) || !Axis(values[2], 1.25f, out float b)) return false;
+            color = Srgb(FromCieLab(new(light, a, b)), alpha);
+            return true;
+        }
+
+        if (!Channel(values[0], 1, out float oklight)) return false;
+        if (polar)
+        {
+            if (!Number(values[1].AsSpan().TrimEnd('%'), out float chroma)) return false;
+            if (values[1].EndsWith('%')) chroma *= .004f;
+            if (!Angle(values[2], out float angle)) return false;
+            float radians = angle * (MathF.PI / 180);
+            color = Srgb(FromLab(new(oklight, chroma * MathF.Cos(radians), chroma * MathF.Sin(radians))), alpha);
+            return true;
+        }
+        if (!Axis(values[1], .004f, out float oa) || !Axis(values[2], .004f, out float ob)) return false;
+        color = Srgb(FromLab(new(oklight, oa, ob)), alpha);
+        return true;
+
+        static bool Axis(string token, float percentScale, out float channel)
+        {
+            if (!token.EndsWith('%')) return Number(token, out channel);
+            if (!Number(token.AsSpan(0, token.Length - 1), out channel)) return false;
+            channel *= percentScale;
+            return true;
+        }
+    }
+
+    private static Vector3 FromCieLab(Vector3 lab)
+    {
+        static float Inverse(float value)
+        {
+            const float delta = 6f / 29;
+            return value > delta ? value * value * value : 3 * delta * delta * (value - 4f / 29);
+        }
+        float fy = (lab.X + 16) / 116, fx = fy + lab.Y / 500, fz = fy - lab.Z / 200;
+        float x = .96422f * Inverse(fx), y = Inverse(fy), z = .82521f * Inverse(fz);
+        // Bradford-adapt D50 to the D65 white point used by sRGB.
+        float d65x = .9555766f*x - .0230393f*y + .0631636f*z;
+        float d65y = -.0282895f*x + 1.0099416f*y + .0210077f*z;
+        float d65z = .0122982f*x - .0204830f*y + 1.3299098f*z;
+        return ToSrgb(new(3.2409699f*d65x - 1.5373832f*d65y - .4986108f*d65z,
+            -.9692436f*d65x + 1.8759675f*d65y + .0415551f*d65z,
+            .0556301f*d65x - .2039770f*d65y + 1.0569715f*d65z));
+    }
+
+    private static bool HwbColor(ReadOnlySpan<char> text, out Color color)
+    {
+        color = default;
+        if (text.Length < 7 || text[^1] != ')' || !ColorArguments(text[4..^1], out var values, out float alpha) || values.Length != 3 ||
+            !Angle(values[0], out float hue) || !Percent(values[1], out float white) || !Percent(values[2], out float black)) return false;
+        float sum = white + black;
+        if (sum >= 1)
+        {
+            float gray = sum == 0 ? 0 : white / sum;
+            color = Srgb(new(gray, gray, gray), alpha);
+            return true;
+        }
+        float h = ((hue % 360) + 360) % 360 / 60;
+        float chroma = 1 - white - black;
+        float x = chroma * (1 - MathF.Abs(h % 2 - 1));
+        Vector3 rgb = h switch
+        {
+            < 1 => new(chroma, x, 0), < 2 => new(x, chroma, 0), < 3 => new(0, chroma, x),
+            < 4 => new(0, x, chroma), < 5 => new(x, 0, chroma), _ => new(chroma, 0, x)
+        };
+        color = Srgb(rgb + new Vector3(white), alpha);
+        return true;
+    }
+
+    private static bool ColorFunction(ReadOnlySpan<char> text, out Color color)
+    {
+        color = default;
+        if (text.Length < 8 || text[^1] != ')' || !ColorArguments(text[6..^1], out var values, out float alpha) || values.Length != 4)
+            return false;
+        string space = values[0];
+        Span<float> channels = stackalloc float[3];
+        for (int i = 0; i < channels.Length; i++)
+        {
+            if (!Number(values[i + 1].AsSpan().TrimEnd('%'), out channels[i])) return false;
+            if (values[i + 1].EndsWith('%')) channels[i] *= .01f;
+        }
+        Vector3 linear;
+        if (space is "srgb")
+        {
+            color = Srgb(new(channels[0], channels[1], channels[2]), alpha);
+            return true;
+        }
+        if (space is "srgb-linear") linear = new(channels[0], channels[1], channels[2]);
+        else if (space is "display-p3")
+        {
+            Vector3 p3 = new(DecodeSrgb(channels[0]), DecodeSrgb(channels[1]), DecodeSrgb(channels[2]));
+            float x = .48657095f*p3.X + .26566769f*p3.Y + .19821729f*p3.Z;
+            float y = .22897456f*p3.X + .69173852f*p3.Y + .07928691f*p3.Z;
+            float z = .04511338f*p3.Y + 1.04394437f*p3.Z;
+            linear = new(3.2409699f*x - 1.5373832f*y - .4986108f*z,
+                -.9692436f*x + 1.8759675f*y + .0415551f*z,
+                .0556301f*x - .2039770f*y + 1.0569715f*z);
+        }
+        else return false;
+        color = Srgb(ToSrgb(linear), alpha);
+        return true;
+    }
+
+    private static float DecodeSrgb(float value) => value <= .04045f ? value / 12.92f : MathF.Pow((value + .055f) / 1.055f, 2.4f);
+
+    private static bool ColorArguments(ReadOnlySpan<char> args, out string[] values, out float alpha)
+    {
+        alpha = 1;
         int slash = args.IndexOf('/');
         if (slash >= 0)
         {
-            if (!Channel(args[(slash + 1)..].Trim(), 1, out alpha)) return false;
-            args = args[..slash].TrimEnd();
+            if (args[(slash + 1)..].Contains('/') || !Channel(args[(slash + 1)..].Trim(), 1, out alpha))
+            { values = []; return false; }
+            args = args[..slash];
         }
-        int space = args.IndexOfAny(Whitespace);
-        if (space < 1 || !Channel(args[..space], 1, out float light)) return false;
-        args = args[space..].TrimStart();
-        space = args.IndexOfAny(Whitespace);
-        if (space < 1 || !Axis(args[..space], out float a)) return false;
-        args = args[space..].Trim();
-        float b;
-        if (polar)
-        {
-            float factor = MathF.PI / 180;
-            if (args.EndsWith("deg")) args = args[..^3];
-            else if (args.EndsWith("turn")) { args = args[..^4]; factor = MathF.Tau; }
-            else if (args.EndsWith("grad")) { args = args[..^4]; factor = MathF.PI / 200; }
-            else if (args.EndsWith("rad")) { args = args[..^3]; factor = 1; }
-            if (!Number(args, out float angle)) return false;
-            var (sin, cos) = MathF.SinCos(angle * factor);
-            a = Math.Max(0, a);
-            b = a * sin;
-            a *= cos;
-        }
-        else if (!Axis(args, out b)) return false;
-        color = Srgb(FromLab(new(light, a, b)), alpha);
+        values = args.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         return true;
+    }
 
-        static bool Axis(ReadOnlySpan<char> token, out float channel)
-        {
-            if (!token.EndsWith("%")) return Number(token, out channel);
-            if (!Number(token[..^1], out channel)) return false;
-            channel *= .004f;
-            return true;
-        }
+    private static bool Percent(string text, out float value)
+    {
+        value = 0;
+        if (!text.EndsWith('%') || !Number(text.AsSpan(0, text.Length - 1), out float raw)) return false;
+        value = Math.Clamp(raw / 100, 0, 1);
+        return true;
+    }
+
+    private static bool Angle(string text, out float degrees)
+    {
+        degrees = 0;
+        float scale = 1;
+        if (text.EndsWith("deg")) text = text[..^3];
+        else if (text.EndsWith("turn")) { text = text[..^4]; scale = 360; }
+        else if (text.EndsWith("grad")) { text = text[..^4]; scale = .9f; }
+        else if (text.EndsWith("rad")) { text = text[..^3]; scale = 180 / MathF.PI; }
+        if (!Number(text, out float value)) return false;
+        degrees = value * scale;
+        return true;
     }
 
     private List<string>? _currentColors;

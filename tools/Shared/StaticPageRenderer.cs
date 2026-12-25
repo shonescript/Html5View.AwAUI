@@ -58,14 +58,16 @@ internal static class StaticPageRenderer
             onCreate?.Invoke(active);
             var viewport = new Size(width, height);
             active.Layout(textEngine ?? new TestTextEngine(), viewport);
+            var visited = new List<string>();
             for (int navigation = 0; navigation <= 16; navigation++)
             {
                 HtmlDocument next = pump(active);
                 if (ReferenceEquals(next, active)) break;
+                if (visited.Count < 8) visited.Add(next.Address?.AbsoluteUri ?? "(unset)");
                 if (navigation == 16)
                 {
                     next.Dispose();
-                    throw new InvalidOperationException("Document navigation limit exceeded.");
+                    throw new InvalidOperationException("Document navigation limit exceeded: " + string.Join(" -> ", visited));
                 }
                 active.Detach();
                 active.Dispose();

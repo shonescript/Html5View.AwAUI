@@ -414,7 +414,15 @@ public sealed partial class HtmlDocument
         }
         state.Complete = true;
         _dom.PendingImages--;
-        if (_trusted && _dom.Tag(id)=="img") _dom.ImageEvents[id] = state;
+        if (_trusted && _dom.Tag(id)=="img")
+        {
+            _dom.ImageEvents[id] = state;
+            // Detached Image() instances do not pass through the connected-node
+            // invalidation path. Explicitly wake the document so their queued
+            // load/error event is delivered on the next script turn.
+            if (_updating && !_commitDrained) _deferredWakePending = true;
+            Request();
+        }
         if(vector!=null)Tree.ImageVector(id,vector);
         else Tree.Image(id, image);
     }

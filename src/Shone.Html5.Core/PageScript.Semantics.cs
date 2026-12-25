@@ -64,9 +64,16 @@ internal sealed partial class PageScript
               return {x:metrics[5],y:metrics[6]};
             }
           }
-          class SVGSVGElement extends SVGGraphicsElement {}
+          class SVGSVGElement extends SVGGraphicsElement {
+            createSVGRect(){
+              semanticReceiver(this,SVGSVGElement);
+              return new DOMRect(0,0,0,0);
+            }
+          }
           class SVGImageElement extends SVGGraphicsElement {}
           class SVGGElement extends SVGGraphicsElement {}
+          class SVGAnimateElement extends SVGElement {}
+          class SVGForeignObjectElement extends SVGGraphicsElement {}
           class SVGPathElement extends SVGGeometryElement {}
           class SVGRectElement extends SVGGeometryElement {}
           class SVGLineElement extends SVGGeometryElement {}
@@ -77,15 +84,40 @@ internal sealed partial class PageScript
           const svgTypes=Object.assign(Object.create(null),{
             svg:SVGSVGElement,image:SVGImageElement,g:SVGGElement,path:SVGPathElement,rect:SVGRectElement,
             line:SVGLineElement,ellipse:SVGEllipseElement,circle:SVGCircleElement,polyline:SVGPolylineElement,
-            polygon:SVGPolygonElement,foreignobject:SVGGraphicsElement,a:SVGGraphicsElement,use:SVGGraphicsElement
+            polygon:SVGPolygonElement,foreignobject:SVGForeignObjectElement,animate:SVGAnimateElement,
+            animatemotion:SVGAnimateElement,animatetransform:SVGAnimateElement,set:SVGAnimateElement,
+            a:SVGGraphicsElement,use:SVGGraphicsElement
           });
           Object.assign(globalThis,{SVGGraphicsElement,SVGGeometryElement,SVGImageElement,SVGGElement,SVGPathElement,
-            SVGRectElement,SVGLineElement,SVGEllipseElement,SVGCircleElement,SVGPolylineElement,SVGPolygonElement});
+            SVGRectElement,SVGLineElement,SVGEllipseElement,SVGCircleElement,SVGPolylineElement,SVGPolygonElement,
+            SVGAnimateElement,SVGForeignObjectElement});
           class HTMLImageElement extends HTMLElement {
             get currentSrc() { return host.currentSrc(idOf(this)); }
             get complete() { return host.complete(idOf(this)); }
             get naturalWidth() { return host.naturalWidth(idOf(this)); }
             get naturalHeight() { return host.naturalHeight(idOf(this)); }
+            decode() {
+              const source=this.currentSrc,failed=()=>new DOMException('The image could not be decoded','EncodingError');
+              if(!source)return Promise.reject(failed());
+              if(this.complete)return this.naturalWidth>0?Promise.resolve():Promise.reject(failed());
+              return new Promise((resolve,reject)=>{
+                let settled=false,observer;
+                const finish=success=>{
+                  if(settled)return;
+                  settled=true;observer?.disconnect();
+                  this.removeEventListener('load',check);this.removeEventListener('error',check);
+                  if(success)resolve();else reject(failed());
+                };
+                const check=()=>{
+                  if(this.currentSrc!==source){finish(false);return;}
+                  if(this.complete)finish(this.naturalWidth>0);
+                };
+                this.addEventListener('load',check);this.addEventListener('error',check);
+                observer=new MutationObserver(check);
+                observer.observe(this,{attributes:true,attributeFilter:['src','srcset','sizes']});
+                check();
+              });
+            }
             get width() { return this.isConnected ? this.offsetWidth : Number(this.getAttribute('width') ?? this.naturalWidth); }
             set width(value) { this.setAttribute('width',value >>> 0); }
             get height() { return this.isConnected ? this.offsetHeight : Number(this.getAttribute('height') ?? this.naturalHeight); }
@@ -104,6 +136,7 @@ internal sealed partial class PageScript
           class HTMLScriptElement extends HTMLElement {}
           class HTMLLinkElement extends HTMLElement {}
           class HTMLInputElement extends HTMLElement {}
+          class HTMLIFrameElement extends HTMLElement {}
           class HTMLDialogElement extends HTMLElement {}
           class HTMLDataListElement extends HTMLElement {}
           class HTMLLabelElement extends HTMLElement {}
@@ -123,7 +156,7 @@ internal sealed partial class PageScript
             time: HTMLTimeElement, data: HTMLDataElement, q: HTMLQuoteElement, blockquote: HTMLQuoteElement,
             ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement, form: HTMLFormElement,
             a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement, script: HTMLScriptElement, link: HTMLLinkElement,
-            input: HTMLInputElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement,
+            input: HTMLInputElement, iframe: HTMLIFrameElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement,
             select: HTMLSelectElement, button: HTMLButtonElement, label: HTMLLabelElement,
             dialog: HTMLDialogElement, datalist: HTMLDataListElement, optgroup: HTMLOptGroupElement
           });
@@ -205,8 +238,11 @@ internal sealed partial class PageScript
           semanticKeywordAttribute(HTMLElement, 'dir', 'dir', ['ltr', 'rtl', 'auto'], '');
           semanticProperty(HTMLElement, 'contentEditable', id => {
             const value = host.attr(id, 'contenteditable')?.toLowerCase();
-            return value === '' || value === 'true' ? 'true' : value === 'false' ? 'false' : 'inherit';
+            return value === '' || value === 'true' ? 'true' : value === 'false' ? 'false' :
+              value === 'plaintext-only' ? 'plaintext-only' : 'inherit';
           }, (id, value) => host.setAttr(id, 'contenteditable', semanticString(value)));
+          semanticBooleanAttribute(HTMLElement, 'inert');
+          semanticStringAttribute(HTMLElement, 'enterKeyHint', 'enterkeyhint');
           semanticBooleanKeyword(HTMLElement, 'draggable', 'draggable', false);
           semanticBooleanKeyword(HTMLElement, 'spellcheck', 'spellcheck', true);
           semanticProperty(HTMLElement, 'tabIndex', id => semanticReadLong(host.attr(id, 'tabindex'), -1),
@@ -282,6 +318,24 @@ internal sealed partial class PageScript
             return URL.parse(raw,host.environment('base'))?.href??raw;
           },(id,value)=>host.setAttr(id,'href',semanticString(value)));
           semanticKeywordAttribute(HTMLLinkElement,'referrerPolicy','referrerpolicy',referrerPolicies,'');
+          semanticStringAttribute(HTMLAnchorElement, 'ping');
+          semanticStringAttribute(HTMLInputElement, 'inputMode', 'inputmode');
+          semanticStringAttribute(HTMLInputElement, 'autocomplete');
+          semanticStringAttribute(HTMLInputElement, 'dirName', 'dirname');
+          semanticStringAttribute(HTMLInputElement, 'capture');
+          semanticBooleanAttribute(HTMLInputElement, 'autofocus');
+          semanticBooleanAttribute(HTMLInputElement, 'webkitdirectory');
+          semanticKeywordAttribute(HTMLIFrameElement, 'loading', 'loading', ['eager', 'lazy'], 'eager');
+          semanticStringAttribute(HTMLIFrameElement, 'allow');
+          const iframeSandboxLists = new WeakMap();
+          Object.defineProperty(HTMLIFrameElement.prototype, 'sandbox', {
+            configurable: true, enumerable: true,
+            get() {
+              semanticReceiver(this, HTMLIFrameElement);
+              if (!iframeSandboxLists.has(this)) iframeSandboxLists.set(this, tokenList(this, 'sandbox'));
+              return iframeSandboxLists.get(this);
+            }
+          });
           semanticProperty(HTMLOptionElement, 'value', id => host.attr(id, 'value') ?? node(id).text,
             (id, value) => host.setAttr(id, 'value', semanticString(value)));
           for (const type of [HTMLInputElement, HTMLTextAreaElement]) {
@@ -302,7 +356,7 @@ internal sealed partial class PageScript
             HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement, HTMLBRElement, HTMLHRElement,
             HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
             HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement, HTMLFormElement,
-            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLScriptElement, HTMLLinkElement, HTMLInputElement, HTMLTextAreaElement,
+            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLScriptElement, HTMLLinkElement, HTMLInputElement, HTMLIFrameElement, HTMLTextAreaElement,
             HTMLSelectElement, HTMLButtonElement, HTMLOptionElement, HTMLLabelElement, HTMLDialogElement,
             HTMLDataListElement, HTMLOptGroupElement]) {
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });

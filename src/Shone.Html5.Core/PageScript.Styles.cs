@@ -169,6 +169,17 @@ internal sealed partial class PageScript
           Element.prototype.getClientRects=function(){
             return DOMRectList.from(host.rects(idOf(this)),r=>new DOMRect(...r));
           };
+          Element.prototype.checkVisibility=function(options={}){
+            if(!this.isConnected||this.getClientRects().length===0)return false;
+            const checkOpacity=!!options?.checkOpacity,checkCSS=!!options?.checkVisibilityCSS;
+            for(let element=this;element instanceof Element;element=element.parentElement){
+              const style=getComputedStyle(element);
+              if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse')return false;
+              if(checkOpacity&&Number(style.opacity)===0)return false;
+              if(checkCSS&&style.contentVisibility==='hidden')return false;
+            }
+            return true;
+          };
           function hitTarget(scope,id){
             if(id<0)return null;
             let element=node(id);

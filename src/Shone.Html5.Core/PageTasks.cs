@@ -13,7 +13,7 @@ internal sealed class PageTasks(int maximum = PageTasks.Capacity)
         internal readonly JsFunction Callback = callback;
         internal readonly int Interval = interval;
         internal readonly bool InternalTask = internalTask;
-        internal (double Due, long Order) Key;
+        internal (double Due, int Priority, long Order) Key;
     }
 
     private readonly Dictionary<int, Entry> _active = [];
@@ -24,13 +24,13 @@ internal sealed class PageTasks(int maximum = PageTasks.Capacity)
 
     internal double? NextDue => _ordered.Min?.Key.Due;
 
-    internal int Schedule(double now, int delay, bool repeat, JsFunction callback, bool internalTask = false)
+    internal int Schedule(double now, int delay, bool repeat, JsFunction callback, bool internalTask = false, int priority = 0)
     {
         if (!internalTask && _timerCount >= maximum) return maximum < Capacity ? -1 : 0;
         if (_active.Count >= Capacity) return 0;
         delay = Math.Max(repeat ? 1 : 0, delay);
         int handle = checked(++_nextHandle);
-        var entry = new Entry(handle, callback, repeat ? delay : 0, internalTask) { Key = (now + delay, ++_sequence) };
+        var entry = new Entry(handle, callback, repeat ? delay : 0, internalTask) { Key = (now + delay, -priority, ++_sequence) };
         if (!internalTask) _timerCount++;
         _active.Add(handle, entry);
         _ordered.Add(entry);
@@ -67,7 +67,7 @@ internal sealed class PageTasks(int maximum = PageTasks.Capacity)
         {
             // Re-arm from this tick, not from an overdue deadline. Both the callback
             // and its Jaunt checkpoint can cancel the same handle before the next tick.
-            entry.Key = (now + entry.Interval, ++_sequence);
+            entry.Key = (now + entry.Interval, entry.Key.Priority, ++_sequence);
             _ordered.Add(entry);
         }
         callback = entry.Callback;

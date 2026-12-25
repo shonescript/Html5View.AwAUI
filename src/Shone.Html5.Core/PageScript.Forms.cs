@@ -3,6 +3,23 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     private const string FormBindings = """
+          semanticKeywordAttribute(HTMLElement,'popover','popover',['auto','manual'],'auto');
+          Object.defineProperty(HTMLScriptElement,'supports',{
+            configurable:true,
+            value(type){return ['module','importmap'].includes(String(type).toLowerCase())}
+          });
+          const supportedLinkRel=new Set(['alternate','author','canonical','dns-prefetch','expect','help','icon',
+            'license','manifest','modulepreload','next','pingback','preconnect','prefetch','preload','prerender',
+            'prev','search','stylesheet']);
+          const supportedAnchorRel=new Set(['alternate','author','bookmark','external','help','license','next',
+            'nofollow','noopener','noreferrer','opener','prev','search','tag']);
+          DOMTokenList.prototype.supports=function(token){
+            const source=tokenSources.get(this);
+            if(!source||source.key!=='rel')throw new TypeError('This token list has no supported tokens');
+            const value=semanticString(token).toLowerCase();
+            return source.el.localName==='link'?supportedLinkRel.has(value):
+              source.el.localName==='a'?supportedAnchorRel.has(value):false;
+          };
           const validationErrors=new WeakMap(), submitting=new WeakSet(), resetting=new WeakSet();
           const dialogState=new WeakMap(),labelLists=new WeakMap();
           function dialogInfo(dialog){

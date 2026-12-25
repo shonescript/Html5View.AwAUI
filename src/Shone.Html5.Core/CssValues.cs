@@ -1587,7 +1587,10 @@ internal sealed partial class CssCascade
     {
         color = default;
         if (depth > 12) return false;
-        if (s.StartsWith("oklab(") || s.StartsWith("oklch(")) return LabColor(s, out color);
+        if (s.StartsWith("oklab(") || s.StartsWith("oklch(") || s.StartsWith("lab(") || s.StartsWith("lch("))
+            return LabColor(s, out color);
+        if (s.StartsWith("hwb(")) return HwbColor(s, out color);
+        if (s.StartsWith("color(")) return ColorFunction(s, out color);
         if (s is "currentcolor" && current.HasValue) { color = current.Value; return true; }
         if (s.StartsWith("color-mix(")) return MixColors(s, depth, out color, current);
         if (s is "transparent") return true;

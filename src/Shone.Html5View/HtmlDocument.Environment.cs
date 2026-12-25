@@ -190,6 +190,8 @@ public sealed partial class HtmlDocument
             "base" => StyleBase()?.AbsoluteUri ?? _address?.AbsoluteUri ?? "about:blank",
             "domain" => _address?.Host ?? "",
             "origin" => _address?.GetLeftPart(UriPartial.Authority) ?? "null",
+            "secure" => IsPotentiallyTrustworthy(_address) ? "true" : "false",
+            "cores" => Math.Max(1, Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture),
             "cookie" => _cookiesEnabled ? _cookie : "",
             "cookies" => _cookiesEnabled ? "true" : "false",
             "referrer" => _referrer,
@@ -197,5 +199,15 @@ public sealed partial class HtmlDocument
             "height" => (_screen.Height > 0 ? _screen.Height : _layout?.Viewport.Height ?? 0).ToString(CultureInfo.InvariantCulture),
             _ => ""
         };
+    }
+
+    private static bool IsPotentiallyTrustworthy(Uri? address)
+    {
+        if (address is not { IsAbsoluteUri: true }) return false;
+        if (address.Scheme == Uri.UriSchemeHttps) return true;
+        if (address.Scheme != Uri.UriSchemeHttp) return false;
+        string host = address.DnsSafeHost.TrimEnd('.');
+        return address.IsLoopback || host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
     }
 }

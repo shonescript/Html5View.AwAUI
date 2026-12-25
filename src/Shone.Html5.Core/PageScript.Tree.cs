@@ -147,6 +147,11 @@ internal sealed partial class PageScript
           }
           const xlink='http://www.w3.org/1999/xlink';
           Object.assign(Element.prototype,{
+            getHTML(options={}){
+              if(options?.serializableShadowRoots||options?.shadowRoots?.length)
+                throw new DOMException('Shadow root serialization is unavailable','NotSupportedError');
+              return this.innerHTML;
+            },
             insertAdjacentHTML(position,html){
               if(arguments.length<2)throw new TypeError('Missing markup');
               adjacent(this,position,html,'html');
@@ -217,6 +222,223 @@ internal sealed partial class PageScript
             Object.defineProperty(Node, name, {value, enumerable:true});
             Object.defineProperty(Node.prototype, name, {value, enumerable:true});
           }
+          const traversalState = new WeakMap();
+          const FILTER_ACCEPT=1, FILTER_REJECT=2, FILTER_SKIP=3;
+          function nodeFilterResult(filter, whatToShow, candidate, iterator=false) {
+            const bit=1 << (candidate.nodeType-1);
+            if (((whatToShow>>>0)&bit)===0) return FILTER_SKIP;
+            if (filter==null) return FILTER_ACCEPT;
+            const callback=typeof filter==='function'?filter:filter.acceptNode;
+            if (typeof callback!=='function') throw new TypeError('Node filter must be callable');
+            let result=callback.call(filter,candidate)>>>0;
+            if (result!==FILTER_ACCEPT&&result!==FILTER_REJECT&&result!==FILTER_SKIP) result=FILTER_REJECT;
+            return iterator&&result===FILTER_REJECT?FILTER_SKIP:result;
+          }
+          function traversal(root, whatToShow, filter, includeRoot, iteratorMode=false) {
+            const result=[];
+            function visit(value) {
+              const decision=nodeFilterResult(filter,whatToShow,value,iteratorMode);
+              if (decision===FILTER_ACCEPT) result.push(value);
+              if (decision!==FILTER_REJECT)
+                for(let child=value.firstChild;child;child=child.nextSibling) visit(child);
+            }
+            if(includeRoot)visit(root);
+            else for(let child=root.firstChild;child;child=child.nextSibling)visit(child);
+            return result;
+          }
+          class NodeFilter {
+            constructor(){throw new TypeError('Illegal constructor')}
+          }
+          Object.assign(NodeFilter,{FILTER_ACCEPT,FILTER_REJECT,FILTER_SKIP,
+            SHOW_ALL:0xffffffff,SHOW_ELEMENT:1,SHOW_ATTRIBUTE:2,SHOW_TEXT:4,SHOW_CDATA_SECTION:8,
+            SHOW_ENTITY_REFERENCE:16,SHOW_ENTITY:32,SHOW_PROCESSING_INSTRUCTION:64,SHOW_COMMENT:128,
+            SHOW_DOCUMENT:256,SHOW_DOCUMENT_TYPE:512,SHOW_DOCUMENT_FRAGMENT:1024,SHOW_NOTATION:2048});
+          Object.assign(NodeFilter.prototype,NodeFilter);
+          class NodeIterator {
+            constructor(root, whatToShow=NodeFilter.SHOW_ALL, filter=null) {
+              if (!(root instanceof Node)) throw new TypeError('Expected a root Node');
+              if (filter!=null&&typeof filter!=='function'&&typeof filter.acceptNode!=='function')
+                throw new TypeError('Invalid NodeFilter');
+              traversalState.set(this,{root,whatToShow:whatToShow>>>0,filter,referenceNode:root,
+                pointerBeforeReferenceNode:true,detached:false});
+            }
+            get root(){return traversalState.get(this).root}
+            get whatToShow(){return traversalState.get(this).whatToShow}
+            get filter(){return traversalState.get(this).filter}
+            get referenceNode(){return traversalState.get(this).referenceNode}
+            get pointerBeforeReferenceNode(){return traversalState.get(this).pointerBeforeReferenceNode}
+            nextNode(){
+              const s=traversalState.get(this);if(s.detached)return null;
+              const values=traversal(s.root,s.whatToShow,s.filter,true,true);
+              let index=values.indexOf(s.referenceNode);
+              if(index<0)index=s.pointerBeforeReferenceNode?-1:values.length-1;
+              let at=s.pointerBeforeReferenceNode?index:index+1;
+              if(at<0)at=0;
+              for(;at<values.length;at++){
+                s.referenceNode=values[at];s.pointerBeforeReferenceNode=false;return values[at];
+              }
+              return null;
+            }
+            previousNode(){
+              const s=traversalState.get(this);if(s.detached)return null;
+              const values=traversal(s.root,s.whatToShow,s.filter,true,true);
+              let index=values.indexOf(s.referenceNode);
+              if(s.referenceNode===s.root&&s.pointerBeforeReferenceNode)return null;
+              if(index<0)index=s.pointerBeforeReferenceNode?0:values.length;
+              let at=s.pointerBeforeReferenceNode?index-1:index;
+              for(;at>=0;at--){s.referenceNode=values[at];s.pointerBeforeReferenceNode=true;return values[at]}
+              return null;
+            }
+            detach(){}
+          }
+          class TreeWalker {
+            constructor(root, whatToShow=NodeFilter.SHOW_ALL, filter=null) {
+              if (!(root instanceof Node)) throw new TypeError('Expected a root Node');
+              if (filter!=null&&typeof filter!=='function'&&typeof filter.acceptNode!=='function')
+                throw new TypeError('Invalid NodeFilter');
+              traversalState.set(this,{root,whatToShow:whatToShow>>>0,filter,currentNode:root});
+            }
+            get root(){return traversalState.get(this).root}
+            get whatToShow(){return traversalState.get(this).whatToShow}
+            get filter(){return traversalState.get(this).filter}
+            get currentNode(){return traversalState.get(this).currentNode}
+            set currentNode(value){
+              if(!(value instanceof Node)||!this.root.contains(value))throw new DOMException('Node is outside the root','NotSupportedError');
+              traversalState.get(this).currentNode=value;
+            }
+            parentNode(){
+              const s=traversalState.get(this);let value=s.currentNode.parentNode;
+              while(value){if(nodeFilterResult(s.filter,s.whatToShow,value)===FILTER_ACCEPT){s.currentNode=value;return value}
+                if(value===s.root)break;value=value.parentNode}
+              return null;
+            }
+            firstChild(){return this.#child(1)}
+            lastChild(){return this.#child(-1)}
+            #child(direction){
+              const s=traversalState.get(this),origin=s.currentNode;
+              let value=direction>0?origin.firstChild:origin.lastChild;
+              while(value){
+                const decision=nodeFilterResult(s.filter,s.whatToShow,value);
+                if(decision===FILTER_ACCEPT){s.currentNode=value;return value}
+                if(decision===FILTER_SKIP){const child=direction>0?value.firstChild:value.lastChild;if(child){value=child;continue}}
+                value=this.#siblingAfter(value,origin,direction);
+              }
+              return null;
+            }
+            #siblingAfter(value,boundary,direction){
+              const side=direction>0?'nextSibling':'previousSibling';
+              while(value&&value!==boundary&&!value[side])value=value.parentNode;
+              return !value||value===boundary?null:value[side];
+            }
+            nextSibling(){return this.#sibling(1)}
+            previousSibling(){return this.#sibling(-1)}
+            #sibling(direction){
+              const s=traversalState.get(this),current=s.currentNode,boundary=current.parentNode;
+              if(!boundary)return null;
+              let value=direction>0?current.nextSibling:current.previousSibling;
+              while(value){
+                const decision=nodeFilterResult(s.filter,s.whatToShow,value);
+                if(decision===FILTER_ACCEPT){s.currentNode=value;return value}
+                if(decision===FILTER_SKIP){const child=direction>0?value.firstChild:value.lastChild;if(child){value=child;continue}}
+                value=this.#siblingAfter(value,boundary,direction);
+              }
+              return null;
+            }
+            nextNode(){return this.#node(1)}
+            previousNode(){return this.#node(-1)}
+            #node(direction){
+              const s=traversalState.get(this),values=traversal(s.root,s.whatToShow,s.filter,false,false);
+              const index=values.indexOf(s.currentNode);
+              if(direction<0&&s.currentNode===s.root)return null;
+              const at=index<0?(direction>0?0:values.length-1):index+direction;
+              if(at<0||at>=values.length)return null;
+              s.currentNode=values[at];return values[at];
+            }
+          }
+          Object.assign(Document.prototype,{
+            createNodeIterator(root,whatToShow=NodeFilter.SHOW_ALL,filter=null){return new NodeIterator(root,whatToShow,filter)},
+            createTreeWalker(root,whatToShow=NodeFilter.SHOW_ALL,filter=null){return new TreeWalker(root,whatToShow,filter)}
+          });
+          function xmlValid(value) {
+            value=String(value);
+            for(const character of value){const code=character.codePointAt(0);
+              if(!(code===9||code===10||code===13||code>=32&&code<=0xd7ff||code>=0xe000&&code<=0xfffd||code>=0x10000&&code<=0x10ffff))
+                throw new DOMException('Invalid XML character','InvalidStateError')}
+            return value;
+          }
+          function xmlText(value) {return xmlValid(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+          function xmlAttribute(value) {return xmlText(value).replace(/\"/g,'&quot;').replace(/\t/g,'&#9;').replace(/\n/g,'&#10;').replace(/\r/g,'&#13;')}
+          function serializeXml(root) {
+            if(!(root instanceof Node))throw new TypeError('Expected a Node');
+            let generated=0,visited=0;
+            function write(value,scope,depth=0){
+              if(++visited>1_000_000||depth>256)throw new RangeError('XML serialization budget exceeded');
+              switch(value.nodeType){
+                case 9:case 11:return Array.from(value.childNodes,child=>write(child,scope,depth+1)).join('');
+                case 10:{
+                  const pub=value.publicId,sys=value.systemId;
+                  if(pub)return '<!DOCTYPE '+value.name+' PUBLIC \"'+xmlAttribute(pub)+'\"'+(sys?' \"'+xmlAttribute(sys)+'\"':'')+'>';
+                  return '<!DOCTYPE '+value.name+(sys?' SYSTEM \"'+xmlAttribute(sys)+'\"':'')+'>';
+                }
+                case 3:return xmlText(value.data??value.nodeValue??'');
+                case 8:{const data=xmlValid(value.data??value.nodeValue??'');
+                  if(data.includes('--')||data.endsWith('-'))throw new DOMException('Invalid XML comment','InvalidStateError');
+                  return '<!--'+data+'-->'}
+                case 1:{
+                  const local=new Map(scope),declarations=[],explicitDeclarations=[],explicitByPrefix=new Map();
+                  for(const attr of value.attributes){
+                    if(attr.namespaceURI==='http://www.w3.org/2000/xmlns/'){
+                      const prefix=attr.name==='xmlns'?'':attr.localName;
+                      local.set(prefix,attr.value);explicitByPrefix.set(prefix,explicitDeclarations.length);
+                      explicitDeclarations.push([attr.name,attr.value]);
+                    }
+                  }
+                  const ensure=(prefix,ns)=>{
+                    if(prefix==='xml')return;
+                    if(local.get(prefix)===ns)return;
+                    local.set(prefix,ns);
+                    const explicit=explicitByPrefix.get(prefix);
+                    if(explicit!==undefined)explicitDeclarations[explicit][1]=ns;
+                    else declarations.push(prefix?['xmlns:'+prefix,ns]:['xmlns',ns]);
+                  };
+                  const namespace=value.namespaceURI??'',prefix=value.prefix??'';
+                  if(namespace)ensure(prefix,namespace);else if(local.get(''))ensure('','');
+                  const attributes=[];
+                  for(const attr of value.attributes){
+                    const ns=attr.namespaceURI??'';
+                    if(ns==='http://www.w3.org/2000/xmlns/')continue;
+                    let name=attr.name;
+                    if(ns==='http://www.w3.org/XML/1998/namespace')name='xml:'+attr.localName;
+                    else if(ns){
+                      let chosen=attr.prefix;
+                      if(!chosen||local.has(chosen)&&local.get(chosen)!==ns){
+                        chosen=[...local].find(([p,n])=>p&&p!=='xml'&&n===ns)?.[0];
+                        if(!chosen){do{chosen='ns'+(++generated)}while(local.has(chosen)&&local.get(chosen)!==ns)}
+                      }
+                      ensure(chosen,ns);name=chosen+':'+attr.localName;
+                    }
+                    attributes.push([name,attr.value]);
+                  }
+                  let output='<'+value.nodeName;
+                  for(const [name,text] of explicitDeclarations)output+=' '+name+'=\"'+xmlAttribute(text)+'\"';
+                  for(const [name,ns] of declarations)output+=' '+name+'=\"'+xmlAttribute(ns)+'\"';
+                  for(const [name,text] of attributes)output+=' '+name+'=\"'+xmlAttribute(text)+'\"';
+                  if(!value.firstChild)return output+'/>';
+                  output+='>';
+                  for(let child=value.firstChild;child;child=child.nextSibling)output+=write(child,local,depth+1);
+                  return output+'</'+value.nodeName+'>';
+                }
+                default:throw new DOMException('Node type cannot be serialized as XML','InvalidStateError');
+              }
+            }
+            const result=write(root,new Map([['xml','http://www.w3.org/XML/1998/namespace'],['','']]));
+            if(result.length>16*1024*1024)throw new RangeError('XML serialization output budget exceeded');
+            return result;
+          }
+          class XMLSerializer {
+            serializeToString(root){return serializeXml(root)}
+          }
+          Object.assign(globalThis,{NodeFilter,NodeIterator,TreeWalker,XMLSerializer});
           // Cache handles, not wrappers. Live lists refresh lazily after a structural change;
           // querySelectorAll always captures a static tree-order snapshot.
           const classes = new WeakMap(), dataMaps = new WeakMap();
