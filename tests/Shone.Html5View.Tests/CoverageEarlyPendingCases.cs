@@ -10,7 +10,6 @@ internal static partial class Program
         Case("H-0006", StepBudgetIsIndependentFromLoopBudget);
         Case("H-0007", ScriptCallErrorReportsTargetAndPosition);
         Case("H-0008[1]", DetachedPageRemainsValid);
-        Case("H-0008[2]", () => WebGlProbeWarnsOnce("webgl"));
         Case("H-0009[1]", () => CredentialModeIsForwarded("omit"));
         Case("H-0009[2]", () => CredentialModeIsForwarded("include"));
         Case("H-0108", DataScriptIsInertForUntrustedPage);

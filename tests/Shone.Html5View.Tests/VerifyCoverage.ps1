@@ -2,6 +2,15 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $ledger = Import-Csv -Encoding UTF8 (Join-Path $root 'docs/Html5View测试逐项追踪.csv')
+$branchAbandonments = Import-Csv -Encoding UTF8 (Join-Path $root 'docs/Html5View测试分支放弃.csv')
+$branchesById = @{}
+foreach ($branch in $branchAbandonments) {
+    if (!$branch.Id -or !$branch.Parameters -or !$branch.Reason -or $branch.Reason -notmatch '(?i)wasm|webgl|intl') {
+        throw 'Invalid unsupported-feature branch record.'
+    }
+    if ($branchesById.ContainsKey($branch.Id)) { throw "Duplicate branch abandonment for $($branch.Id)" }
+    $branchesById[$branch.Id] = $branch
+}
 $results = @{}
 $directory = New-Item -Force -ItemType Directory -Path (Join-Path $root 'artifacts/compatibility')
 $failed = $false
@@ -24,6 +33,7 @@ $seen = @{}
 $passed = 0
 $pending = 0
 $abandoned = 0
+$abandonedBranches = 0
 $executions = $results.Count
 foreach ($row in $ledger) {
     $id = $row.Id
@@ -33,6 +43,15 @@ foreach ($row in $ledger) {
     if (!$row.ReferenceBehavior -or !$row.AssertionMap -or !$row.Equivalence) { throw "Missing behavior mapping for $id" }
     $count = [int]$row.InlineDataCount + [int]$row.MemberDataCount
     if ($row.Kind -eq 'Theory' -and !$count) { throw "Missing theory data count for $id" }
+    if ($branchesById.ContainsKey($id)) {
+        $branch = $branchesById[$id]
+        if ($row.Status -ne 'Pending') { throw "Branch abandonment must remain attached to a pending method for $id" }
+        $abandonedIndices = @($branch.Parameters -split ';' | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+        if (!$count -or ($abandonedIndices | Where-Object { $_ -lt 1 -or $_ -gt $count })) { throw "Invalid abandoned parameter for $id" }
+        $executedIndices = @($row.ExecutedParameters -split ';' | Where-Object { $_ } | ForEach-Object { [int]$_ })
+        if ($abandonedIndices | Where-Object { $_ -in $executedIndices }) { throw "Abandoned parameter was also executed for $id" }
+        $abandonedBranches += $abandonedIndices.Count
+    }
     if ($row.Status -eq 'Pending') {
         if (!$row.Gap) { throw "Pending item lacks a gap for $id" }
         if ($row.ExecutedParameters) {
@@ -61,7 +80,12 @@ foreach ($row in $ledger) {
     if ($row.ExecutedParameters) {
         $indices = @($row.ExecutedParameters -split ';' | ForEach-Object { [int]$_ } | Sort-Object -Unique)
         if ($indices | Where-Object { $_ -lt 1 -or $_ -gt [Math]::Max(1,$count) }) { throw "Invalid executed parameter index for $id" }
-        if ($count -and $indices.Count -ne $count) { throw "Passed theory has incomplete parameter coverage for $id" }
+        if ($count -and $indices.Count -ne $count -and $row.Equivalence -ne 'JauntReplacement') {
+            throw "Passed theory has incomplete parameter coverage for $id"
+        }
+        if ($row.Equivalence -eq 'JauntReplacement' -and !$indices.Count) { throw "Jaunt replacement lacks an executed branch for $id" }
+    } elseif ($row.Equivalence -eq 'JauntReplacement' -and $count) {
+        throw "Jaunt replacement lacks an executed parameter mapping for $id"
     }
     foreach ($i in $indices) {
         $key = if ($count) { "$id[$i]" } else { $id }
@@ -73,7 +97,10 @@ foreach ($row in $ledger) {
     }
     $passed++
 }
+foreach ($id in $branchesById.Keys) {
+    if (!$seen.ContainsKey($id)) { throw "Branch abandonment refers to unknown method $id" }
+}
 if ($results.Count) { throw "Untracked cases: $($results.Keys -join ', ')" }
 if ($ledger.Count -ne 660) { throw 'Reference inventory changed. Reconcile the baseline.' }
-Write-Host "$executions numbered executions verified. $passed audited behavior mappings Passed; $pending Pending; $abandoned explicitly Abandoned."
+Write-Host "$executions numbered executions verified. $passed audited behavior mappings Passed; $pending Pending; $abandoned explicitly Abandoned; $abandonedBranches branches Abandoned."
 if ($RequireComplete -and $pending -ne 0) { throw 'Reference coverage has Pending items.' }

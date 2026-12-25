@@ -20,20 +20,45 @@ public sealed partial class HtmlDocument
         internal readonly int Index = index;
         internal readonly DomTree.ParserScript Item = item;
         internal bool Async = item.Async;
+        internal bool Defer = !item.Async && (item.Module || item.Defer);
         internal bool Attempted;
         internal bool Completed;
         internal bool Executed;
+        internal bool ModuleStarted;
+        internal bool ModuleCompleted;
+        internal Exception? ModuleError;
         internal long Generation;
         internal HtmlHostRequestToken? Token;
         internal string? Source;
+        internal Uri? Address;
+        internal ExternalModuleGraph? ModuleGraph;
     }
+
+    private sealed class ExternalModuleGraph(ScheduledScript scheduled)
+    {
+        internal readonly ScheduledScript Scheduled = scheduled;
+        internal readonly Queue<(Uri Address, Uri Referrer)> Pending = [];
+        internal readonly HashSet<string> Discovered = new(StringComparer.Ordinal);
+        internal readonly HashSet<string> Registered = new(StringComparer.Ordinal);
+        internal string? RootId;
+        internal int ModuleCount;
+    }
+
+    private sealed record ExternalModuleCache(Uri Address, IReadOnlyList<string> Dependencies);
 
     private int _parserScriptIndex, _externalScriptRequests, _externalScriptBytes;
     private long _externalScriptGeneration;
     private PendingParserScript? _pendingParserScript;
     private readonly List<ScheduledScript> _scheduledScripts = [];
     private readonly List<ScheduledScript> _deferredScripts = [];
+    private readonly Dictionary<string, ExternalModuleCache> _externalModuleCache = new(StringComparer.Ordinal);
     private const int MaxActiveScriptRequests = 12;
+    private const int MaxModulesPerEntry = 64;
+    private const int MaxExternalModuleCount = 128;
+    private int _externalModuleCount;
+    private bool _drainingDeferred;
+    private bool _deferredWakePending;
+    private bool _lifecycleRequested;
 
     private void RunParserScripts()
     {
@@ -47,11 +72,12 @@ public sealed partial class HtmlDocument
                     ContinueParserScript();
                     continue;
                 }
-                if (item.Async || item.Defer)
+                if (item.Async || item.Defer || item.Module)
                 {
                     var scheduled = new ScheduledScript(_parserScriptIndex, item);
                     _scheduledScripts.Add(scheduled);
-                    if (item.Defer) _deferredScripts.Add(scheduled);
+                    if (scheduled.Defer) _deferredScripts.Add(scheduled);
+                    RefreshScriptLoadCounts();
                     StartScheduledScripts();
                     ContinueParserScript();
                     continue;
@@ -96,16 +122,19 @@ public sealed partial class HtmlDocument
     private void StartPendingParserScript()
     {
         if (_pendingParserScript is not { Token: null } pending) return;
+        _script?.FrameLoading(pending.Element);
         string? source = _dom.Attribute(pending.Element, "src")?.Trim();
         if (source is not { Length: > 0 and <= 4096 } || ContainsControl(source) || source.Contains('\\') ||
             _externalScriptRequests >= MaxExternalScriptRequests)
         {
+            _script?.FrameEvent(pending.Element, false);
             FinishPendingParserScript(pending, pending.Generation);
             return;
         }
 
         if (!TryScriptAddress(source, out string target))
         {
+            _script?.FrameEvent(pending.Element, false);
             FinishPendingParserScript(pending, pending.Generation);
             return;
         }
@@ -140,17 +169,19 @@ public sealed partial class HtmlDocument
             if (source is not { Length: > 0 and <= 4096 } || ContainsControl(source) || source.Contains('\\') ||
                 _externalScriptRequests >= MaxExternalScriptRequests || !TryScriptAddress(source, out string target))
             {
-                CompleteScheduledScript(scheduled, scheduled.Generation, null, null);
+                CompleteScheduledScript(scheduled, scheduled.Generation, null, null, scheduleMore: false);
                 continue;
             }
 
             long generation = scheduled.Generation = ++_externalScriptGeneration;
             _externalScriptRequests++;
+            scheduled.Address = new Uri(target);
             try
             {
+                _script?.FrameLoading(scheduled.Item.Element);
                 var token = StartScriptFetch("GET", target, default,
                     [new("Accept", "text/javascript, application/javascript, */*;q=0.8")],
-                    ScriptFetchOptions(scheduled.Item.Element),
+                    ScriptFetchOptions(scheduled.Item.Element, scheduled.Item.Module),
                     (response, error) => CompleteScheduledScript(scheduled, generation, response, error));
                 if (scheduled.Generation == generation && !scheduled.Completed) scheduled.Token = token;
                 else CancelHostRequest(token);
@@ -158,54 +189,229 @@ public sealed partial class HtmlDocument
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
-                CompleteScheduledScript(scheduled, generation, null, error);
+                CompleteScheduledScript(scheduled, generation, null, error, scheduleMore: false);
             }
         }
     }
 
-    private HtmlFetchOptions ScriptFetchOptions(int element)
+    private HtmlFetchOptions ScriptFetchOptions(int element, bool module = false, Uri? referrerSource = null)
     {
         string? crossOrigin = _dom.Attribute(element, "crossorigin")?.Trim().ToLowerInvariant();
-        if (crossOrigin == null) return new(false, false, "strict-origin-when-cross-origin", "same-origin");
-        return new(false, false, "strict-origin-when-cross-origin",
-            crossOrigin == "use-credentials" ? "include" : "same-origin", CorsMode: true);
+        string? referrer = _dom.Attribute(element, "referrerpolicy")?.Trim().ToLowerInvariant();
+        if (referrer is not ("no-referrer" or "no-referrer-when-downgrade" or "same-origin" or "origin" or
+            "strict-origin" or "origin-when-cross-origin" or "strict-origin-when-cross-origin" or "unsafe-url"))
+            referrer = "";
+        string credentials = crossOrigin == "use-credentials" ? "include" : "same-origin";
+        return new(false, false, referrer, credentials, CorsMode: module || crossOrigin != null,
+            ReferrerSource: referrerSource);
     }
 
     private void CompleteScheduledScript(ScheduledScript scheduled, long generation,
-        HtmlHostResponse? response, Exception? error)
+        HtmlHostResponse? response, Exception? error, bool scheduleMore = true)
     {
+        bool withinBudget = ChargeExternalScriptResponse(response);
         if (_disposed || scheduled.Generation != generation || scheduled.Completed || scheduled.Executed) return;
         scheduled.Token = null;
         bool success = error == null && response is { StatusCode: >= 200 and < 300 } &&
-            response.Body.Length <= MaxExternalScriptBytes &&
-            _externalScriptBytes <= MaxExternalScriptBytes - response.Body.Length;
-        if (response != null) _externalScriptBytes = Math.Min(MaxExternalScriptBytes, _externalScriptBytes + response.Body.Length);
+            withinBudget;
         scheduled.Completed = true;
         scheduled.Source = success && response is { } accepted ? DecodeExternalScript(accepted.Body.Span) : null;
-        if (scheduled.Async)
+        if (response?.FinalUrl is { } finalUrl) scheduled.Address = finalUrl;
+        if (scheduled.Item.Module)
+        {
+            if (scheduled.Async && scheduled.Source != null) StartExternalModuleGraph(scheduled);
+        }
+        else if (scheduled.Async)
         {
             if (scheduled.Source is { } source)
             {
                 EvaluateParserScript(source, $"script[{scheduled.Index + 1}]", scheduled.Item.Element);
-                scheduled.Executed = true;
             }
+            scheduled.Executed = true;
+            _script?.FrameEvent(scheduled.Item.Element, scheduled.Source != null);
         }
-        else DrainDeferredScripts();
-        StartScheduledScripts();
+        else if (scheduled.Source == null && _dom.ParserComplete)
+            _script?.FrameEvent(scheduled.Item.Element, false);
+        RefreshScriptLoadCounts();
+        if (!scheduled.Async) DrainDeferredScripts();
+        if (scheduleMore) StartScheduledScripts();
         Request();
     }
 
     private void DrainDeferredScripts()
     {
-        if (!_dom.ParserComplete || _deferredScripts.Count == 0) return;
-        while (_deferredScripts.Count != 0 && _deferredScripts[0].Completed)
+        if (_drainingDeferred || !_dom.ParserComplete || _deferredScripts.Count == 0) return;
+        _drainingDeferred = true;
+        try
         {
-            ScheduledScript script = _deferredScripts[0];
-            _deferredScripts.RemoveAt(0);
-            if (script.Source is { } source)
-                EvaluateParserScript(source, $"script[{script.Index + 1}]", script.Item.Element);
-            script.Executed = true;
+            while (_deferredScripts.Count != 0)
+            {
+                ScheduledScript script = _deferredScripts[0];
+                if (!script.Completed) break;
+                if (script.Source == null)
+                {
+                    _deferredScripts.RemoveAt(0);
+                    script.Executed = true;
+                    _script?.FrameEvent(script.Item.Element, false);
+                    RefreshScriptLoadCounts();
+                    continue;
+                }
+                if (script.Item.Module)
+                {
+                    if (!script.ModuleStarted) StartExternalModuleGraph(script);
+                    if (!script.ModuleCompleted) break;
+                    _deferredScripts.RemoveAt(0);
+                    script.Executed = true;
+                    _script?.FrameEvent(script.Item.Element, script.ModuleError == null);
+                    RefreshScriptLoadCounts();
+                    continue;
+                }
+                _deferredScripts.RemoveAt(0);
+                EvaluateParserScript(script.Source, $"script[{script.Index + 1}]", script.Item.Element);
+                script.Executed = true;
+                _script?.FrameEvent(script.Item.Element, true);
+                RefreshScriptLoadCounts();
+            }
         }
+        finally { _drainingDeferred = false; }
+    }
+
+    private void StartExternalModuleGraph(ScheduledScript scheduled)
+    {
+        if (scheduled.ModuleStarted || scheduled.Source == null || scheduled.Address == null) return;
+        scheduled.ModuleStarted = true;
+        var graph = new ExternalModuleGraph(scheduled);
+        scheduled.ModuleGraph = graph;
+        try { RegisterModuleSource(graph, scheduled.Address, scheduled.Source); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            CompleteExternalModuleGraph(graph, error);
+        }
+    }
+
+    private void RegisterModuleSource(ExternalModuleGraph graph, Uri address, string source)
+    {
+        string id = address.GetLeftPart(UriPartial.Query);
+        if (!graph.Registered.Add(id)) return;
+        graph.Discovered.Add(id);
+        graph.RootId ??= id;
+        if (graph.ModuleCount >= MaxModulesPerEntry)
+            throw new InvalidOperationException("External module graph budget exceeded.");
+        graph.ModuleCount++;
+        if (!_externalModuleCache.TryGetValue(id, out var cached))
+        {
+            if (_externalModuleCount >= MaxExternalModuleCount)
+                throw new InvalidOperationException("External module graph budget exceeded.");
+            if (_script is not { } runtime) throw new InvalidOperationException("The script runtime is unavailable.");
+            cached = new(address, runtime.RegisterExternalModule(id, source));
+            _externalModuleCache.Add(id, cached);
+            _externalModuleCount++;
+        }
+        IReadOnlyList<string> dependencies = cached.Dependencies;
+        foreach (string specifier in dependencies)
+        {
+            if (!TryResolveModuleAddress(cached.Address, specifier, out var dependency))
+                throw new InvalidOperationException("External module specifier is not a supported HTTP(S) URL: " + specifier);
+            string dependencyId = dependency.GetLeftPart(UriPartial.Query);
+            if (graph.Discovered.Contains(dependencyId)) continue;
+            if (graph.ModuleCount + graph.Pending.Count >= MaxModulesPerEntry)
+                throw new InvalidOperationException("External module graph budget exceeded.");
+            if (graph.Discovered.Add(dependencyId)) graph.Pending.Enqueue((dependency, address));
+        }
+        if (graph.Pending.TryDequeue(out var next)) StartModuleDependency(graph, next.Address, next.Referrer);
+        else StartExternalModuleEvaluation(graph, graph.RootId!);
+    }
+
+    private void StartModuleDependency(ExternalModuleGraph graph, Uri address, Uri referrer)
+    {
+        ScheduledScript scheduled = graph.Scheduled;
+        if (_externalScriptRequests >= MaxExternalScriptRequests)
+        {
+            CompleteExternalModuleGraph(graph, new InvalidOperationException("External script request budget exceeded."));
+            return;
+        }
+        long generation = scheduled.Generation = ++_externalScriptGeneration;
+        _externalScriptRequests++;
+        try
+        {
+            var token = StartScriptFetch("GET", address.GetLeftPart(UriPartial.Query), default,
+                [new("Accept", "text/javascript, application/javascript, */*;q=0.8")],
+                ScriptFetchOptions(scheduled.Item.Element, module: true, referrerSource: referrer),
+                (response, error) => CompleteModuleDependency(graph, generation, address, response, error));
+            if (ReferenceEquals(scheduled.ModuleGraph, graph) && scheduled.Generation == generation)
+                scheduled.Token = token;
+            else CancelHostRequest(token);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            CompleteExternalModuleGraph(graph, error);
+        }
+    }
+
+    private void CompleteModuleDependency(ExternalModuleGraph graph, long generation, Uri requested,
+        HtmlHostResponse? response, Exception? error)
+    {
+        bool withinBudget = ChargeExternalScriptResponse(response);
+        ScheduledScript scheduled = graph.Scheduled;
+        if (_disposed || !ReferenceEquals(scheduled.ModuleGraph, graph) || scheduled.Generation != generation) return;
+        scheduled.Token = null;
+        if (error != null || response is not { StatusCode: >= 200 and < 300 } || !withinBudget)
+        {
+            CompleteExternalModuleGraph(graph, error ?? new IOException("External module request failed."));
+            return;
+        }
+        Uri finalAddress = response.FinalUrl ?? requested;
+        try { RegisterModuleSource(graph, finalAddress, DecodeExternalScript(response.Body.Span)); }
+        catch (Exception failure) when (failure is not OutOfMemoryException)
+        {
+            CompleteExternalModuleGraph(graph, failure);
+        }
+    }
+
+    private void StartExternalModuleEvaluation(ExternalModuleGraph graph, string rootId)
+    {
+        if (_script is not { } runtime)
+        {
+            CompleteExternalModuleGraph(graph, new InvalidOperationException("The script runtime is unavailable."));
+            return;
+        }
+        try { runtime.RunExternalModule(rootId, error => CompleteExternalModuleGraph(graph, error)); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            CompleteExternalModuleGraph(graph, error);
+        }
+    }
+
+    private void CompleteExternalModuleGraph(ExternalModuleGraph graph, Exception? error)
+    {
+        ScheduledScript scheduled = graph.Scheduled;
+        if (_disposed || !ReferenceEquals(scheduled.ModuleGraph, graph) || scheduled.ModuleCompleted) return;
+        scheduled.Token = null;
+        scheduled.ModuleCompleted = true;
+        scheduled.ModuleError = error;
+        if (scheduled.Async)
+        {
+            scheduled.Executed = true;
+            _script?.FrameEvent(scheduled.Item.Element, error == null);
+            RefreshScriptLoadCounts();
+        }
+        else if (!_updating) DrainDeferredScripts();
+        if (_updating && !_commitDrained) _deferredWakePending = true;
+        Request();
+    }
+
+    private static bool TryResolveModuleAddress(Uri parent, string specifier, out Uri address)
+    {
+        address = null!;
+        if (specifier.Length is 0 or > 4096 || ContainsControl(specifier) || specifier.Contains('\\')) return false;
+        bool relativeOrAbsolute = specifier.StartsWith("./", StringComparison.Ordinal) ||
+            specifier.StartsWith("../", StringComparison.Ordinal) || specifier.StartsWith('/', StringComparison.Ordinal) ||
+            specifier.StartsWith("//", StringComparison.Ordinal) || Uri.TryCreate(specifier, UriKind.Absolute, out _);
+        if (!relativeOrAbsolute || !Uri.TryCreate(parent, specifier, out var resolved) ||
+            resolved.Scheme is not ("http" or "https") || resolved.Host.Length == 0 || resolved.UserInfo.Length != 0 ||
+            resolved.AbsoluteUri.Length > 4096) return false;
+        address = new Uri(resolved.GetLeftPart(UriPartial.Query));
+        return true;
     }
 
     private bool TryScriptAddress(string raw, out string target)
@@ -226,17 +432,17 @@ public sealed partial class HtmlDocument
     private void CompleteParserScriptRequest(PendingParserScript pending, long generation,
         HtmlHostResponse? response, Exception? error)
     {
+        bool withinBudget = ChargeExternalScriptResponse(response);
         if (_disposed || !ReferenceEquals(_pendingParserScript, pending) || pending.Generation != generation) return;
         pending.Token = null;
         bool success = error == null && response is { StatusCode: >= 200 and < 300 } &&
-            response.Body.Length <= MaxExternalScriptBytes &&
-            _externalScriptBytes <= MaxExternalScriptBytes - response.Body.Length;
-        if (response != null) _externalScriptBytes = Math.Min(MaxExternalScriptBytes, _externalScriptBytes + response.Body.Length);
+            withinBudget;
         if (success && response is { } accepted && _script is { } runtime)
         {
             string source = DecodeExternalScript(accepted.Body.Span);
             EvaluateParserScript(source, $"script[{_parserScriptIndex + 1}]", pending.Element);
         }
+        _script?.FrameEvent(pending.Element, success);
         FinishPendingParserScript(pending, generation);
     }
 
@@ -246,6 +452,7 @@ public sealed partial class HtmlDocument
         _pendingParserScript = null;
         ContinueParserScript();
         RunParserScripts();
+        QueueParserLifecycle();
         Request();
     }
 
@@ -263,12 +470,17 @@ public sealed partial class HtmlDocument
         foreach (var scheduled in _scheduledScripts)
         {
             if (scheduled.Item.Element != element || scheduled.Executed) continue;
+            if (scheduled.Item.Module && scheduled.ModuleStarted && scheduled.Token == null) return;
             HtmlHostRequestToken? previous = scheduled.Token;
             scheduled.Token = null;
             scheduled.Generation = ++_externalScriptGeneration;
             scheduled.Attempted = false;
             scheduled.Completed = false;
             scheduled.Source = null;
+            scheduled.ModuleGraph = null;
+            scheduled.ModuleStarted = false;
+            scheduled.ModuleCompleted = false;
+            scheduled.ModuleError = null;
             if (previous != null) CancelHostRequest(previous);
             StartScheduledScripts();
             return;
@@ -279,24 +491,69 @@ public sealed partial class HtmlDocument
     {
         if (_pendingParserScript is { Token: null }) StartPendingParserScript();
         StartScheduledScripts();
+        foreach (var scheduled in _scheduledScripts)
+            if (scheduled.Item.Module && scheduled.Async && scheduled.Completed && scheduled.Source != null && !scheduled.ModuleStarted)
+                StartExternalModuleGraph(scheduled);
         DrainDeferredScripts();
+        QueueParserLifecycle();
     }
 
     private void SuspendParserScriptRequest()
     {
-        if (_pendingParserScript is not { } pending) return;
-        var token = pending.Token;
-        pending.Token = null;
-        pending.Generation = ++_externalScriptGeneration;
-        if (token != null) CancelHostRequest(token);
+        if (_pendingParserScript is { } pending)
+        {
+            var token = pending.Token;
+            pending.Token = null;
+            pending.Generation = ++_externalScriptGeneration;
+            if (token != null) CancelHostRequest(token);
+        }
         foreach (var scheduled in _scheduledScripts)
         {
             if (scheduled.Token is not { } pendingToken) continue;
             scheduled.Token = null;
             scheduled.Generation = ++_externalScriptGeneration;
             scheduled.Attempted = false;
+            if (scheduled.Item.Module)
+            {
+                scheduled.ModuleGraph = null;
+                scheduled.ModuleStarted = false;
+                scheduled.ModuleCompleted = false;
+                scheduled.ModuleError = null;
+            }
             CancelHostRequest(pendingToken);
         }
+    }
+
+    private void RefreshScriptLoadCounts()
+    {
+        if (_script is not { } runtime) return;
+        runtime.PendingDeferScripts = _deferredScripts.Count;
+        runtime.PendingExternalScripts = _scheduledScripts.Count(script => !script.Executed);
+    }
+
+    private bool ChargeExternalScriptResponse(HtmlHostResponse? response)
+    {
+        if (response == null) return false;
+        int length = response.Body.Length;
+        bool withinBudget = length <= MaxExternalScriptBytes && _externalScriptBytes <= MaxExternalScriptBytes - length;
+        _externalScriptBytes = Math.Min(MaxExternalScriptBytes, _externalScriptBytes + length);
+        return withinBudget;
+    }
+
+    private void QueueParserLifecycle()
+    {
+        _lifecycleRequested = true;
+        if (_lifecycleRequested && _dom.ParserComplete && _pendingParserScript == null)
+            _script?.QueueLifecycleEvents();
+    }
+
+    private void DisposeParserScripts()
+    {
+        _pendingParserScript = null;
+        _scheduledScripts.Clear();
+        _deferredScripts.Clear();
+        _externalModuleCache.Clear();
+        _externalModuleCount = 0;
     }
 
     private static string DecodeExternalScript(ReadOnlySpan<byte> bytes)

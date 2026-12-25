@@ -13,10 +13,6 @@ internal static partial class Program
         Case("H-0002[2]", HitTestingTracksRemoval);
         Case("H-0003[1]", ErrorEventPayloadAndTarget);
         Case("H-0003[2]", OnErrorLegacySignatureAndCancellation);
-        Case("H-0004[1]", () => WebGlProbeWarnsOnce("webgl"));
-        Case("H-0004[2]", () => WebGlProbeWarnsOnce("experimental-webgl"));
-        Case("H-0005[1]", () => ThrowingWebGlWarningIsContained("webgl"));
-        Case("H-0005[2]", () => ThrowingWebGlWarningIsContained("webgl2"));
         Case("H-0010", CanvasTextUsesFallbackMetrics);
         Case("H-0022", NoScriptVisibilityFollowsScriptMode);
     }

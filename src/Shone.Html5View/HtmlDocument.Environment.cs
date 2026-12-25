@@ -25,6 +25,7 @@ public sealed partial class HtmlDocument
     private Uri? _address;
     private string _cookie = "";
     private string _referrer = "";
+    private bool _cookiesEnabled;
     private Size _screen;
     private int _maximumTimers = PageTasks.Capacity;
     private bool _reducedMotion, _darkScheme;
@@ -104,11 +105,24 @@ public sealed partial class HtmlDocument
         }
     }
 
+    /// <summary>Reports whether the host accepts document cookie writes and credentialed cookie requests.</summary>
+    public bool CookiesEnabled
+    {
+        get { Check(); return _cookiesEnabled; }
+        set
+        {
+            Check();
+            if (Initialized) throw new InvalidOperationException("Configure cookie policy before first layout.");
+            _cookiesEnabled = value;
+        }
+    }
+
     /// <summary>Raised when a trusted script assigns document.cookie. The host decides whether to store it.</summary>
     public event Action<string>? CookieWriteRequested;
 
     private string RequestCookieWrite(string value)
     {
+        if (!_cookiesEnabled) return "";
         const string prefix = "cookie-write:";
         if (value.Length <= prefix.Length || value.Length > prefix.Length + 4096) return "";
         string cookie = value[prefix.Length..];
@@ -176,7 +190,8 @@ public sealed partial class HtmlDocument
             "base" => StyleBase()?.AbsoluteUri ?? _address?.AbsoluteUri ?? "about:blank",
             "domain" => _address?.Host ?? "",
             "origin" => _address?.GetLeftPart(UriPartial.Authority) ?? "null",
-            "cookie" => _cookie,
+            "cookie" => _cookiesEnabled ? _cookie : "",
+            "cookies" => _cookiesEnabled ? "true" : "false",
             "referrer" => _referrer,
             "width" => (_screen.Width > 0 ? _screen.Width : _layout?.Viewport.Width ?? 0).ToString(CultureInfo.InvariantCulture),
             "height" => (_screen.Height > 0 ? _screen.Height : _layout?.Viewport.Height ?? 0).ToString(CultureInfo.InvariantCulture),

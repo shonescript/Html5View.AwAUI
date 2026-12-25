@@ -1,0 +1,2 @@
+﻿"Id","Parameters","Reason"
+"H-0008","2","参数 [2] 仅验证 WebGL context 回退，Html5View 明确不支持 WebGL。"

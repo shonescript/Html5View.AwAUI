@@ -188,3 +188,18 @@ SiteCompare 节点/高度为引擎内建 DOM 数与内容高度；WebView2 为 `
 - 真实宿主（Demo）在 v0.7 权限下接通脚本/样式/图片请求后的 38 站复测结果；
 - 硬件 GPU draws、断批原因、像素差分定量指标（本轮为 1280×900 软件渲染/TestTextEngine 字形下的数据）；
 - 外链字体、视频/音频播放、WebGL、Service Worker、NativeAOT。
+
+## 7. 修复进度（实现后，复验前）
+
+本节记录 2026-12-25 的代码改动，不代表网站复测通过。按本轮要求，当前阶段只做 Release 编译检查，真实网站和回归集成结果留待修复收尾统一验证。
+
+- J1 将 Jaunt 单脚本编译上限由 128 KiB 提至有界 1 MiB，并相应提高 AST 节点预算。编译超时、执行量、嵌套和内存限制仍保留。
+- J2/J3/D1 增加宿主可配置的 `document.cookie`、`document.referrer`，Cookie 写入交给宿主策略处理，`navigator.cookieEnabled` 反映宿主设置。表单代理原型显式绑定 `HTMLFormElement.prototype`。
+- J4 增加外链经典脚本请求，支持解析阻塞、`async`、`defer`、协议相对地址、`crossorigin`、`referrerpolicy`、请求取消和过期结果检查。外链 ES module/import graph 尚未完成。
+- J5 脚本异常及未处理 Promise 拒绝改为可选上报，不再默认中止后续文档解析。异常诊断回调自身抛错也不会打断解析。
+- J6 Demo 外部导航现设置最终文档地址和 referrer。Demo 宿主接入有界请求管线、有限重定向、Cookie 容器、UA、CORS 预检与响应校验、外链脚本、样式、图片和字体请求，以及按 BOM、HTTP charset、meta charset 解码。
+- C1/M2 的引擎资源入口已有宿主消费者。站点实际样式、图片和字体显示仍需真实运行确认。C2 `backdrop-filter` 仍未实现。C3 字体解码当前接受 SFNT/OTF，WOFF/WOFF2 仍不支持。
+- M1 原报告所写的“栅格解码仅 PNG”与当前代码不符。现有 `HtmlDocument.Raster.cs` 已使用锁定的 `Sdcb.SimdCodecs.*` 解码 JPEG、GIF 和 WebP，PNG 也已支持。本轮补通的是 Demo 资源请求，不声称 AVIF 或所有站点资源均可显示。
+- N1/N3/N4 在 Demo 层增加手动有界重定向、Cookie 容器和响应编码识别。N2 的默认 UA 与 Cookie 支持已补充，但反机器人策略和站点 HTTP 403 仍由对端决定。HTTP 错误响应正文会继续交给文档渲染路径。
+
+当前验证只有全解决方案 Release 编译通过，0 警告、0 错误。SiteCompare 仍是静态 HTML 对照工具，其旧报告不能作为以上改动的复验结果。

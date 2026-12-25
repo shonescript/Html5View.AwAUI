@@ -58,7 +58,7 @@ public sealed partial class HtmlDocument : IDisposable
     /// Only for trusted application content on the owner thread; not a sandbox.</summary>
     public static HtmlDocument ParseTrusted(string html) => new(html, true);
 
-    /// <summary>Opt into deferred, inline JavaScript modules for trusted markup. No external module loader.</summary>
+    /// <summary>Opt into inline JavaScript modules for trusted markup. External module scripts use the host request handler.</summary>
     public static HtmlDocument ParseTrusted(string html, bool enableInlineModules) => new(html, true, enableInlineModules);
 
     /// <summary>Disables script execution for this document while retaining trusted DOM and
@@ -272,7 +272,7 @@ public sealed partial class HtmlDocument : IDisposable
             UpdateEmbedded(_embeddedText);
             _canvas.Commit();
             CollectImages();
-            _script?.QueueLifecycleEvents();
+            QueueParserLifecycle();
         }
         catch { Dispose(); throw; }
     }
@@ -494,12 +494,19 @@ public sealed partial class HtmlDocument : IDisposable
         try
         {
             if (runScript) _script!.RunFrame(PageTime);
+            DrainDeferredScripts();
+            QueueParserLifecycle();
             Tree.Ensure();
             PromoteImages();
             UpdateBackgrounds();
             if (_embeddedText!=null) UpdateEmbedded(_embeddedText);
             _script?.AfterLayout(Tree);
             _commitDrained = true;
+            if (_deferredWakePending)
+            {
+                _deferredWakePending = false;
+                Request();
+            }
             _canvas!.Commit();
             CollectImages();
             _frames++;
@@ -521,6 +528,7 @@ public sealed partial class HtmlDocument : IDisposable
         _disposed = true;
         Detach();
         CookieWriteRequested = null;
+        DisposeParserScripts();
         if (_frameRoot != 0)
         {
             if (_layout != null) _layout.Scrolled -= ChildScrolled;

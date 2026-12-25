@@ -17,7 +17,8 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     {
         AllowAutoRedirect = false,
         UseCookies = false,
-        UseDefaultCredentials = false
+        UseDefaultCredentials = false,
+        AutomaticDecompression = DecompressionMethods.All
     }), legacyPage)
     { }
 
@@ -57,7 +58,8 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     {
         var dispatcher = Root?.Host?.Dispatcher;
         if (dispatcher == null || !IsMounted) return;
-        string referrer = Document?.Address?.AbsoluteUri ?? "";
+        string referrer = Document?.Address is { } previousAddress
+            ? previousAddress.GetLeftPart(UriPartial.Query) : "";
         var loading = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         _loading = loading;
         SetNavigationStatus("Loading " + address);
@@ -104,6 +106,9 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
             if (address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0)
                 throw new InvalidOperationException("Navigation scheme or credentials rejected.");
             using var request = new HttpRequestMessage(HttpMethod.Get, address);
+            request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+            request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+            request.Headers.TryAddWithoutValidation("User-Agent", HtmlDocument.DefaultUserAgent);
             AddCookieHeader(request, cookies, address);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
             StoreCookies(cookies, address, response.Headers);
@@ -124,6 +129,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     {
         document.Address = address;
         document.Referrer = referrer;
+        document.CookiesEnabled = true;
         document.Cookie = VisibleCookies(address);
         document.CookieWriteRequested += value =>
         {
@@ -187,15 +193,20 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
         var requestInfo = token.Request;
         var policy = requestInfo.FetchPolicy;
         var address = new Uri(requestInfo.Target);
+        HashSet<string> preflighted = new(StringComparer.OrdinalIgnoreCase);
         for (int redirects = 0; redirects <= 5; redirects++)
         {
             if (address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0)
                 throw new InvalidOperationException("Request URL was rejected by the host.");
             if (policy?.SameOrigin == true && address.GetLeftPart(UriPartial.Authority) != policy.Origin)
                 throw new InvalidOperationException("Cross-origin request was rejected by the host.");
+            if (policy is { CorsMode: true } && address.GetLeftPart(UriPartial.Authority) != policy.Origin &&
+                NeedsPreflight(requestInfo) && preflighted.Add(address.GetLeftPart(UriPartial.Authority)))
+                await SendCorsPreflightAsync(address, requestInfo, policy, cancellation).ConfigureAwait(false);
 
             using var request = new HttpRequestMessage(new HttpMethod(requestInfo.Method), address);
             request.Headers.TryAddWithoutValidation("User-Agent", document.UserAgent);
+            request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
             if (policy?.CorsMode == true && address.GetLeftPart(UriPartial.Authority) != policy.Origin)
                 request.Headers.TryAddWithoutValidation("Origin", policy.Origin);
             if (policy?.Referrer is { Length: > 0 } referrer && Uri.TryCreate(referrer, UriKind.Absolute, out var referrerAddress))
@@ -235,6 +246,49 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
                 response.ReasonPhrase);
         }
         throw new InvalidOperationException("Too many redirects.");
+    }
+
+    private async Task SendCorsPreflightAsync(Uri address, HtmlHostRequest requestInfo, HtmlFetchPolicy policy,
+        CancellationToken cancellation)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Options, address);
+        request.Headers.TryAddWithoutValidation("Origin", policy.Origin);
+        request.Headers.TryAddWithoutValidation("Access-Control-Request-Method", requestInfo.Method);
+        string[] names = requestInfo.Headers.Select(header => header.Name.ToLowerInvariant())
+            .Where(name => !IsCorsSafelistedHeader(name, requestInfo.Headers.First(header =>
+                header.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Value))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (names.Length != 0) request.Headers.TryAddWithoutValidation("Access-Control-Request-Headers", string.Join(", ", names));
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+        if ((int)response.StatusCode is < 200 or >= 300 || !CorsResponseAllowed(response.Headers, policy, address) ||
+            !AllowsToken(response.Headers, "Access-Control-Allow-Methods", requestInfo.Method, policy.Credentials == "include") ||
+            names.Any(name => !AllowsToken(response.Headers, "Access-Control-Allow-Headers", name, policy.Credentials == "include")))
+            throw new InvalidOperationException("Cross-origin request failed its CORS preflight.");
+    }
+
+    private static bool NeedsPreflight(HtmlHostRequest request)
+    {
+        if (request.Method is not ("GET" or "HEAD" or "POST")) return true;
+        foreach (var header in request.Headers)
+            if (!IsCorsSafelistedHeader(header.Name.ToLowerInvariant(), header.Value)) return true;
+        return false;
+    }
+
+    private static bool IsCorsSafelistedHeader(string name, string value) => name switch
+    {
+        "accept" or "accept-language" or "content-language" => value.Length <= 128 && !value.Any(c => c is '\r' or '\n' or '"'),
+        "content-type" => value.Length <= 128 &&
+            (value.Split(';', 2)[0].Trim().Equals("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) ||
+             value.Split(';', 2)[0].Trim().Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase) ||
+             value.Split(';', 2)[0].Trim().Equals("text/plain", StringComparison.OrdinalIgnoreCase)),
+        _ => false
+    };
+
+    private static bool AllowsToken(HttpResponseHeaders headers, string name, string token, bool credentials)
+    {
+        if (!headers.TryGetValues(name, out var values)) return false;
+        return values.SelectMany(value => value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Any(value => value.Equals(token, StringComparison.OrdinalIgnoreCase) || !credentials && value == "*");
     }
 
     private static bool ShouldSendCookies(HtmlFetchPolicy? policy, Uri address) => policy switch

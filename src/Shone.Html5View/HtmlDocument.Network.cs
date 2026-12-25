@@ -178,7 +178,7 @@ public sealed partial class HtmlDocument
         bool sameOrigin = address.GetLeftPart(UriPartial.Authority) == origin;
         if (!sameOrigin && (options.SameOrigin || !_allowCrossOriginRequests))
             throw new InvalidOperationException("Cross-origin request denied.");
-        string? referrer = FetchReferrer(_address, address, sameOrigin,
+        string? referrer = FetchReferrer(options.ReferrerSource ?? _address, address, sameOrigin,
             options.ReferrerPolicy.Length == 0 ? DocumentReferrerPolicy() : options.ReferrerPolicy);
         var policy = new HtmlFetchPolicy(origin, referrer, options.SameOrigin, options.RejectRedirects,
             options.Credentials, options.CorsMode);

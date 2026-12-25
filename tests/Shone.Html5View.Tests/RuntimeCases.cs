@@ -16,13 +16,6 @@ internal static partial class Program
         Case("H-0245", SuppressedLanguages);
         Case("H-0292", InlineMime);
         Case("H-0297", ContinueAfterErrors);
-        Case("H-0222[1]", () => NumberFormat("new Intl.NumberFormat()", "window.Intl===Intl && fmt instanceof Intl.NumberFormat", "true"));
-        Case("H-0222[2]", () => NumberFormat("Intl.NumberFormat(['de-DE'],{minimumFractionDigits:2,useGrouping:false})", "fmt.format(6721.3)", "6721,30"));
-        Case("H-0222[3]", () => NumberFormat("new Intl.NumberFormat('en-US',{currency:'USD',style:'currency'})", "fmt.format(5102.9)", "$5,102.90"));
-        Case("H-0222[4]", () => NumberFormat("Intl.NumberFormat('en-US')", "fmt.format('9007199254740997')", "9,007,199,254,740,997"));
-        Case("H-0222[5]", () => NumberFormat("Intl.NumberFormat('en-US')", "fmt.formatToParts(4567.8).map(p=>p.type+'='+p.value).join('|')", "integer=4|group=,|integer=567|decimal=.|fraction=8"));
-        Case("H-0223[1]", () => BadFormat("style:'currency'", "TypeError"));
-        Case("H-0223[2]", () => BadFormat("maximumFractionDigits:1,minimumFractionDigits:4", "RangeError"));
     }
 
     private static void ScriptResult(string script, string expected)

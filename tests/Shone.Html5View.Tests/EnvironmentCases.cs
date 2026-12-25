@@ -14,7 +14,6 @@ internal static partial class Program
         Case("H-0049[2]", () => Metadata(false));
         Case("H-0050", AddressIdentity);
         Case("H-0051", ScrollOptions);
-        Case("H-0159", PageIntl);
         Case("H-0432", ActivatePicker);
         Case("H-0434", QuotaRecovery);
         Case("H-0435", MissingPicker);

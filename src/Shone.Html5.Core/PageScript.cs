@@ -56,7 +56,7 @@ internal sealed partial class PageScript : IDisposable
         bool inlineModules = false, Action? webGlRequested = null)
     {
         _tasks = new(timerLimit);
-        if (inlineModules) _modules = new();
+        _modules = new();
         _imageDom = dom;
         _startFetch = fetchRequest;
         _cancelFetch = cancelFetch;
@@ -90,11 +90,8 @@ internal sealed partial class PageScript : IDisposable
                     reset, frames]);
             });
             BindLanguage(engine);
-            if (inlineModules)
-            {
-                engine.SetFunction("__page_moduleDone", ModuleDone);
-                engine.SetFunction<JsValue>("__page_importHook", callback => _importInline = JsFunction.FromValue(engine, callback));
-            }
+            engine.SetFunction("__page_moduleDone", ModuleDone);
+            engine.SetFunction<JsValue>("__page_importHook", callback => _importInline = JsFunction.FromValue(engine, callback));
             engine.SetFunction<string>("__page_blobRealm", () => Guid.NewGuid().ToString("N"));
             BindBinary(engine);
             engine.SetFunction("__page_random", (ref JsCallContext c) =>
@@ -440,7 +437,8 @@ internal sealed partial class PageScript : IDisposable
         try
         {
             if (_focusEvents.Count != 0) DispatchEvent(engine, "@focus", 0);
-            if (_lifecyclePending && _openModules.Count == 0)
+            DeliverImages(engine);
+            if (_lifecyclePending && _openModules.Count == 0 && PendingDeferScripts == 0)
             {
                 _lifecyclePending = false;
                 DispatchEvent(engine, "DOMContentLoaded", 0);
@@ -579,6 +577,7 @@ internal sealed partial class PageScript : IDisposable
         _window = default;
         _importInline = null;
         _openModules.Clear();
+        _moduleCompletions.Clear();
         _reported = null;
         _tables?.Dispose();
         _tables = null;

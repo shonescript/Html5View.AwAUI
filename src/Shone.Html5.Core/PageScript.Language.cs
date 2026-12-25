@@ -94,7 +94,7 @@ internal sealed partial class PageScript
             value:{ userAgent,userAgentData,platform:'Win32',appVersion:userAgent.replace(/^Mozilla\//,''),
               appCodeName:'Mozilla',appName:'Netscape',product:'Gecko',productSub:'20030107',vendor:'Google Inc.',vendorSub:'',
               plugins,mimeTypes,javaEnabled:()=>false,
-              language, languages:Object.freeze([language,"zh","en"]), cookieEnabled:false, maxTouchPoints:0 }});
+              language, languages:Object.freeze([language,"zh","en"]), cookieEnabled:host.environment('cookies')==='true', maxTouchPoints:0 }});
           Object.assign(globalThis,{PluginArray,MimeTypeArray});
           if (typeof Intl === 'undefined') {
             function NumberFormat(locales, opts={}) {

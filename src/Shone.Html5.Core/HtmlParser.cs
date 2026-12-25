@@ -5,9 +5,9 @@ namespace Shone.Html5;
 
 internal sealed partial class DomTree
 {
-    internal readonly record struct ParserScript(int Element, string? Source, bool External, bool Async, bool Defer)
+    internal readonly record struct ParserScript(int Element, string? Source, bool External, bool Async, bool Defer, bool Module = false)
     {
-        internal bool ParserBlocking => !External || !Async && !Defer;
+        internal bool ParserBlocking => !Module && (!External || !Async && !Defer);
     }
 
     private static readonly HashSet<string> DocumentTags = new(StringComparer.OrdinalIgnoreCase)
@@ -827,6 +827,13 @@ internal sealed partial class DomTree
                 _styles ??= new StringBuilder();
                 if (_styles.Length != 0) _styles.Append('\n');
                 tree.AppendSheet(_styles, id, text);
+            }
+            else if (tag == "script" && closed && tree.Attribute(id, "src") != null &&
+                string.Equals(tree.Attribute(id, "type")?.Trim(), "module", StringComparison.OrdinalIgnoreCase))
+            {
+                if (_scripts?.Count >= 1024) throw new InvalidOperationException("Script count exceeded.");
+                bool async = tree.Attribute(id, "async") != null;
+                (_scripts ??= []).Add(new(id, null, true, async, !async, Module: true));
             }
             else if (tag == "script" && closed && tree.Attribute(id,"src") == null &&
                 string.Equals(tree.Attribute(id,"type")?.Trim(), "module", StringComparison.OrdinalIgnoreCase))

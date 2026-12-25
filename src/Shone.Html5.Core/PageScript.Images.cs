@@ -9,7 +9,10 @@ internal sealed partial class PageScript
     private Dictionary<int,bool>? _frameEvents;
     private HashSet<int>? _loadingFrames;
     internal int PendingStyleLinks { get; set; }
+    internal int PendingDeferScripts { get; set; }
+    internal int PendingExternalScripts { get; set; }
     private bool CanLoadWindow => _windowLoadPending && _imageDom.PendingImages == 0 && PendingStyleLinks == 0 &&
+        PendingExternalScripts == 0 &&
         _loadingFrames is not { Count: > 0 };
     private bool ImagesReady => _frameEvents?.Count>0 || _imageDom.ImageEvents.Count != 0 || CanLoadWindow;
 
