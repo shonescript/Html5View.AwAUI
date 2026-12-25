@@ -139,6 +139,12 @@ internal sealed partial class LayoutTree
             {
                 if (s.Width.HasValue) lo = hi = s.Width.Value;
                 else if (_dom.Tag(n) is "img" or "canvas" or "svg" or "iframe" or "video") lo = hi = ReplacedWidth(n);
+                else if (_dom.Tag(n) is "input" or "textarea" or "select" or "progress")
+                {
+                    float? width = null, height = null;
+                    MeasureControl(n, s, ref width, ref height);
+                    lo = hi = width ?? 0;
+                }
                 else (lo, hi) = IntrinsicChildren(n);
                 if (s.WidthSize.Unit == SizeUnit.MinContent) hi = lo;
                 if (s.WidthSize.Unit == SizeUnit.MaxContent) lo = hi;

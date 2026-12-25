@@ -19,7 +19,7 @@ internal sealed partial class CssCascade
         {
             "html" or "body" or "div" or "section" or "article" or "aside" or "header" or "footer" or "nav" or "main" or
             "p" or "ul" or "ol" or "li" or "dl" or "dt" or "dd" or "blockquote" or "pre" or "form" or "hr" or "address" or
-            "menu" or "summary" or "details" or "fieldset" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
+            "menu" or "summary" or "details" or "fieldset" or "legend" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
             "canvas" or "img" or "svg" or "iframe" or "video" or "input" or "textarea" or "button" or "select" or "progress" => BoxDisplay.InlineBlock,
             "audio" when _dom.Attribute(_element,"controls")!=null => BoxDisplay.InlineBlock,
             "audio" or "source" or "datalist" => BoxDisplay.None,
@@ -54,7 +54,7 @@ internal sealed partial class CssCascade
         if (_relativeLengths) ResolveLength(ref values[(int)Property.FontSize], parent.FontSize, root ? 16 : _rootFont);
         string inputType = tag == "input" ? (_dom.Attribute(_element, "type")?.ToLowerInvariant() ?? "text") : "";
         bool nativeControl = tag is "button" or "select" or "textarea" || tag == "input" && inputType != "hidden";
-        bool disabledControl = nativeControl && _dom.Attribute(_element, "disabled") != null;
+        bool disabledControl = nativeControl && _dom.Disabled(_element);
         bool textArea = tag == "textarea";
         bool buttonControl = tag == "button" || tag == "input" && inputType is "button" or "submit" or "reset" or "file";
         bool textInput = tag == "input" && inputType is not ("hidden" or "button" or "submit" or "reset" or "file" or "checkbox" or "radio" or "range" or "color");
@@ -73,7 +73,7 @@ internal sealed partial class CssCascade
             if (listDepth > 0) spacing = 0;
         }
         float vertical = spacing != 0 ? font * spacing : margin;
-        float horizontal = tag is "blockquote" or "figure" ? 40 : margin;
+        float horizontal = tag is "blockquote" or "figure" ? 40 : tag == "fieldset" ? 2 : margin;
         MarkerType marker = listType switch
         {
             "a" => MarkerType.LowerAlpha, "A" => MarkerType.UpperAlpha,
@@ -86,7 +86,7 @@ internal sealed partial class CssCascade
         ref readonly var lh = ref values[(int)Property.LineHeight];
         float lineScale = nativeControl && lh.Rank == 0 ? -1 : lh.Rank == 0 || lh.Unit == Unit.Inherit ? parent.LineScale :
             lh.Unit == Unit.Initial ? 1.25f : lh.Unit == Unit.Multiple ? lh.Number : -1;
-        float line = nativeControl && lh.Rank == 0 ? font * 1.2f : lineScale >= 0 ? Math.Min(16_777_216, lineScale * font) :
+        float line = nativeControl && lh.Rank == 0 ? font * (textArea ? 1.1f : 1.2f) : lineScale >= 0 ? Math.Min(16_777_216, lineScale * font) :
             Scalar(values, Property.LineHeight, parent.LineHeight, parent.LineHeight, em: font);
         int defaultWeight = tag is "th" or "strong" or "b" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" ? 700 : nativeControl ? 400 : parent.FontWeight;
         int weight = (int)Scalar(values, Property.Bold, defaultWeight, parent.FontWeight, 400);
@@ -110,7 +110,7 @@ internal sealed partial class CssCascade
             fg.Rank == 0 && tag == "mark" ? Color.Black :
             fg.Rank == 0 || fg.Unit is Unit.CurrentColor or Unit.Inherit ? parent.Foreground :
             fg.Unit == Unit.Initial ? Color.Black : Ink(fg, parent.Foreground);
-        if (disabledControl && fg.Rank == 0) foreground = Color.FromRgb(117, 117, 117);
+        if (nativeControl && fg.Rank == 0) foreground = disabledControl ? Color.FromRgb(117, 117, 117) : Color.Black;
         var bg = values[(int)Property.Background];
         Color background = bg.Rank == 0 && tag == "mark" ? Color.FromRgb(255, 255, 0) :
             bg.Rank == 0 && nativeControl ? buttonControl ? Color.FromRgb(239, 239, 239) : disabledControl ? Color.FromRgb(240, 240, 240) : Color.White : bg.Unit switch
@@ -151,35 +151,30 @@ internal sealed partial class CssCascade
             _ => 1
         };
         float uaBorderWidth = tag == "fieldset" || buttonControl || textInput ? 2 : tag is "select" or "textarea" ? 1 : 0;
-        float controlPaddingTop = textArea ? 2 : buttonControl ? 2 : tag == "fieldset" ? .35f * font : textInput ? 1 : 0;
-        float controlPaddingRight = textArea ? 2 : buttonControl ? 6 : tag == "fieldset" ? .75f * font : tag is "input" or "select" ? 2 : 0;
-        float controlPaddingBottom = textArea ? 2 : buttonControl ? 2 : tag == "fieldset" ? .625f * font : textInput ? 1 : 0;
-        float controlPaddingLeft = textArea ? 2 : buttonControl ? 6 : tag == "fieldset" ? .75f * font : tag is "input" or "select" ? 2 : tag is "ul" or "ol" or "menu" ? 40 : 0;
+        float topInset = textArea || buttonControl ? 2 : tag == "fieldset" ? .35f * font : textInput ? 1 : padding;
+        float bottomInset = tag == "fieldset" ? .625f * font : topInset;
+        float sideInset = buttonControl ? 6 : tag == "fieldset" ? .75f * font :
+            textInput || tag is "textarea" or "legend" ? 2 : padding;
         BoxEdges? edges;
         if (uaBorderWidth > 0)
         {
-            Span<Declaration> defaults = stackalloc Declaration[(int)Property.Count];
-            values.CopyTo(defaults);
             for (int side = 0; side < 4; side++)
             {
                 var styleProperty = SideStyle(side);
                 var colorProperty = SideColor(side);
-                if (defaults[(int)styleProperty].Rank == 0)
-                    defaults[(int)styleProperty] = new() { Rank = 1, Unit = Unit.Px, Number = 1 };
+                if (values[(int)styleProperty].Rank == 0)
+                    values[(int)styleProperty] = new() { Rank = 1, Unit = Unit.Px, Number = 1 };
                 var widthProperty = (Property)((int)Property.BorderTop + side);
-                if (defaults[(int)widthProperty].Rank == 0)
-                    defaults[(int)widthProperty] = new() { Rank = 1, Unit = Unit.Px, Number = uaBorderWidth };
-                if (defaults[(int)colorProperty].Rank == 0)
+                if (values[(int)widthProperty].Rank == 0)
+                    values[(int)widthProperty] = new() { Rank = 1, Unit = Unit.Px, Number = uaBorderWidth };
+                if (values[(int)colorProperty].Rank == 0)
                 {
-                    Color color = Color.FromRgb(118, 118, 118);
-                    if (tag == "fieldset" || buttonControl)
-                        color = side is 0 or 3 ? Color.FromRgb(255, 255, 255) : Color.FromRgb(118, 118, 118);
-                    else if (textInput)
-                        color = side is 0 or 3 ? Color.FromRgb(118, 118, 118) : Color.FromRgb(255, 255, 255);
-                    defaults[(int)colorProperty] = new() { Rank = 1, Unit = Unit.Px, Color = color };
+                    Color color = tag == "fieldset" ? Color.FromRgb(192, 192, 192) :
+                        disabledControl ? Color.FromRgb(190, 190, 190) : Color.FromRgb(118, 118, 118);
+                    values[(int)colorProperty] = new() { Rank = 1, Unit = Unit.Px, Color = color };
                 }
             }
-            edges = Edges(defaults, parent.Flow?.Edges, font, foreground, borderScale);
+            edges = Edges(values, parent.Flow?.Edges, font, foreground, borderScale);
         }
         else edges = _mayHaveEdges ? Edges(values, parent.Flow?.Edges, font, foreground, borderScale) : null;
         if (edges != null) flow = (flow ?? FlowStyle.Default) with { Edges = edges };
@@ -191,7 +186,9 @@ internal sealed partial class CssCascade
             if (unit == Unit.Auto || unit == Unit.Inherit && (parent.AutoMargins & side) != 0) autoMargins |= side;
         }
         var width = Size(values[(int)Property.Width], font, parent.WidthSize);
-        if (tag == "fieldset" && values[(int)Property.Width].Rank == 0) width = new(0, SizeUnit.FitContent);
+        if (tag == "fieldset" && values[(int)Property.MinWidth].Rank == 0)
+            flow = (flow ?? FlowStyle.Default) with { MinWidth = new(0, SizeUnit.MinContent) };
+        if (tag == "legend" && values[(int)Property.Width].Rank == 0) width = new(0, SizeUnit.FitContent);
         var height = Size(values[(int)Property.Height], font, parent.HeightSize);
         float ratio = values[(int)Property.AspectRatio].Number;
         if (ratio > 0 && height.Unit == SizeUnit.Auto && width.Unit == SizeUnit.Pixels)
@@ -229,10 +226,10 @@ internal sealed partial class CssCascade
             MarginRight = Scalar(values, Property.MarginRight, horizontal, parent.MarginRight, em: font),
             MarginBottom = Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),
             MarginLeft = Scalar(values, Property.MarginLeft, tag == "dd" ? 40 : horizontal, parent.MarginLeft, em: font),
-            PaddingTop = Scalar(values, Property.PaddingTop, tag is "input" or "select" or "textarea" or "button" or "fieldset" ? controlPaddingTop : padding, parent.PaddingTop, em: font) + borderScale * (edges?.Top ?? 0),
-            PaddingRight = Scalar(values, Property.PaddingRight, tag is "input" or "select" or "textarea" or "button" or "fieldset" ? controlPaddingRight : padding, parent.PaddingRight, em: font) + borderScale * (edges?.Right ?? 0),
-            PaddingBottom = Scalar(values, Property.PaddingBottom, tag is "input" or "select" or "textarea" or "button" or "fieldset" ? controlPaddingBottom : padding, parent.PaddingBottom, em: font) + borderScale * (edges?.Bottom ?? 0),
-            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "input" or "select" or "textarea" or "button" or "fieldset" ? controlPaddingLeft : tag is "ul" or "ol" or "menu" ? 40 : padding, parent.PaddingLeft, em: font) + borderScale * (edges?.Left ?? 0),
+            PaddingTop = Scalar(values, Property.PaddingTop, topInset, parent.PaddingTop, em: font) + borderScale * (edges?.Top ?? 0),
+            PaddingRight = Scalar(values, Property.PaddingRight, sideInset, parent.PaddingRight, em: font) + borderScale * (edges?.Right ?? 0),
+            PaddingBottom = Scalar(values, Property.PaddingBottom, bottomInset, parent.PaddingBottom, em: font) + borderScale * (edges?.Bottom ?? 0),
+            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : sideInset, parent.PaddingLeft, em: font) + borderScale * (edges?.Left ?? 0),
             Align = (TextAlign)Scalar(values, Property.Align, (int)align, (int)parent.Align),
             Vertical = verticalAlign,
             VerticalOffset = verticalAlign != CellAlign.Length ? default :
@@ -287,7 +284,7 @@ internal sealed partial class CssCascade
                 values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
             Backdrop = ComputeBackdrop(values,parent.Backdrop),
             OverflowX = overflowX, OverflowY = overflowY, Flow = flow,
-            BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag == "table"),
+            BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag is "table" or "select" || buttonControl || inputType is "checkbox" or "radio" or "search"),
             IgnorePointer = Flag(values, Property.PointerEvents, parent.IgnorePointer, parent.IgnorePointer),
             Invisible = Flag(values, Property.Visibility, parent.Invisible, parent.Invisible),
             ContainerName = values[(int)Property.ContainerName].Number is > 0 and var key ? _containerNames![(int)key - 1] : null,

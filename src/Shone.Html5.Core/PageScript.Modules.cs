@@ -51,7 +51,7 @@ internal sealed partial class PageScript
     private long _dynamicModuleCacheBytes;
     private const int MaxDynamicModuleGraphs = 16;
     private const int MaxDynamicModulesPerGraph = 64;
-    private const int MaxDynamicModuleBytesPerGraph = 8 * 1024 * 1024;
+    private const int MaxDynamicModuleBytesPerGraph = 16 * 1024 * 1024;
     private const int MaxDynamicModulesPerPage = 128;
     private const int MaxDynamicModuleCacheBytesPerPage = 32 * 1024 * 1024;
 

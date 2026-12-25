@@ -36,11 +36,15 @@ public sealed class HtmlImageRequest
 
 public sealed partial class HtmlDocument
 {
-    private const int MaxBytes = 2_000_000, MaxVersions = 256, MaxRequests = 256;
-    private const long MaxPixels = 16_777_216;
+    private const int MaxBytes = HtmlHostResponse.MaxResourceBytes, MaxVersions = 256, MaxRequests = 256;
+    private const int MaxActiveImageRequests = 4, MaxQueuedImageRequests = 4096;
+    private const long MaxPixels = 24_000_000;
     private static long s_request;
     private readonly Dictionary<int, HtmlImageRequest> _requests = [], _unsent = [];
     private readonly Dictionary<int, HtmlHostRequestToken> _imageHostRequests = [];
+    private sealed record QueuedImageRequest(int Id, DomTree.ImageState State);
+    private readonly LinkedList<QueuedImageRequest> _queuedImageRequests = new();
+    private readonly Dictionary<int, LinkedListNode<QueuedImageRequest>> _queuedImageById = [];
     private readonly HashSet<int> _responsive = [];
     private readonly Dictionary<int, Bitmap> _images = [];
     private readonly List<Bitmap> _borrowed = [];
@@ -62,23 +66,26 @@ public sealed partial class HtmlDocument
 
     private void SendImageRequests()
     {
-        if (_unsent.Count == 0) return;
-        foreach (var request in _unsent.Values.ToArray())
+        if (_unsent.Count != 0)
         {
-            if (_unsent.GetValueOrDefault(request.Id) != request) continue;
-            _unsent.Remove(request.Id);
-            try { _loader!(request); }
-            catch
+            foreach (var request in _unsent.Values.ToArray())
             {
-                if (_requests.GetValueOrDefault(request.Id) == request)
+                if (_unsent.GetValueOrDefault(request.Id) != request) continue;
+                _unsent.Remove(request.Id);
+                try { _loader!(request); }
+                catch
                 {
-                    _requests.Remove(request.Id);
-                    request.Finish(cancel:true);
-                    FinishImage(request.Id,null);
+                    if (_requests.GetValueOrDefault(request.Id) == request)
+                    {
+                        _requests.Remove(request.Id);
+                        request.Finish(cancel:true);
+                        FinishImage(request.Id,null);
+                    }
+                    throw;
                 }
-                throw;
             }
         }
+        SendQueuedImageRequests();
     }
 
     private void SuspendImages()
@@ -104,6 +111,7 @@ public sealed partial class HtmlDocument
     {
         _dom.DeferredImages.Remove(id);
         _unsent.Remove(id);
+        if (_queuedImageById.Remove(id, out var queued)) _queuedImageRequests.Remove(queued);
         if (_requests.Remove(id, out var request)) request.Finish(cancel: true);
         if (_imageHostRequests.Remove(id, out var hostRequest)) CancelHostRequest(hostRequest);
         _dom.ImageEvents.Remove(id);
@@ -202,33 +210,87 @@ public sealed partial class HtmlDocument
                 else if (MatchesMedia(bytes,media)) { FinishImage(id,bytes);return; }
             }
         }
-        if (_allowStyleResources && _requestHandler != null && _imageHostRequests.Count < 4 &&
-            StyleAddress(source, out var target))
+        if (_allowStyleResources && _requestHandler != null && StyleAddress(source, out var target))
         {
-            try
+            var state = _dom.ImageInfo(id);
+            if (state == null) return;
+            if (_imageHostRequests.Count < MaxActiveImageRequests)
             {
-                var state = _dom.ImageInfo(id);
-                if (state == null) return;
-                var token = StartScriptFetch("GET", target, default,
-                    [new("Accept", "image/png,image/jpeg,image/gif,image/webp,image/svg+xml")],
-                    new(false, false, "strict-origin-when-cross-origin", "same-origin"),
-                    (response, _) => CompleteNetworkImage(id, target, state, response));
-                if (_dom.ImageInfo(id) == state) _imageHostRequests[id] = token;
-                else CancelHostRequest(token);
+                StartNetworkImage(id, target, state);
                 return;
             }
-            catch (Exception e) when (e is not OutOfMemoryException)
+            if (_queuedImageRequests.Count < MaxQueuedImageRequests)
             {
-                // A rejected host request is an image failure. The document remains usable.
+                var node = _queuedImageRequests.AddLast(new QueuedImageRequest(id, state));
+                _queuedImageById[id] = node;
+                return;
             }
+            FinishImage(id, null);
+            return;
         }
         FinishImage(id,null);
     }
 
+    private void SendQueuedImageRequests()
+    {
+        while (!_disposed && _imageHostRequests.Count < MaxActiveImageRequests && _queuedImageRequests.First is { } node)
+        {
+            _queuedImageRequests.RemoveFirst();
+            var queued = node.Value;
+            if (_queuedImageById.GetValueOrDefault(queued.Id) == node) _queuedImageById.Remove(queued.Id);
+            if (_dom.ImageInfo(queued.Id) != queued.State) continue;
+            if (!_allowStyleResources || _requestHandler == null ||
+                !StyleAddress(queued.State.Candidate.Source, out var target))
+            {
+                FinishImage(queued.Id, null);
+                continue;
+            }
+            StartNetworkImage(queued.Id, target, queued.State);
+        }
+    }
+
+    private void StartNetworkImage(int id, string target, DomTree.ImageState state)
+    {
+        if (_dom.ImageInfo(id) != state) return;
+        try
+        {
+            var token = StartScriptFetch("GET", target, default,
+                [new("Accept", "image/png,image/jpeg,image/gif,image/webp,image/svg+xml")],
+                new(false, false, "strict-origin-when-cross-origin", "same-origin"),
+                (response, _) => CompleteNetworkImage(id, target, state, response));
+            if (_dom.ImageInfo(id) == state) _imageHostRequests[id] = token;
+            else CancelHostRequest(token);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            // A rejected host request is an image failure. The document remains usable.
+            if (_dom.ImageInfo(id) == state) FinishImage(id, null);
+        }
+    }
+
     private void CompleteNetworkImage(int id, string source, DomTree.ImageState state, HtmlHostResponse? response)
     {
-        if (_disposed || _dom.ImageInfo(id) != state || !StyleAddress(state.Candidate.Source, out var current) || current != source) return;
+        if (_disposed || _dom.ImageInfo(id) != state) return;
         _imageHostRequests.Remove(id);
+        if (!StyleAddress(state.Candidate.Source, out var current))
+        {
+            FinishImage(id, null);
+            SendQueuedImageRequests();
+            Request();
+            return;
+        }
+        if (current != source)
+        {
+            if (_queuedImageRequests.Count < MaxQueuedImageRequests)
+            {
+                var node = _queuedImageRequests.AddFirst(new QueuedImageRequest(id, state));
+                _queuedImageById[id] = node;
+            }
+            else FinishImage(id, null);
+            SendQueuedImageRequests();
+            Request();
+            return;
+        }
         byte[]? bytes = null;
         string? svg = null;
         if (response is { StatusCode: >= 200 and < 300, Body.Length: > 0 and <= MaxBytes })
@@ -249,6 +311,7 @@ public sealed partial class HtmlDocument
             else if (mime == null || MatchesMedia(response.Body.ToArray(), mime)) bytes = response.Body.ToArray();
         }
         FinishImage(id, bytes, svg);
+        SendQueuedImageRequests();
         Request();
     }
 
@@ -406,6 +469,9 @@ public sealed partial class HtmlDocument
         foreach (var request in _requests.Values) request.Finish(cancel: true);
         _requests.Clear();
         _unsent.Clear();
+        _imageHostRequests.Clear();
+        _queuedImageRequests.Clear();
+        _queuedImageById.Clear();
         _loader = null;
         foreach (var playback in _playbacks)
             foreach(var frame in playback.Frames) Release(frame);

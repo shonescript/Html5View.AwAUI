@@ -15,7 +15,7 @@ internal sealed partial class PageScript : IDisposable
     {
         // Hydration bundles can be several MiB and contain hundreds of thousands
         // of nodes. Keep parsing finite while leaving execution budgets separate.
-        Timeout = CompileDeadline, MaxSourceLength = 8 * 1024 * 1024, MaxNodes = 4_194_304, MaxNestingDepth = 512
+        Timeout = CompileDeadline, MaxSourceLength = 16 * 1024 * 1024, MaxNodes = 4_194_304, MaxNestingDepth = 512
     };
     // The built-in bindings are a fixed assembly constant. Page sources use the
     // bounded options above, while bootstrap code keeps its smaller fixed budget.

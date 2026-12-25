@@ -19,7 +19,7 @@ internal sealed partial class LayoutTree
         public FlowIndex? Flow;
         public int Owner, Slot, Ordinal;
         public float Available, AvailableHeight, DeferredExtent;
-        public bool Measured, Dirty, Inline, Complex, AbsolutePath, Wrapped, FloatPath;
+        public bool Measured, Dirty, Inline, Complex, AbsolutePath, Wrapped, FloatPath, IndefiniteHeightBasis;
         public GridConstraint GridConstraint;
     }
 
@@ -69,6 +69,7 @@ internal sealed partial class LayoutTree
     private BoxStore _boxes;
     private bool _all = true, _newSheet, _hasDeferred, _refreshVisible, _hasResolved;
     private int _body, _html;
+    private bool _standardsMode;
     private Size _viewport;
     private const int MaxPseudoTextPerLayout = 1_048_576;
     private int _pseudoTextWork;
@@ -415,11 +416,12 @@ internal sealed partial class LayoutTree
 
     internal void Image(int id, Bitmap? image)
     {
-        _alt.Remove(id);
+        bool fallbackChanged = _alt.Remove(id) || image == null && _dom.Tag(id) == "img" &&
+            _dom.Attribute(id, "alt") is { Length: > 0 };
         if (image == null) _images.Remove(id);
         else _images[id] = image;
         var s = _boxes[id].Style;
-        if ((s.Width ?? s.WidthFraction ?? (s.WidthSpecified ? null : Dimension(id, "width"))) is null ||
+        if (fallbackChanged || (s.Width ?? s.WidthFraction ?? (s.WidthSpecified ? null : Dimension(id, "width"))) is null ||
             (s.Height ?? s.HeightFraction ?? (s.HeightSpecified ? null : Dimension(id, "height"))) is null) Invalidate(id);
         else ChangedPixels(id);
     }
@@ -660,6 +662,9 @@ internal sealed partial class LayoutTree
         {
             _html = _dom.ChildWithTag(_documentRoot,"html");
             _body = _dom.ChildWithTag(_html,"body");
+            bool standards = _dom.ChildWithTag(_documentRoot, "#doctype") >= 0;
+            if (standards != _standardsMode) _all = true;
+            _standardsMode = standards;
         }
         if (_all)
         {
@@ -830,13 +835,44 @@ internal sealed partial class LayoutTree
             if (parent.Dirty || flow == null || box.Slot >= flow.Rows.Count || flow.Rows[box.Slot].Node != id) return;
             flow.SetHeight(box.Slot, BlockHeight(flow, box.Slot, ref box));
             PropagateOverflow(id);
-            if (parent.Style.Height != null || parent.Style.HeightFraction != null) return;
+            if (SpecifiedBlockHeight(parent)) return;
             var bounds = parent.Local;
-            float height = UsedHeight(parent.Style, flow.Total, parent.AvailableHeight);
+            float height = UsedBlockHeight(parent, flow.Total);
             if (bounds.Height == height) return;
             parent.Local = new Rect(bounds.X, bounds.Y, bounds.Width, height);
             id = box.Owner;
         }
+    }
+
+    private static bool SpecifiedBlockHeight(in Box box) =>
+        box.Style.Height.HasValue || box.Style.HeightFraction.HasValue && !box.IndefiniteHeightBasis;
+
+    private bool IndefiniteBlockBasis(int id, in Box box, GridConstraint constraint)
+    {
+        // CSS 2.1 §10.5. Available space can pass through an auto-height block, but it
+        // cannot serve as the percentage basis of another normal-flow block.
+        ref readonly var s = ref box.Style;
+        if (!_standardsMode || constraint != GridConstraint.None || box.Owner == _documentRoot ||
+            s.Display is not (BoxDisplay.Block or BoxDisplay.FlowRoot) ||
+            s.HeightSize.Unit != SizeUnit.Fraction && s.MinHeightSize.Unit != SizeUnit.Fraction && s.MaxHeightSize.Unit != SizeUnit.Fraction ||
+            Position(s) is BoxPosition.Absolute or BoxPosition.Fixed || Floating(s) || s.Flow?.Columns == true ||
+            _dom.Tag(id) is "canvas" or "img" or "svg" or "iframe" or "video" or "audio" or "input" or "textarea" or "select" or "progress")
+            return false;
+        ref readonly var parent = ref _boxes[box.Owner];
+        return parent.GridConstraint == GridConstraint.None && parent.Style.Display is BoxDisplay.Block or BoxDisplay.FlowRoot &&
+            parent.Style.Flow?.Columns != true && !SpecifiedBlockHeight(parent);
+    }
+
+    private static BoxSize BlockLimit(BoxSize limit, bool indefinite) =>
+        indefinite && limit.Unit == SizeUnit.Fraction ? default : limit;
+
+    private static float UsedBlockHeight(in Box box, float content)
+    {
+        ref readonly var style = ref box.Style;
+        if (!box.IndefiniteHeightBasis) return UsedHeight(style, content, box.AvailableHeight);
+        float padding = style.PaddingTop + style.PaddingBottom;
+        return padding + ClampSize(content, box.AvailableHeight, BlockLimit(style.MinHeightSize, true),
+            BlockLimit(style.MaxHeightSize, true), style.BorderBox ? padding : 0);
     }
 
     private float? Dimension(int id, string key) => int.TryParse(_dom.Attribute(id, key), NumberStyles.None,
@@ -854,8 +890,10 @@ internal sealed partial class LayoutTree
         TextLayout? shaped = null, float? containingWidth = null, Exclusions? exclusions = null, float blockTop = 0)
     {
         ref var box = ref _boxes[id];
+        bool indefinite = IndefiniteBlockBasis(id, box, constraint);
         if (exclusions == null && !_all && box.Measured && !box.Dirty && !box.Wrapped && box.Available == available && box.AvailableHeight == availableHeight &&
-            box.GridConstraint == constraint && (containingWidth == null || containingWidth == available)) return;
+            box.GridConstraint == constraint && box.IndefiniteHeightBasis == indefinite && (containingWidth == null || containingWidth == available)) return;
+        box.IndefiniteHeightBasis = indefinite;
         box.GridConstraint = constraint;
         _layouts++;
         if (box.Style.Flow?.Edges is { } edges && constraint is not (GridConstraint.FlexWidth or GridConstraint.FlexSize or GridConstraint.FlexNatural))
@@ -866,7 +904,7 @@ internal sealed partial class LayoutTree
         box.Available = available;
         box.AvailableHeight = availableHeight;
         float px = s.PaddingLeft + s.PaddingRight, py = s.PaddingTop + s.PaddingBottom;
-        float? width = s.WidthSize.Resolve(available), height = s.HeightSize.Resolve(availableHeight);
+        float? width = s.WidthSize.Resolve(available), height = BlockLimit(s.HeightSize, indefinite).Resolve(availableHeight);
         if (constraint is GridConstraint.FlexWidth or GridConstraint.FlexSize or GridConstraint.FlexNatural)
             width = Math.Max(0, available - (s.BorderBox ? 0 : px));
         else if (s.WidthSize.Unit is SizeUnit.FitContent or SizeUnit.MinContent or SizeUnit.MaxContent &&
@@ -905,7 +943,13 @@ internal sealed partial class LayoutTree
         }
         else if (formControl)
         {
+            // UA dimensions describe the content. Author-specified lengths already
+            // follow box-sizing, including an explicit border-box assignment.
+            bool autoWidth = width == null && Dimension(id, "width") == null;
+            bool autoHeight = height == null && Dimension(id, "height") == null;
             MeasureControl(id, s, ref width, ref height);
+            if (autoWidth && s.BorderBox) width += px;
+            if (autoHeight && s.BorderBox) height += py;
         }
         float inner = Math.Max(0, width.HasValue ? width.Value - (s.BorderBox ? px : 0) : available - px - s.MarginLeft - s.MarginRight);
         // A non-stretched row item has no definite height for percentage descendants.
@@ -913,8 +957,11 @@ internal sealed partial class LayoutTree
             constraint == GridConstraint.FlexWidth ? 0 : availableHeight);
         if (s.Flow != null && constraint is not (GridConstraint.FlexWidth or GridConstraint.FlexNatural or GridConstraint.FlexSize))
             inner = ClampSize(inner, containingWidth ?? available, s.MinWidthSize, s.MaxWidthSize, s.BorderBox ? px : 0);
+        if (tag == "fieldset" && s.MinWidthSize.Unit == SizeUnit.MinContent)
+            inner = Math.Max(inner, IntrinsicChildren(id).Min);
         if (s.Flow != null && height.HasValue && constraint != GridConstraint.FlexSize)
-            childHeight = ClampSize(childHeight, availableHeight, s.MinHeightSize, s.MaxHeightSize, s.BorderBox ? py : 0);
+            childHeight = ClampSize(childHeight, availableHeight, BlockLimit(s.MinHeightSize, indefinite),
+                BlockLimit(s.MaxHeightSize, indefinite), s.BorderBox ? py : 0);
         float left = s.MarginLeft;
         if (constraint == GridConstraint.None && (s.AutoMargins & AutoMargin.Left) != 0 && !Floating(s) && Position(s) is not (BoxPosition.Fixed or BoxPosition.Absolute))
             left = Math.Max(0, available - inner - px - s.MarginRight) / ((s.AutoMargins & AutoMargin.Right) != 0 ? 2 : 1);
@@ -973,7 +1020,7 @@ internal sealed partial class LayoutTree
         else box.Flow = null;
         float h = height.HasValue ? childHeight : box.Flow?.Total ?? 0;
         if (!height.HasValue && tag == "li" && s.Marker != MarkerType.None) h = Math.Max(h, s.LineHeight);
-        box.Local = new Rect(left, s.MarginTop, inner + px, height.HasValue ? h + py : UsedHeight(s, h, availableHeight));
+        box.Local = new Rect(left, s.MarginTop, inner + px, height.HasValue ? h + py : UsedBlockHeight(box, h));
     }
 
     private bool _forceEager;
@@ -1049,7 +1096,7 @@ internal sealed partial class LayoutTree
     {
         if (_boxes[id].Complex || _boxes[id].Style.Flow?.Columns == true)
         {
-            BuildFragments(id, width, height, _boxes[id].Style.HeightSize.Unit != SizeUnit.Auto);
+            BuildFragments(id, width, height, SpecifiedBlockHeight(_boxes[id]));
             return;
         }
         var flow = _boxes[id].Flow ??= new FlowIndex();
@@ -1367,7 +1414,16 @@ internal sealed partial class LayoutTree
                     CellAlign.TextBottom => PlaceholderAlignment.TextBottom, _ => PlaceholderAlignment.Baseline
                 };
                 shift += InlineShift(b.Style, _boxes[parent].Style, placeholder: true);
-                builder.AddPlaceholder(new PlaceholderStyle(b.Local.Width, b.Local.Height, alignment, float.NaN, shift));
+                float baseline = float.NaN;
+                if (alignment == PlaceholderAlignment.Baseline)
+                {
+                    if (tag == "button") baseline = FirstBaseline(node);
+                    else if (tag == "input" && InputType(node) is not ("range" or "color" or "checkbox" or "radio") ||
+                        tag == "select" && SelectRows(node) == 1)
+                        baseline = Math.Clamp((b.Local.Height + b.Style.PaddingTop - b.Style.PaddingBottom) / 2 +
+                            b.Style.FontSize * .35f, 0, b.Local.Height);
+                }
+                builder.AddPlaceholder(new PlaceholderStyle(b.Local.Width, b.Local.Height, alignment, baseline, shift));
                 objects.Add(node);
                 afterSpace = false;
                 offset++;

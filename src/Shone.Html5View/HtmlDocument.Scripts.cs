@@ -6,7 +6,7 @@ namespace Shone.Html5;
 public sealed partial class HtmlDocument
 {
     private const int MaxExternalScriptRequests = 512;
-    private const int MaxExternalScriptBytes = 8 * 1024 * 1024;
+    private const int MaxExternalScriptBytes = HtmlHostResponse.MaxResourceBytes;
 
     private sealed class PendingParserScript(int element)
     {
@@ -602,7 +602,7 @@ public sealed partial class HtmlDocument
     {
         if (response == null) return false;
         int length = response.Body.Length;
-        bool withinBudget = length <= MaxExternalScriptBytes && _externalScriptBytes <= MaxExternalScriptBytes - length;
+        bool withinBudget = length <= 16 * 1024 * 1024 && _externalScriptBytes <= MaxExternalScriptBytes - length;
         _externalScriptBytes = Math.Min(MaxExternalScriptBytes, _externalScriptBytes + length);
         return withinBudget;
     }

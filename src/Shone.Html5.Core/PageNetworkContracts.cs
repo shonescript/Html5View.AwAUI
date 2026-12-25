@@ -41,6 +41,9 @@ public readonly record struct HtmlHostHeader(string Name, string Value);
 /// <summary>A host-supplied response. Redirect handling, if any, belongs entirely to the host.</summary>
 public sealed class HtmlHostResponse
 {
+    // HTTP resources can contain large script bundles. Opaque host messages
+    // without a validated final URL keep the smaller direct-response limit.
+    internal const int MaxResourceBytes = 64 * 1024 * 1024;
     public HtmlHostResponse(int statusCode, IEnumerable<HtmlHostHeader>? headers, ReadOnlyMemory<byte> body)
         : this(statusCode, headers, body, null) { }
 
@@ -55,7 +58,7 @@ public sealed class HtmlHostResponse
             statusText.Any(c => c < 0x20 && c != '\t' || c == 0x7f || c > 0xff))
             throw new ArgumentException("Expected a bounded HTTP reason phrase.", nameof(statusText));
         var copiedHeaders = headers?.Take(33).ToArray() ?? [];
-        if (copiedHeaders.Length > 32 || body.Length > 2_000_000)
+        if (copiedHeaders.Length > 32 || body.Length > (finalUrl == null ? 2_000_000 : MaxResourceBytes))
             throw new ArgumentOutOfRangeException(nameof(body));
         int total = 0;
         foreach (var header in copiedHeaders)

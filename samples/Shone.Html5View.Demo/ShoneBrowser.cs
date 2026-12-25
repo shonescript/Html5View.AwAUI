@@ -6,10 +6,11 @@ using System.Text.RegularExpressions;
 
 namespace Shone.Html5;
 
-/// <summary>Local fixtures and explicitly requested, inert external documents.</summary>
+/// <summary>Local fixtures and explicitly requested trusted network documents.</summary>
 public sealed partial class ShoneBrowser : Shone.WebViewer
 {
     private readonly HttpClient _http;
+    private AwAUI.Render.SoftwareRenderBackend? _readback;
     private readonly CookieContainer _cookies = new();
     private CancellationTokenSource? _loading;
 
@@ -127,6 +128,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
 
     private void ConfigureExternalDocument(HtmlDocument document, Uri address, string referrer)
     {
+        document.SetCanvasReadbackBackend(_readback ??= new AwAUI.Render.SoftwareRenderBackend());
         document.Address = address;
         document.Referrer = referrer;
         document.CookiesEnabled = true;
@@ -189,7 +191,6 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     private async Task<HtmlHostResponse> FetchHostResponseAsync(HtmlDocument document, HtmlHostRequestToken token,
         CancellationToken cancellation)
     {
-        const int maxBytes = 2_000_000;
         var requestInfo = token.Request;
         var policy = requestInfo.FetchPolicy;
         var address = new Uri(requestInfo.Target);
@@ -239,9 +240,10 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
             }
             if (policy is { CorsMode: true } && !CorsResponseAllowed(response.Headers, policy, address))
                 throw new InvalidOperationException("Cross-origin response was rejected by CORS policy.");
-            if (response.Content.Headers.ContentLength > maxBytes)
+            if (response.Content.Headers.ContentLength > HtmlHostResponse.MaxResourceBytes)
                 throw new InvalidOperationException("Response exceeds the browser host byte budget.");
-            byte[] body = await ReadBoundedAsync(response.Content, maxBytes, cancellation).ConfigureAwait(false);
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+            byte[] body = await document.ReadResourceAsync(stream, cancellation).ConfigureAwait(false);
             return new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), body, address,
                 response.ReasonPhrase);
         }
@@ -378,5 +380,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
         OnNavigationStarting();
         _http.Dispose();
         base.OnUnmount();
+        _readback?.Dispose();
+        _readback = null;
     }
 }

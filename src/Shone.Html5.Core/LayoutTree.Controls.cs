@@ -152,8 +152,8 @@ internal sealed partial class LayoutTree
                 int visibleRows = SelectRows(id);
                 _selectStart[id] = visibleRows <= 1 ? 0 : Math.Min(start, Math.Max(0, options.Count - visibleRows));
             }
-            width ??= MathF.Ceiling(longest)+24;
             int selectRows = SelectRows(id);
+            width ??= MathF.Ceiling(longest) + (selectRows == 1 ? 22 : 19);
             height ??= selectRows == 1 ? Math.Max(s.LineHeight, s.FontSize * 1.26f) : selectRows * SelectRowHeight(s);
             return;
         }
@@ -168,7 +168,7 @@ internal sealed partial class LayoutTree
                 case "date": width ??= 9*s.FontSize; break;
                 case "file": width ??= 16*s.FontSize; break;
                 case "button": case "submit": case "reset":
-                    width ??= ChoiceLabel(id,ButtonText(id),s).Width+16;
+                    width ??= ChoiceLabel(id,ButtonText(id),s).Width;
                     height ??= s.LineHeight;
                     return;
             }
@@ -176,7 +176,7 @@ internal sealed partial class LayoutTree
         bool multiline = tag == "textarea";
         float columns = Dimension(id, multiline ? "cols" : "size") is > 0 and var count ? count : 20;
         float rows = Dimension(id, "rows") is > 0 and var lines ? lines : 2;
-        width ??= Dimension(id, "width") ?? Math.Min(1000000, columns * s.FontSize * (multiline ? .6f : .615f) + 8);
+        width ??= Dimension(id, "width") ?? Math.Min(1000000, MathF.Ceiling(columns * s.FontSize * (multiline ? .6f : .615f)));
         height ??= Dimension(id, "height") ?? Math.Min(1000000, (multiline ? rows : 1) * s.LineHeight);
     }
 

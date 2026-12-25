@@ -319,15 +319,15 @@ internal sealed partial class PageScript
           function chargePixels(data,readback=false){
             const buffer=data.buffer;
             if(pixelBuffers.has(buffer))return;
-            const size=data.byteLength;
-            if(livePixels.length>=4096||pixelBytes+size>67108864||!readback&&ordinaryPixelBytes+size>33554432){
+            const size=buffer.byteLength;
+            if(livePixels.length>=4096||pixelBytes+size>67108864||(!readback&&ordinaryPixelBytes+size>33554432)){
               let keep=0;
               for(const entry of livePixels){
                 if(entry.ref.deref()===undefined){pixelBytes-=entry.size;if(entry.ordinary)ordinaryPixelBytes-=entry.size;}
                 else livePixels[keep++]=entry;
               }
               livePixels.length=keep;
-              if(keep>=4096||pixelBytes+size>67108864||!readback&&ordinaryPixelBytes+size>33554432)throw new RangeError('Page pixel budget exceeded');
+              if(keep>=4096||pixelBytes+size>67108864||(!readback&&ordinaryPixelBytes+size>33554432))throw new RangeError('Page pixel budget exceeded');
             }
             livePixels.push({ref:new WeakRef(buffer),size,ordinary:!readback});
             pixelBuffers.add(buffer);pixelBytes+=size;if(!readback)ordinaryPixelBytes+=size;
@@ -419,9 +419,13 @@ internal sealed partial class PageScript
               if(w<0){x+=w;w=-w;} if(h<0){y+=h;h=-h;}
               pixelSize(w,h,16777216);
               const result=new ImageData(w,h,undefined,readbackToken);
-              const values=host.readPixels.call(this,x,y,w,h);
-              if (!values) throw new DOMException('Unsupported canvas readback operation or budget exceeded','NotSupportedError');
-              result.data.set(Uint8Array.fromBase64(values)); return result;
+              const bytesPerRow=w*4,rowsPerChunk=Math.max(1,Math.floor(6291456/bytesPerRow));
+              for(let row=0;row<h;row+=rowsPerChunk){
+                const rows=Math.min(rowsPerChunk,h-row),encoded=host.readPixels.call(this,x,y+row,w,rows);
+                if (!encoded) throw new DOMException('Unsupported canvas readback operation or budget exceeded','NotSupportedError');
+                result.data.set(Uint8Array.fromBase64(encoded),row*bytesPerRow);
+              }
+              return result;
             }
             putImageData(image,x,y,sx,sy,w,h) {
               if (!(image instanceof ImageData)) throw new TypeError('Expected ImageData');

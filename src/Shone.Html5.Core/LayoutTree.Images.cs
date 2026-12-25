@@ -146,8 +146,12 @@ internal sealed partial class LayoutTree
         }
     }
 
+    private const float MissingIcon = 16;
+
     private TextLayout? Alt(int id)
     {
+        if (_dom.Tag(id) != "img" || _dom.DeferredImages.Contains(id) ||
+            _dom.ImageInfo(id) is { Complete: false } or { Natural.IsEmpty: false }) return null;
         if (_dom.Attribute(id, "alt") is not { Length: > 0 and <= 4096 } value) return null;
         var style = _boxes[id].Style;
         if (_alt.TryGetValue(id, out var cached) && cached.Value == value && cached.Style == style) return cached.Layout;
@@ -175,12 +179,13 @@ internal sealed partial class LayoutTree
     {
         var style = _boxes[id].Style;
         if (style.WidthSize.Resolve(_boxes[id].Available) is { } cssWidth) return cssWidth;
+        if (Alt(id) is { } fallback) return MissingIcon + fallback.Width;
         if (!style.WidthSpecified && Dimension(id, "width") is { } attrWidth) return attrWidth;
         var size = Natural(id);
         float? height = style.HeightSize.Resolve(_boxes[id].AvailableHeight) ?? (style.HeightSpecified ? null : Dimension(id, "height"));
         var ratio = NaturalRatio(id);
         if (height is > 0 && ratio is { Width: > 0, Height: > 0 }) return height.Value * ratio.Width / ratio.Height;
-        return size.Width > 0 ? size.Width : Alt(id)?.Width ?? 0;
+        return size.Width;
     }
 
     private void MeasureImage(int id, ref float? width, ref float? height)
@@ -202,12 +207,17 @@ internal sealed partial class LayoutTree
                 height ??= width * ratio.Height / ratio.Width;
             }
         }
-        else
+        else if (Alt(id) is { } text)
         {
-            var text = Alt(id);
-            width ??= text?.Width ?? 0;
-            height ??= text?.Height ?? 0;
+            // A failed HTML image with non-empty alternative text is an inline
+            // fallback. Drop the HTML dimension hints while preserving author CSS.
+            var style = _boxes[id].Style;
+            if (!style.WidthSpecified || width == null)
+                width = MissingIcon + text.Width + (style.BorderBox ? style.PaddingLeft + style.PaddingRight : 0);
+            if (!style.HeightSpecified || height == null)
+                height = Math.Max(MissingIcon, text.Height) + (style.BorderBox ? style.PaddingTop + style.PaddingBottom : 0);
         }
+        else { width ??= 0; height ??= 0; }
     }
 
     private void PaintImage(int id, DrawingContext dc, Rect inner, Color ink)
@@ -253,7 +263,15 @@ internal sealed partial class LayoutTree
         {
             dc.Save();
             dc.ClipRect(inner);
-            layout.Paint(dc, new Point(inner.X, inner.Y), new Paint(ink));
+            float x = inner.Left + 1, y = inner.Top + Math.Max(0, (layout.Height - MissingIcon) / 2) + 1;
+            var stroke = new Stroke(1);
+            var frame = Color.FromRgb(123, 135, 143);
+            dc.StrokeRect(new Rect(x, y, 13, 13), frame, stroke);
+            dc.FillCircle(new Point(x + 9, y + 4), 1.5f, Color.FromRgb(76, 145, 198));
+            var ridge = Color.FromRgb(71, 139, 92);
+            dc.DrawLine(new Point(x + 1, y + 11), new Point(x + 5, y + 6), ridge, stroke);
+            dc.DrawLine(new Point(x + 5, y + 6), new Point(x + 11, y + 11), ridge, stroke);
+            layout.Paint(dc, new Point(inner.X + MissingIcon, inner.Y), new Paint(ink));
             dc.Restore();
         }
     }

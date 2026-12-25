@@ -49,7 +49,7 @@ internal sealed partial class RetainedCanvas
         byte[]? simple = ReadIntegral(surface, x, y, width, height);
         if (simple != null || Readback is not { } backend) return simple;
         var size = surface.Size;
-        if ((long)size.Width * size.Height > MaxExportPixels || surface.HistoryCommands > 32768) return null;
+        if ((long)size.Width * size.Height > MaxPixelsPerCall || surface.HistoryCommands > 32768) return null;
         int left = Math.Max(0, x), top = Math.Max(0, y);
         int right = (int)Math.Min((long)x + width, size.Width), bottom = (int)Math.Min((long)y + height, size.Height);
         var result = new byte[width * height * 4];

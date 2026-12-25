@@ -81,7 +81,7 @@ internal sealed class LiveHost : IDisposable
         document.NavigationRequested += request => _navigations.Enqueue((request, document.Address));
     }
 
-    public HtmlDocument Pump(HtmlDocument document, CancellationToken cancellation, int maxFrames = 120, int settleMs = 1500)
+    public HtmlDocument Pump(HtmlDocument document, CancellationToken cancellation, int maxFrames = 300, int settleMs = 2500)
     {
         var clock = Stopwatch.StartNew();
         int idleFrames = 0;
@@ -108,7 +108,7 @@ internal sealed class LiveHost : IDisposable
                 _pending.Clear();
                 using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 batchCancellation.CancelAfter(TimeSpan.FromSeconds(8));
-                var tasks = batch.Select(token => Task.Run(() => ServeAsync(token, batchCancellation.Token), batchCancellation.Token)).ToArray();
+                var tasks = batch.Select(token => Task.Run(() => ServeAsync(document, token, batchCancellation.Token), batchCancellation.Token)).ToArray();
                 try { Task.WaitAll(tasks); }
                 catch (AggregateException) { }
                 for (int i = 0; i < batch.Length; i++)
@@ -129,7 +129,7 @@ internal sealed class LiveHost : IDisposable
                 if (idleFrames >= 4 && clock.ElapsedMilliseconds >= settleMs) break;
             }
             else idleFrames = 0;
-            if (clock.ElapsedMilliseconds > 12_000) break;
+            if (clock.ElapsedMilliseconds > 20_000) break;
             Thread.Sleep(8);
         }
         return document;
@@ -178,7 +178,7 @@ internal sealed class LiveHost : IDisposable
         throw new InvalidOperationException("Too many redirects.");
     }
 
-    private async Task<(HtmlHostResponse? Response, string? Error)> ServeAsync(HtmlHostRequestToken token, CancellationToken cancellation)
+    private async Task<(HtmlHostResponse? Response, string? Error)> ServeAsync(HtmlDocument document, HtmlHostRequestToken token, CancellationToken cancellation)
     {
         var info = token.Request;
         var policy = info.FetchPolicy;
@@ -232,7 +232,8 @@ internal sealed class LiveHost : IDisposable
                     address = new Uri(address, next);
                     continue;
                 }
-                byte[] body = await ReadBoundedAsync(response.Content, 2_000_000, requestCancellation).ConfigureAwait(false);
+                await using var stream = await response.Content.ReadAsStreamAsync(requestCancellation).ConfigureAwait(false);
+                byte[] body = await document.ReadResourceAsync(stream, requestCancellation).ConfigureAwait(false);
                 Interlocked.Add(ref _bytes, body.Length);
                 return (new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), body, address, response.ReasonPhrase), null);
             }

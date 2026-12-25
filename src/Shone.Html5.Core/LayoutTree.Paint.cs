@@ -604,8 +604,8 @@ internal sealed partial class LayoutTree
             if (s.Shadow.Effect?.Inset == true) PaintShadow(dc, rect, s);
             if (s.Flow?.Edges is { } edges && !CollapsedPart(id))
             {
-                PaintStyledBorder(dc, rect, s, edges);
-                if (_dom.Tag(id) == "fieldset") PaintFieldsetLegendGap(dc, id, rect, s, edges);
+                if (_dom.Tag(id) != "fieldset" || !PaintFieldsetBorder(dc, id, rect, s, edges))
+                    PaintStyledBorder(dc, rect, s, edges);
             }
             if (s.Marker != MarkerType.None && _dom.Tag(id) == "li") PaintMarker(dc, id, rect, s);
         }
@@ -709,25 +709,24 @@ internal sealed partial class LayoutTree
         _paintedBottom = float.PositiveInfinity;
     }
 
-    private void PaintFieldsetLegendGap(DrawingContext dc, int id, Rect rect, in BoxStyle style, BoxEdges edges)
+    private bool PaintFieldsetBorder(DrawingContext dc, int id, Rect rect, in BoxStyle style, BoxEdges edges)
     {
-        if (edges.Top <= 0) return;
+        if (edges.Top <= 0 || edges.TopStyle != 1 || style.Radius.Unit != SizeUnit.Auto) return false;
         int legend = _dom.FlatFirst(id);
-        if (legend <= 0 || _dom.Tag(legend) != "legend") return;
-        var legendStyle = _boxes[legend].Style;
-        var label = ChoiceLabel(legend, _dom.TextContent(legend), legendStyle);
-        float left = rect.Left + style.PaddingLeft - 4;
-        float width = label.Width + 8;
-        if (left < rect.Left || left + width > rect.Right || width <= 0) return;
-        Color fill = style.Background;
-        if (fill.IsTransparent)
-        {
-            int parent = _dom.FlatParent(id);
-            fill = parent > 0 ? _boxes[parent].Style.Background : Color.Transparent;
-        }
-        if (fill.IsTransparent) fill = Color.White;
-        Flush(dc);
-        dc.FillRect(new Rect(left, rect.Top, width, edges.Top + 1), fill);
+        while (legend >= 0 && (_dom.Tag(legend) == "#text" && string.IsNullOrWhiteSpace(_dom.TextContent(legend)) ||
+            _boxes[legend].Style.Display == BoxDisplay.None)) legend = _dom.FlatNext(legend);
+        if (legend <= 0 || _dom.Tag(legend) != "legend" || _boxes[legend].Owner != id) return false;
+        var label = _boxes[legend].Local;
+        if (label.IsEmpty) return false;
+        float top = rect.Top + style.PaddingTop + label.Y + (label.Height - edges.Top) / 2;
+        if (top <= rect.Top || top + edges.Top >= rect.Bottom) return false;
+        // Leave a real gap, so a transparent legend also works over images and gradients.
+        float left = Math.Clamp(rect.Left + style.PaddingLeft + label.X, rect.Left, rect.Right);
+        float right = Math.Min(rect.Right, left + label.Width);
+        PaintBorder(dc, new Rect(rect.Left, top, rect.Width, rect.Bottom - top), edges with { TopStyle = 0 });
+        Fill(dc, new Rect(rect.Left, top, left - rect.Left, edges.Top), edges.Ink);
+        Fill(dc, new Rect(right, top, rect.Right - right, edges.Top), edges.Ink);
+        return true;
     }
 
     private void PaintInline(DrawingContext dc, Paragraph paragraph, in BoxStyle root, float x, float y, Rect clip)

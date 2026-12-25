@@ -7,6 +7,24 @@ public sealed partial class HtmlDocument
     private const int NetworkMaxHeaders = 32, NetworkMaxHeaderChars = 16_384;
     private static long s_networkGeneration;
     private readonly Dictionary<long, HtmlHostRequestToken> _hostRequests = [];
+    private int _receivedResourceBytes;
+    private long _transportBytes;
+
+    // The demo and comparison hosts read concurrently. Charge decoded bytes as
+    // they arrive so simultaneous downloads cannot each reserve the page limit.
+    internal async Task<byte[]> ReadResourceAsync(Stream input, CancellationToken cancellation)
+    {
+        using var data = new MemoryStream();
+        var buffer = new byte[16_384];
+        while (true)
+        {
+            int count = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false);
+            if (count == 0) return data.ToArray();
+            if (Interlocked.Add(ref _transportBytes, count) > HtmlHostResponse.MaxResourceBytes)
+                throw new InvalidOperationException("Page resource byte budget exceeded.");
+            data.Write(buffer, 0, count);
+        }
+    }
     private readonly Queue<(HtmlHostRequestToken Token, HtmlHostResponse? Response, Exception? Error)> _hostCompletions = [];
     private Action<HtmlHostRequestToken>? _requestHandler;
     // Trusted pages permit cross-origin fetch/XHR by default.  The transport
@@ -114,6 +132,9 @@ public sealed partial class HtmlDocument
         if (_hostRequests.GetValueOrDefault(generation) != token) return false;
         if (token.Request.FetchPolicy is { } policy)
         {
+            if (response.Body.Length > HtmlHostResponse.MaxResourceBytes - _receivedResourceBytes)
+                return FailHostRequest(token, "Page resource byte budget exceeded.");
+            _receivedResourceBytes += response.Body.Length;
             if (policy.RejectRedirects && (response.StatusCode is 301 or 302 or 303 or 307 or 308 ||
                 response.FinalUrl != null && response.FinalUrl.AbsoluteUri != token.Request.Target))
                 return FailHostRequest(token, "Redirect denied by fetch policy.");
