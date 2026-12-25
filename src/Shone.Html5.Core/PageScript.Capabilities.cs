@@ -63,6 +63,115 @@ internal sealed partial class PageScript
             }
             get [Symbol.toStringTag]() { return 'Blob'; }
           }
+          const fileMetadata=new WeakMap();
+          class File extends Blob {
+            constructor(fileBits,fileName,options={}){
+              if(arguments.length<2)throw new TypeError('File requires file bits and a name');
+              const parts=[];
+              const iteratorMethod=fileBits?.[Symbol.iterator];
+              if(typeof iteratorMethod!=='function')throw new TypeError('File bits must be iterable');
+              const iterator=iteratorMethod.call(fileBits);
+              if(!iterator||typeof iterator.next!=='function')throw new TypeError('Invalid File bits iterator');
+              for(const part of {[Symbol.iterator](){return iterator}}){
+                if(parts.length>=128)throw new RangeError('File part limit exceeded');
+                parts.push(part);
+              }
+              const modified=options?.lastModified===undefined?Date.now():Number(options.lastModified);
+              if(!Number.isSafeInteger(Math.trunc(modified)))
+                throw new TypeError('Invalid lastModified value');
+              const name=String(fileName).replaceAll('/' ,':');
+              super(parts,options);
+              fileMetadata.set(this,{name,lastModified:Math.trunc(modified)});
+            }
+            get name(){const info=fileMetadata.get(this);if(!info)throw new TypeError('Illegal File receiver');return info.name}
+            get lastModified(){const info=fileMetadata.get(this);if(!info)throw new TypeError('Illegal File receiver');return info.lastModified}
+            get [Symbol.toStringTag](){return 'File'}
+          }
+          const fileReaderState=new WeakMap();
+          function finishFileReader(reader,state,token){
+            if(state.version!==token)return;
+            state.task=0;
+            const data=asBlob(state.blob);
+            reader.dispatchEvent(new Event('loadstart'));
+            if(state.version!==token||state.readyState!==1)return;
+            try{
+              let value;
+              if(state.kind==='arraybuffer'){
+                reserveBytes(data.size);
+                value=data.bytes.slice().buffer;
+              }else if(state.kind==='text'){
+                let decoder;
+                try{decoder=new TextDecoder(state.encoding)}catch{decoder=new TextDecoder('utf-8')}
+                value=decoder.decode(data.bytes);
+                reserveBytes(value.length*2);
+              }else if(state.kind==='dataurl'){
+                value='data:'+data.type+';base64,'+data.bytes.toBase64();
+                reserveBytes(value.length*2);
+              }else{
+                const chunks=[];
+                for(let at=0;at<data.size;at+=8192)
+                  chunks.push(String.fromCharCode(...data.bytes.subarray(at,Math.min(data.size,at+8192))));
+                value=chunks.join('');
+                reserveBytes(value.length*2);
+              }
+              state.result=value;
+              reader.dispatchEvent(new ProgressEvent('progress',{
+                lengthComputable:true,loaded:data.size,total:data.size
+              }));
+              if(state.version!==token||state.readyState!==1)return;
+              state.readyState=2;
+              reader.dispatchEvent(new ProgressEvent('load',{
+                lengthComputable:true,loaded:data.size,total:data.size
+              }));
+              reader.dispatchEvent(new Event('loadend'));
+              if(state.version===token&&state.readyState===2)state.blob=null;
+            }catch{
+              if(state.version!==token||state.readyState!==1)return;
+              state.result=null;
+              state.error=new DOMException('The Blob could not be read','NotReadableError');
+              state.readyState=2;
+              reader.dispatchEvent(new ProgressEvent('error',{lengthComputable:false,loaded:0,total:0}));
+              reader.dispatchEvent(new Event('loadend'));
+              if(state.version===token&&state.readyState===2)state.blob=null;
+            }
+          }
+          function startFileReader(reader,blob,kind,encoding='utf-8'){
+            const state=fileReaderState.get(reader);
+            if(!state)throw new TypeError('Illegal FileReader receiver');
+            if(state.readyState===1)throw new DOMException('A read is already in progress','InvalidStateError');
+            asBlob(blob);
+            state.version++;
+            state.readyState=1;state.result=null;state.error=null;state.blob=blob;state.kind=kind;state.encoding=encoding;
+            const token=state.version;
+            state.task=host.internalTask(()=>finishFileReader(reader,state,token),0);
+            if(!state.task){state.readyState=0;state.blob=null;throw new RangeError('Page task queue limit exceeded')}
+          }
+          class FileReader extends EventTarget {
+            constructor(){
+              super();
+              fileReaderState.set(this,{readyState:0,result:null,error:null,task:0,version:0,blob:null,kind:'',encoding:'utf-8'});
+            }
+            get readyState(){const state=fileReaderState.get(this);if(!state)throw new TypeError('Illegal FileReader receiver');return state.readyState}
+            get result(){const state=fileReaderState.get(this);if(!state)throw new TypeError('Illegal FileReader receiver');return state.result}
+            get error(){const state=fileReaderState.get(this);if(!state)throw new TypeError('Illegal FileReader receiver');return state.error}
+            readAsArrayBuffer(blob){startFileReader(this,blob,'arraybuffer')}
+            readAsText(blob,encoding='utf-8'){startFileReader(this,blob,'text',String(encoding))}
+            readAsDataURL(blob){startFileReader(this,blob,'dataurl')}
+            readAsBinaryString(blob){startFileReader(this,blob,'binary')}
+            abort(){
+              const state=fileReaderState.get(this);
+              if(!state)throw new TypeError('Illegal FileReader receiver');
+              if(state.readyState===1){
+                if(state.task)host.clearInternalTask(state.task);
+                state.task=0;state.version++;state.readyState=2;state.result=null;state.error=null;state.blob=null;
+                this.dispatchEvent(new ProgressEvent('abort',{lengthComputable:false,loaded:0,total:0}));
+                this.dispatchEvent(new Event('loadend'));
+              }else if(state.readyState===2){state.readyState=0;state.result=null;state.error=null;state.blob=null}
+            }
+            get [Symbol.toStringTag](){return 'FileReader'}
+          }
+          Object.assign(FileReader,{EMPTY:0,LOADING:1,DONE:2});
+          Object.assign(FileReader.prototype,{EMPTY:0,LOADING:1,DONE:2});
           class URL {
             static parse(input,base) {
               if(!arguments.length)throw new TypeError('Missing URL');
@@ -191,6 +300,6 @@ internal sealed partial class PageScript
             forEach(callback, thisArg) { if (typeof callback !== 'function') throw new TypeError('Expected a callback'); for (const [name, value] of this.#entries.slice()) callback.call(thisArg, value, name, this); }
             [Symbol.iterator]() { return this.entries(); }
           }
-          Object.assign(globalThis, { URL, Blob, FormData });
+          Object.assign(globalThis, { URL, Blob, File, FileReader, FormData });
         """;
 }

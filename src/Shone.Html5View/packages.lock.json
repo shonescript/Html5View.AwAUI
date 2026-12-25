@@ -126,7 +126,7 @@
         "type": "Project",
         "dependencies": {
           "AwAUI.Text": "[0.2.25, )",
-          "Jaunt": "[1.0.5, )"
+          "Jaunt": "[1.0.6, )"
         }
       }
     }

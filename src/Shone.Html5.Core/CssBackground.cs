@@ -179,6 +179,8 @@ internal sealed partial class CssCascade
 
     private static void ResetBackground(Unit unit,ulong rank,Span<Declaration> block)
     {
+        Put(block,Property.Image,rank,new(){Unit=unit});
+        Put(block,Property.ImageLayers,rank,new(){Unit=unit});
         for(Property p=Property.BackgroundX;p<=Property.BackgroundSize;p++)Put(block,p,rank,new(){Unit=unit});
     }
     private static bool BackgroundTiling(string value,ref Declaration tile)

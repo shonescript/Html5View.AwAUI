@@ -165,7 +165,7 @@ internal sealed partial class LayoutTree
             "text-shadow" => s.TextShadow.Enabled ? $"{CssColor(s.TextShadow.Color)} {Pixels(s.TextShadow.X)} {Pixels(s.TextShadow.Y)} {Pixels(s.TextShadow.Effect?.Blur ?? 0)}" : "none",
             "color" => CssColor(s.Foreground), "background-color" => CssColor(s.Background),
             "background-image" when s.Backdrop is {} picture => "url(\""+picture.Candidate.Source.Replace("\"","\\\"")+"\")",
-            "background-image" => s.Image?.ComputedText ?? "none",
+            "background-image" => s.ImageStack?.ComputedText ?? s.Image?.ComputedText ?? "none",
             "background-position-x"=>BackgroundOffset(s.Backdrop,true),
             "background-position-y"=>BackgroundOffset(s.Backdrop,false),
             "background-position"=>BackgroundOffset(s.Backdrop,true)+" "+BackgroundOffset(s.Backdrop,false),

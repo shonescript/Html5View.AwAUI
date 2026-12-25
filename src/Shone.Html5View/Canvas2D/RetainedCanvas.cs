@@ -131,7 +131,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
     {
         ArgumentOutOfRangeException.ThrowIfNegative(width);
         ArgumentOutOfRangeException.ThrowIfNegative(height);
-        if (width > 2048 || height > 2048 || (long)width * height > MaxPixelsPerCall)
+        if (width > 8192 || height > 8192 || (long)width * height > MaxCanvasPixels)
             throw new InvalidOperationException("Canvas pixel budget exceeded.");
         var surface = Get(id);
         surface.Size = new PixelSize(width, height);

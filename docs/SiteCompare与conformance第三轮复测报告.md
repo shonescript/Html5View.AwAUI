@@ -233,3 +233,23 @@ node artifacts/htmldiff/compare-cases.mjs \
 - `diag-blank`、`diag-arc` 为带 `--eval` 的即时诊断快照，与 `live38-r3` 数值不完全一致，仅用于取 `ScriptErrors` 线索。
 - `c-html-anchor` 像素差、`img-broken`/`fit-*` 尺寸差、`flex-column` 的 `align-items` 序列化尚未逐项拆分根因；`c-form-text` 用例级 21.74px 高差未拆分到逐行行盒。
 - 交互态（focus/selection/disabled/placeholder）、动画、滚动与真实站点动态交互仍未覆盖。
+
+## 7. 报告后实现记录
+
+以下记录只描述源码变更。第三轮站点和 conformance 页面均未重跑，原报告中的像素值和脚本错误数量保持为历史快照。
+
+- `juejin` 的同址导航允许一次同 URL 文档替换，再对重复循环停止继续替换，保留最近一次完成的页面，避免整站因导航次数达到上限而失败。
+- SiteCompare 错误记录现在保留脚本来源和有界异常详情。旧快照没有调用栈，因此 `arc`、`amap`、`hainan-tax`、`zhihu` 的构造器错误与跨站 `charAt` 错误尚无法在不猜测的情况下定位。
+- `TextDecoder` 增加常见 UTF-16、GBK / GB18030、Big5、Shift_JIS、EUC-JP / KR、Windows 单字节及部分 ISO-8859 / KOI8 / Macintosh 编码，支持 BOM、fatal 与有界流式解码。流式边界现在按多字节序列结构识别，并保留 UTF-16 尾随高代理项。
+- `hr` 增加默认 inset 边框和半行高上下外边距。浮动清除时不再重复计入被 clearance 消耗的上外边距，普通块容器末尾子块的下外边距也按折叠规则从内容高度中扣除。
+- CSS 长度计算现在支持常见百分比 `min()` / `max()` / `clamp()` 形式，并对无法表示的混合斜率组合拒绝错误换算；下限高于上限时按下限收敛。
+- CSS 渐变补上多图层背景绘制，并扩展线性像素长度及 radial circle / ellipse 尺寸解析，覆盖常见渐变声明的实际绘制路径。
+- Jaunt 全局对象属性变更会递增全局缓存版本，防止新增或删除全局属性后仍按旧槽位读取。该修复覆盖可能导致构造器或全局变量读取异常的缓存路径，具体站点效果仍待后续回归确认。
+- 页面脚本现有 `Blob` / `File` 可供有界 `FileReader` 读取，支持 ArrayBuffer、文本、Data URL、二进制字符串与关键读取事件。文件选择器和 `FileList` 未实现。
+- 内联 module 已加入解析后 defer 队列，等文档解析完成后与外链 defer/module 按文档顺序执行。
+- `SiteCompare` 和 Demo 宿主现在可以承接可信 iframe 的文档与子资源请求。低位深灰度 / 索引 PNG 增加了有界解码路径。
+- DOM 增加 `Node.compareDocumentPosition()` 和位置常量；inline event handler 与常见 `alert` / `confirm` / `prompt` 全局入口已经接入页面脚本层。
+
+全解决方案 Release 编译通过，0 警告、0 错误。按任务要求没有新增单元测试，也没有运行集成、回归或线上站点复测。
+
+仍缺少可安全调整的证据项包括 bilibili 的分配热点、小红书撑高到 257 万像素的具体节点，以及 form / pre / details / object-fit / Canvas 文本等像素差异根因。当前没有据此放宽 768 MiB 脚本预算或增加全页高度上限，避免用更大的资源界限掩盖根因。

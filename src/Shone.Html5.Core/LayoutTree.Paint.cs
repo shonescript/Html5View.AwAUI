@@ -29,7 +29,7 @@ internal sealed partial class LayoutTree
             return scopeA != scopeB ? scopeA.CompareTo(scopeB) : _dom.Compare(new(a, 0), new(b, 0));
         });
     }
-    private int CanvasBackground => _html >= 0 && (!_boxes[_html].Style.Background.IsTransparent || _boxes[_html].Style.Image != null || _boxes[_html].Style.Backdrop!=null) ? _html : _body;
+    private int CanvasBackground => _html >= 0 && (!_boxes[_html].Style.Background.IsTransparent || _boxes[_html].Style.Image != null || _boxes[_html].Style.ImageStack != null || _boxes[_html].Style.Backdrop!=null) ? _html : _body;
 
     private bool FixedVisible(int id)
     {
@@ -381,12 +381,21 @@ internal sealed partial class LayoutTree
                 ? _boxes[background].Style.Background : Color.Transparent;
             Fill(dc, Screen, _backdrop);
             _paintedBottom = float.NegativeInfinity;
-            if (background >= 0 && _boxes[background].Style.Display != BoxDisplay.None &&
-                _boxes[background].Style.Image is { } canvasImage && !Screen.IsEmpty)
+            if (background >= 0 && _boxes[background].Style.Display != BoxDisplay.None && !Screen.IsEmpty)
             {
-                Flush(dc);
-                dc.FillRect(Screen, new Paint(canvasImage.BrushFor(Screen)));
-                _paintedBottom = Screen.Bottom;
+                var canvasStyle = _boxes[background].Style;
+                if (canvasStyle.ImageStack is { } canvasStack)
+                {
+                    Flush(dc);
+                    for (int i = canvasStack.Layers.Length - 1; i >= 0; i--) dc.FillRect(Screen, new Paint(canvasStack.Layers[i].BrushFor(Screen)));
+                    _paintedBottom = Screen.Bottom;
+                }
+                else if (canvasStyle.Image is { } canvasImage)
+                {
+                    Flush(dc);
+                    dc.FillRect(Screen, new Paint(canvasImage.BrushFor(Screen)));
+                    _paintedBottom = Screen.Bottom;
+                }
             }
             if(background>=0 && _boxes[background].Style.Backdrop!=null)PaintBackdrop(dc,background,Screen,clip);
             PaintBox(dc, _documentRoot, -ScrollX, -ScrollY, clip);
@@ -425,7 +434,7 @@ internal sealed partial class LayoutTree
         if (_dom.Selected is { Collapsed: false } || !_backdrop.IsOpaque || rect.Y < _paintedBottom || !style.Background.IsOpaque || style.Clip ||
             style.ClipPath != null || style.Radius.Unit != SizeUnit.Auto || style.Flow?.Edges != null ||
             _generatedBoxes.Count != 0 && (_generatedBoxes.ContainsKey((id,true)) || _generatedBoxes.ContainsKey((id,false))) ||
-            id == CanvasBackground || style.Image != null || style.Backdrop!=null || style.Fixed || b.Inline || b.Flow is IndexedFlow || style.Decoration != 0 || rect.IsEmpty) return false;
+            id == CanvasBackground || style.Image != null || style.ImageStack != null || style.Backdrop!=null || style.Fixed || b.Inline || b.Flow is IndexedFlow || style.Decoration != 0 || rect.IsEmpty) return false;
         int leaf = _dom.FlatFirst(id);
         if (leaf < 0 || _dom.FlatNext(leaf) >= 0 || _dom.Tag(leaf) != "#text" ||
             b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { } paragraph ||
@@ -600,6 +609,18 @@ internal sealed partial class LayoutTree
                 else dc.FillRoundRect(CssMotion.RoundBox(rect, s.Radius), new Paint(image.BrushFor(rect)));
                 _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);
             }
+            if (id != CanvasBackground && s.ImageStack is { } stack && !rect.IsEmpty)
+            {
+                Flush(dc);
+                if (s.Radius.Unit == SizeUnit.Auto)
+                    for (int i = stack.Layers.Length - 1; i >= 0; i--) dc.FillRect(rect, new Paint(stack.Layers[i].BrushFor(rect)));
+                else
+                {
+                    var shape = CssMotion.RoundBox(rect, s.Radius);
+                    for (int i = stack.Layers.Length - 1; i >= 0; i--) dc.FillRoundRect(shape, new Paint(stack.Layers[i].BrushFor(rect)));
+                }
+                _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);
+            }
             if (s.Backdrop!=null && id!=CanvasBackground)PaintBackdrop(dc,id,rect,clip);
             if (s.Shadow.Effect?.Inset == true) PaintShadow(dc, rect, s);
             if (s.Flow?.Edges is { } edges && !CollapsedPart(id))
@@ -752,6 +773,11 @@ internal sealed partial class LayoutTree
                 {
                     Flush(dc);
                     dc.FillRect(bounds, new Paint(image.BrushFor(bounds)));
+                }
+                if (span.ImageStack is { } inlineStack && !bounds.IsEmpty)
+                {
+                    Flush(dc);
+                    for (int i = inlineStack.Layers.Length - 1; i >= 0; i--) dc.FillRect(bounds, new Paint(inlineStack.Layers[i].BrushFor(bounds)));
                 }
                 if (span.Shadow.Effect?.Inset == true) PaintShadow(dc, bounds, span);
                 outlines |= span.OutlineWidth > 0;

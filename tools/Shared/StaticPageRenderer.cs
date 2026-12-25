@@ -59,11 +59,23 @@ internal static class StaticPageRenderer
             var viewport = new Size(width, height);
             active.Layout(textEngine ?? new TestTextEngine(), viewport);
             var visited = new List<string>();
+            var navigationCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (active.Address is { } initialAddress) navigationCounts[initialAddress.AbsoluteUri] = 1;
             for (int navigation = 0; navigation <= 16; navigation++)
             {
                 HtmlDocument next = pump(active);
                 if (ReferenceEquals(next, active)) break;
-                if (visited.Count < 8) visited.Add(next.Address?.AbsoluteUri ?? "(unset)");
+                string address = next.Address?.AbsoluteUri ?? "(unset)";
+                if (visited.Count < 8) visited.Add(address);
+                if (navigationCounts.TryGetValue(address, out int repeats) && repeats >= 2)
+                {
+                    // A page that reloads the same URL on every parser run cannot
+                    // make progress. Allow one same-URL replacement, then keep the
+                    // latest completed document instead of failing the site render.
+                    next.Dispose();
+                    break;
+                }
+                navigationCounts[address] = repeats + 1;
                 if (navigation == 16)
                 {
                     next.Dispose();

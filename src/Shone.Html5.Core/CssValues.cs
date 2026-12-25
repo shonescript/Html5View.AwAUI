@@ -30,10 +30,10 @@ internal sealed partial class CssCascade
         OutlineColor, OutlineWidth, OutlineStyle, BorderRightColor, BorderBottomColor, BorderLeftColor, ClipPath,
         BackgroundX, BackgroundY, BackgroundRepeat, BackgroundSize, BorderRightStyle, BorderBottomStyle, BorderLeftStyle,
         OffsetPath, OffsetDistance, OffsetRotate, OffsetAnchor, BorderRadius, OutlineOffset,
-        DecorationStyle, LetterSpacing, WordSpacing, ClipX, Resize, Count
+        DecorationStyle, LetterSpacing, WordSpacing, ClipX, Resize, ImageLayers, Count
     }
 
-    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, FitContent, MinContent, MaxContent, Keyword, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression }
+    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, FitContent, MinContent, MaxContent, Keyword, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression, FractionClamp }
 
     private struct Declaration
     {

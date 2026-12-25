@@ -791,6 +791,8 @@ internal sealed partial class PageScript : IDisposable
               }
               const targetPhase=index===0||boundaries&&current===event.target;
               if(!capture&&!bubbles&&!targetPhase)continue;
+              if (current === globalThis) { if (type === 'load' && doc.body?.getAttribute('onload') != null) syncInlineHandler(doc.body, 'load'); }
+              else if (current.nodeType === 1 && current.getAttribute('on' + type) !== null) syncInlineHandler(current, type);
               const list = listeners.get(current);
               if (!list?.length) continue;
               event.currentTarget = current;

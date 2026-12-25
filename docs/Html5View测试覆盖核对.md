@@ -200,3 +200,15 @@ powershell -ExecutionPolicy Bypass -NoProfile -File tests/Shone.Html5View.Tests/
 - G1 校准、G2 的 13 组离线配对快照、G3 实现切片预检和 G4 表格/Grid/flow/嵌套预检已在本轮执行并通过。脚本没有认证实际 GPU draws、断批原因、分配、尾延迟、像素差异、同条件 WebView 屏显、长稳、裁剪发布和 NativeAOT，这些仍需独立验收。
 - 调整影响 CSS 长度解析、样式更新、Flex、Grid、定位、表单控件、SVG 和帧调度。含视口单位的样式表在视口尺寸变化时重新计算样式。混合长度增加了 BoxSize 的浮点偏移字段，算式按样式表去重并限制总数。分配、尾延迟、GPU 断批原因、实际 draws 和 NativeAOT 尚未验证。
 - HtmlDiff 复用现有 Edge 无头基准，1280×900 的 conformance.html 差异为 216,736 像素（18.81%），平均绝对通道误差 22.39，最大 255。结果见 `artifacts/htmldiff/compatibility/`。这次未验证同条件 WebView2 屏显，也未复跑站点列表。
+
+## 第三轮报告后的覆盖登记
+
+本轮只做实现和编译，没有新增测试或执行回归。以下行为应纳入最终覆盖复验，当前均未验证。
+
+- 图片与编码覆盖包括 detached `Image()` 成功 / 失败事件、`TextDecoder` UTF-16 BOM、尾随高代理项与常见多字节编码流式边界。
+- CSS 覆盖包括 `:lang()`、`:dir()`、`:nth-child(an+b of S)`、百分比 `min/max/clamp`、多图层渐变、线性像素长度、radial circle / ellipse 与 `hwb/lab/lch/color()`。
+- Web API 覆盖包括 File、FileReader 读取 / 中止 / 事件、`Node.compareDocumentPosition()`、StorageManager、scheduler、TreeWalker / NodeIterator、XMLSerializer、popover 反射与 rel-list / script 支持查询。
+- 脚本覆盖包括 inline event handler、inline module 与 defer/module 的文档顺序。渲染覆盖包括 `hr` UA 样式、float clearance 和末尾块外边距折叠。SiteCompare 还需复验同址导航循环抑制与有界异常详情记录。
+- Jaunt 全局属性缓存版本更新需要覆盖定义、删除、动态添加后再次读取以及多个脚本间的缓存刷新。
+
+上述条目没有被本次 Release 编译覆盖为行为断言。编译通过不代表这些动态语义或像素效果已通过验收。

@@ -54,9 +54,12 @@ internal sealed partial class CssCascade
         if (!text.IsEmpty || main.Scalar || low.Scalar || high.Scalar) return false;
         if (main.Lengths.W != 0 || low.Lengths.W != 0 || high.Lengths.W != 0)
         {
-            if (key is not (Property.FontSize or Property.LineHeight) &&
-                (clamp || min || max || key is not (Property.Width or Property.Height or >= Property.MinWidth and <= Property.MaxHeight
-                    or >= Property.Top and <= Property.Left or Property.TextIndent or Property.Vertical))) return false;
+            if (key is not (Property.FontSize or Property.LineHeight))
+            {
+                if (key is not (Property.Width or Property.Height or >= Property.MinWidth and <= Property.MaxHeight
+                    or >= Property.Top and <= Property.Left or Property.TextIndent or Property.Vertical)) return false;
+                if (!Clampable(main, low, high, clamp, min, max)) return false;
+            }
         }
         var formula = new Formula(main, low, high, clamp, min, max);
         if (main.Container != 0 || low.Container != 0 || high.Container != 0) UsesContainers = _usesViewport = true;
@@ -141,6 +144,28 @@ internal sealed partial class CssCascade
         return d.Unit != Unit.Auto;
     }
 
+    // A min/max/clamp with a percentage can stay piecewise linear when all
+    // percentage terms share one coefficient, or when a two-argument min/max
+    // compares a constant against one percentage term.
+    private static bool Clampable(Term main, Term low, Term high, bool clamp, bool min, bool max)
+    {
+        float mainPercent = main.Lengths.W, lowPercent = clamp ? low.Lengths.W : 0,
+            highPercent = clamp || min || max ? high.Lengths.W : 0;
+        if (mainPercent != 0)
+        {
+            if (lowPercent == 0 && highPercent == 0) return true;
+            if ((min || max) && highPercent == mainPercent) return true;
+            if (clamp && lowPercent == mainPercent && highPercent == mainPercent) return true;
+            if (PurePercent(main) && (!clamp || PurePercent(low) && PurePercent(high)) &&
+                (!min && !max || PurePercent(high))) return true;
+            return false;
+        }
+        return !clamp && (min || max) && highPercent != 0;
+
+        static bool PurePercent(Term term) => term.Lengths.X == 0 && term.Lengths.Y == 0 && term.Lengths.Z == 0 &&
+            term.View == default && term.Container == 0;
+    }
+
     private void ResolveLength(ref Declaration value, float em, float rem)
     {
         if (value.Unit < Unit.Rem) return;
@@ -151,11 +176,74 @@ internal sealed partial class CssCascade
             float container = formula.Value.Container != 0 || formula.Min.Container != 0 || formula.Max.Container != 0
                 ? ContainerWidth(_element, null) ?? _viewport.Width : 0;
             float Eval(Term t) => t.Pixels(em, rem, _viewport, container) + t.Lengths.W * em;
-            if (formula.Value.Lengths.W != 0 && value.Key is not (Property.FontSize or Property.LineHeight))
+            if ((formula.Value.Lengths.W != 0 || formula.Min.Lengths.W != 0 || formula.Max.Lengths.W != 0) &&
+                value.Key is not (Property.FontSize or Property.LineHeight))
             {
-                value.Unit = Unit.Fraction;
-                value.Number = formula.Value.Lengths.W;
-                value.Y = formula.Value.Pixels(em, rem, _viewport, container);
+                float Constant(Term t) => t.Pixels(em, rem, _viewport, container);
+                float mainPercent = formula.Value.Lengths.W;
+                float lower = float.NegativeInfinity, upper = float.PositiveInfinity, offset, percent;
+                if (mainPercent != 0)
+                {
+                    offset = Constant(formula.Value);
+                    percent = mainPercent;
+                    bool purePercent = formula.Value.Lengths.X == 0 && formula.Value.Lengths.Y == 0 && formula.Value.Lengths.Z == 0 &&
+                        formula.Value.View == default && formula.Value.Container == 0 &&
+                        (!formula.Clamp || formula.Min.Lengths.X == 0 && formula.Min.Lengths.Y == 0 && formula.Min.Lengths.Z == 0 &&
+                            formula.Min.View == default && formula.Min.Container == 0 && formula.Max.Lengths.X == 0 &&
+                            formula.Max.Lengths.Y == 0 && formula.Max.Lengths.Z == 0 && formula.Max.View == default && formula.Max.Container == 0) &&
+                        (!(formula.Minimum || formula.Maximum) || formula.Max.Lengths.X == 0 && formula.Max.Lengths.Y == 0 &&
+                            formula.Max.Lengths.Z == 0 && formula.Max.View == default && formula.Max.Container == 0);
+                    if (purePercent)
+                    {
+                        percent = formula.Clamp
+                            ? Math.Max(formula.Min.Lengths.W, Math.Min(mainPercent, formula.Max.Lengths.W))
+                            : formula.Minimum ? Math.Min(mainPercent, formula.Max.Lengths.W)
+                            : formula.Maximum ? Math.Max(mainPercent, formula.Max.Lengths.W) : mainPercent;
+                        offset = 0;
+                    }
+                    else if (formula.Clamp)
+                    {
+                        float min = Constant(formula.Min), preferred = Constant(formula.Value), max = Constant(formula.Max);
+                        if (formula.Min.Lengths.W == mainPercent && formula.Max.Lengths.W == mainPercent)
+                            offset = min > max ? min : Math.Max(min, Math.Min(preferred, max));
+                        else if (formula.Min.Lengths.W == 0 && formula.Max.Lengths.W == 0)
+                        {
+                            if (min > max)
+                            {
+                                value.Unit = Unit.Px;
+                                value.Number = min;
+                                return;
+                            }
+                            lower = min;
+                            upper = max;
+                        }
+                    }
+                    else if (formula.Minimum || formula.Maximum)
+                    {
+                        if (formula.Max.Lengths.W == mainPercent)
+                            offset = formula.Minimum ? Math.Min(offset, Constant(formula.Max)) : Math.Max(offset, Constant(formula.Max));
+                        else if (formula.Minimum) upper = Constant(formula.Max);
+                        else lower = Constant(formula.Max);
+                    }
+                }
+                else if ((formula.Minimum || formula.Maximum) && formula.Max.Lengths.W != 0)
+                {
+                    percent = formula.Max.Lengths.W;
+                    offset = Constant(formula.Max);
+                    float constant = Constant(formula.Value);
+                    if (formula.Minimum) upper = constant; else lower = constant;
+                }
+                else
+                {
+                    percent = 0;
+                    offset = 0;
+                }
+                if (percent == 0) return;
+                value.Unit = Unit.FractionClamp;
+                value.Number = percent;
+                value.Y = offset;
+                value.FractionX = lower;
+                value.FractionY = upper;
                 return;
             }
             px = Eval(formula.Value);

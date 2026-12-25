@@ -86,7 +86,13 @@ internal static class Program
                     (rendered, evaluation) = StaticPageRenderer.RenderLive(html, width, height,
                         doc => host.Configure(doc, doc.Address ?? page.Address, doc.Referrer),
                         doc => host.Pump(doc, CancellationToken.None),
-                        evaluate, doc => doc.ScriptError += (_, failure) => errors.Add(failure.GetBaseException().Message), textEngine);
+                        evaluate, doc => doc.ScriptError += (source, failure) =>
+                        {
+                            if (errors.Count >= 8) return;
+                            string detail = failure.ToString();
+                            if (detail.Length > 4096) detail = detail[..4096] + "…";
+                            errors.Add(source + ": " + detail);
+                        }, textEngine);
                     resourceRequests = host.Requests;
                     resourceBytes = host.Bytes;
                     scriptErrors = errors.Count == 0 ? null : string.Join(" | ", errors.Take(8));
@@ -128,7 +134,8 @@ internal static class Program
             catch (Exception failure)
             {
                 status = "failed";
-                error = failure.GetBaseException().Message;
+                error = failure.ToString();
+                if (error.Length > 8192) error = error[..8192] + "…";
                 if (dumpHtml && html is not null)
                 {
                     htmlPath = Path.Combine(output, SafeName(site.Name) + ".html");

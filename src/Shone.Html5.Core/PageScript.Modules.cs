@@ -17,6 +17,7 @@ internal sealed partial class PageScript
     private JsFunction? _importInline;
     private readonly Dictionary<string, string?> _importMapImports = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, string?>> _importMapScopes = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, Exception> _inlineModuleCompileErrors = [];
     private Uri? _importMapBase;
 
     internal sealed record ExternalModuleSource(string Id, byte[] Bytes, string Source);
@@ -619,52 +620,37 @@ internal sealed partial class PageScript
         finally { Exit(engine); }
     }
 
-    // Import through the page job queue. An await on a host response can settle
-    // in a later owner turn without blocking layout or entering a second realm.
-    internal void RunInlineModules(List<string> modules)
+    // Register the complete inline-module set before any module is evaluated so
+    // imports can resolve regardless of source order.
+    internal void RegisterInlineModules(List<string> modules)
     {
-        // Register every successfully compiled module before linking the graph.
-        // A module may import a later inline module by its page-local identifier.
-        var entries = new List<string>(modules.Count);
         for (int i = 0; i < modules.Count; i++)
         {
             string id = $"inline:{i}";
             try
             {
                 _modules!.Add(id, JsCompiler.CompileModule(modules[i], CompileOptions));
-                entries.Add(id);
             }
             catch (JsCompileException error)
             {
+                _inlineModuleCompileErrors[i] = error;
                 if (OnError == null) throw;
-                OnError(id,error);
+                OnError(id, error);
             }
         }
-        foreach (string id in entries)
+    }
+
+    // Import through the page job queue. An await on a host response can settle
+    // in a later owner turn without blocking layout or entering a second realm.
+    internal void RunInlineModule(int index, Action<Exception?> completed)
+    {
+        ArgumentNullException.ThrowIfNull(completed);
+        if (_inlineModuleCompileErrors.TryGetValue(index, out Exception? compileError))
         {
-            try
-            {
-                var engine = Enter();
-                try
-                {
-                    _openModules.Add(id);
-                    try { engine.Invoke(_importInline!, id); }
-                    catch
-                    {
-                        _openModules.Remove(id);
-                        throw;
-                    }
-                    Checkpoint(engine);
-                    ReportErrors(id);
-                }
-                finally { Exit(engine); }
-            }
-            catch (JsException error)
-            {
-                if (OnError == null) throw;
-                OnError(id,error);
-            }
+            completed(compileError);
+            return;
         }
+        RunExternalModule($"inline:{index}", completed);
     }
 
     private JsValue ModuleDone(ref JsCallContext context)

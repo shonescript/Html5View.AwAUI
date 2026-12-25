@@ -391,9 +391,7 @@ internal sealed partial class CssCascade
                     if (dom.IsElement(c) || dom.Tag(c) == "#text" && dom.TextContent(c).Length != 0) return false;
                 }
                 return true;
-            default:
-                int ordinal = dom.ElementOrdinal(id, ref budget);
-                return false;
+            default: return false;
         }
     }
 

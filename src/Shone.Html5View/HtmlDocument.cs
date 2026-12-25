@@ -254,8 +254,6 @@ public sealed partial class HtmlDocument : IDisposable
                 CollectStyleLinks();
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 RunParserScripts();
-                if (_inlineModules && _dom.InlineModules != null)
-                    RunScriptTurn("module", static (script, page) => script.RunInlineModules(page._dom.InlineModules!));
             }
             else
             {
@@ -347,7 +345,7 @@ public sealed partial class HtmlDocument : IDisposable
         int Read(string name, int fallback) => int.TryParse(_dom.Attribute(id, name), NumberStyles.None,
             CultureInfo.InvariantCulture, out int n) ? n : fallback;
         int width = Read("width", 300), height = Read("height", 150);
-        if (width > 8192 || height > 8192 || (long)width * height > 16_777_216)
+        if (width > 8192 || height > 8192 || (long)width * height > PageCanvas.MaxCanvasPixels)
             width = height = 0; // Preserve the DOM dimensions, leave the surface unallocated.
         _canvas!.Resize(id, width, height);
     }

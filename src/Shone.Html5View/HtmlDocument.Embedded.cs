@@ -155,13 +155,23 @@ public sealed partial class HtmlDocument
     public bool CompleteFrame(HtmlFrameRequest token,string html)
     {
         ArgumentNullException.ThrowIfNull(html);
-        return SettleFrame(token,html);
+        return SettleFrame(token,html,false,null);
+    }
+
+    /// <summary>Queues host-approved HTML as a trusted child document so its scripts and
+    /// subresources continue under the parent's trusted-network permissions. The optional
+    /// configure callback runs on the owner thread before the child's first layout so the
+    /// host can attach its transport policy. Only the host may opt a frame into trust.</summary>
+    public bool CompleteTrustedFrame(HtmlFrameRequest token, string html, Action<HtmlDocument>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(html);
+        return SettleFrame(token, html, true, configure);
     }
 
     /// <summary>Reject a pending frame on the owner thread and queue its error event.</summary>
-    public bool FailFrame(HtmlFrameRequest token) => SettleFrame(token,null);
+    public bool FailFrame(HtmlFrameRequest token) => SettleFrame(token,null,false,null);
 
-    private bool SettleFrame(HtmlFrameRequest token,string? html)
+    private bool SettleFrame(HtmlFrameRequest token,string? html,bool trusted,Action<HtmlDocument>? configure)
     {
         if(_disposed)return false;
         Check();
@@ -174,11 +184,18 @@ public sealed partial class HtmlDocument
             {
                 try
                 {
-                    frame.Child=ChildDocument(html,id);
+                    frame.Child=ChildDocument(html,id,trusted&&_trusted);
                     frame.Child.Address=token.Address;
+                    configure?.Invoke(frame.Child);
                 }
                 catch(InvalidOperationException)
                 {
+                    frame.Child?.Dispose();
+                    frame.Child=null;
+                }
+                catch(Exception error) when(error is not OutOfMemoryException && error is not OperationCanceledException)
+                {
+                    // A host configuration callback cannot leave a half-configured child attached.
                     frame.Child?.Dispose();
                     frame.Child=null;
                 }
@@ -191,10 +208,19 @@ public sealed partial class HtmlDocument
         return false;
     }
 
-    private HtmlDocument ChildDocument(string html,int id)
+    private HtmlDocument ChildDocument(string html,int id,bool trusted=false)
     {
         var child = _trusted && _dom.IsBlankFrame(id) && _dom.FrameRoot(id) is > 0 and var root
-            ? new HtmlDocument(this,root) : ParseUntrusted(html);
+            ? new HtmlDocument(this,root) : trusted && _trusted ? new HtmlDocument(html,true,_inlineModules) : ParseUntrusted(html);
+        if(trusted && _trusted && child._frameParent == null && child._frameRoot == 0)
+        {
+            // A host-approved trusted child cannot be more permissive than its parent.
+            child._scriptsDisabled=_scriptsDisabled;
+            child._allowNavigation=_allowNavigation;
+            child._allowStyleResources=_allowStyleResources;
+            child._allowCrossOriginRequests=_allowCrossOriginRequests;
+            child._allowExternalFrames=_allowExternalFrames;
+        }
         child._depth=_depth+1;
         child._budget=_budget;
         child.Attach(()=>{ Tree.ChangedPixels(id); Request(); });

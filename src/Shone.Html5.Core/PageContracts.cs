@@ -66,12 +66,13 @@ internal enum AutoMargin : byte { None = 0, Top = 1, Right = 2, Bottom = 4, Left
 // A size has one unit, never both. Keep auto, 0px and 0% distinct without
 // paying for four Nullable<float> slots on every node (including text).
 internal enum SizeUnit : byte { Auto, Pixels, Fraction, FitContent, MinContent, MaxContent }
-internal readonly record struct BoxSize(float Value, SizeUnit Unit, float Offset = 0)
+internal readonly record struct BoxSize(float Value, SizeUnit Unit, float Offset = 0, float Min = float.NegativeInfinity, float Max = float.PositiveInfinity)
 {
     internal float? Resolve(float basis) => Unit switch
     {
-        SizeUnit.Pixels => Value, SizeUnit.Fraction => Value * basis + Offset, _ => null
+        SizeUnit.Pixels => Clamp(Value), SizeUnit.Fraction => Clamp(Value * basis + Offset), _ => null
     };
+    private float Clamp(float value) => Math.Clamp(value, Min, Max);
 }
 
 internal sealed record ShadowEffect(float Blur, float Spread, bool Inset, Filter? TextFilter);
@@ -162,6 +163,8 @@ internal readonly record struct BoxStyle
     internal float TranslateYFraction => Transform.Height.Y;
     internal CssTransitions? Transitions { get; init; }
     internal CssGradient? Image { get; init; }
+    internal CssImageStack? ImageStack { get; init; }
+    internal float AspectRatio { get; init; }
     internal CssBackdrop? Backdrop { get; init; }
     internal CssGradient? Mask { get; init; }
     internal CssClip? ClipPath { get; init; }
@@ -239,6 +242,7 @@ internal abstract class PageCanvas : IDisposable
     internal abstract void SetStyle(int id, string name, object value);
     // Match the bounded canvas/ImageData working set used by ShoneHtml.
     internal const int MaxPixelsPerCall = 1_048_576;
+    internal const int MaxCanvasPixels = 16_777_216;
     internal abstract byte[]? Read(int id, int x, int y, int width, int height);
     internal abstract void Put(int id, int x, int y, int width, int height, ReadOnlySpan<byte> rgba, PixelRect dirty);
     internal abstract void Paint(int id, DrawingContext target, Rect bounds);

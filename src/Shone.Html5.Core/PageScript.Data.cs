@@ -12,7 +12,9 @@ internal sealed partial class PageScript
 
     private void BindBinary(JsEngine engine)
     {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         engine.SetFunction<string, bool, JsValue>("__page_base64", Base64String);
+        engine.SetFunction<string, string, bool, string?>("__page_decodeText", DecodeText);
         // Keep bridge strings below Jaunt's per-string cap, even for a multi-MiB response.
         engine.SetFunction<int, string>("__page_bodyChunk", index =>
         {
@@ -64,6 +66,53 @@ internal sealed partial class PageScript
                 chunks[i] = Convert.ToBase64String(output.GetBuffer(),i*ChunkSize,Math.Min(ChunkSize,length-i*ChunkSize));
             return c.CreateArray(chunks);
         });
+    }
+
+    private static string? DecodeText(string encoding, string input, bool fatal)
+    {
+        int codePage = encoding switch
+        {
+            "utf-16le" => 1200,
+            "utf-16be" => 1201,
+            "windows-1252" => 1252,
+            "windows-1250" => 1250,
+            "windows-1251" => 1251,
+            "windows-1253" => 1253,
+            "windows-1254" => 1254,
+            "windows-1255" => 1255,
+            "windows-1256" => 1256,
+            "windows-1257" => 1257,
+            "windows-1258" => 1258,
+            "gbk" => 936,
+            "gb18030" => 54936,
+            "big5" => 950,
+            "shift_jis" => 932,
+            "euc-jp" => 51932,
+            "euc-kr" => 51949,
+            "iso-8859-2" => 28592,
+            "iso-8859-3" => 28593,
+            "iso-8859-4" => 28594,
+            "iso-8859-5" => 28595,
+            "iso-8859-6" => 28596,
+            "iso-8859-7" => 28597,
+            "iso-8859-8" or "iso-8859-8-i" => 28598,
+            "iso-8859-9" => 28599,
+            "iso-8859-13" => 28603,
+            "iso-8859-15" => 28605,
+            "koi8-r" => 20866,
+            "koi8-u" => 21866,
+            "ibm866" => 866,
+            "windows-874" => 874,
+            "macintosh" => 10000,
+            _ => 0
+        };
+        if (codePage == 0) return null;
+        if (input.Length > 5_592_408) throw new ArgumentException("Text decoder input budget exceeded.");
+        byte[] bytes = Convert.FromBase64String(input);
+        if (bytes.Length > 4 * 1024 * 1024) throw new ArgumentException("Text decoder input budget exceeded.");
+        var fallback = fatal ? DecoderFallback.ExceptionFallback : new DecoderReplacementFallback("\uFFFD");
+        try { return Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback, fallback).GetString(bytes); }
+        catch (DecoderFallbackException) { return null; }
     }
 
     // The page realm permits 8 Mi UTF-16 code units per string. Check expansion before
@@ -150,16 +199,132 @@ internal sealed partial class PageScript
           }
           class TextDecoder {
             constructor(label='utf-8',options={}){
-              if(!['utf-8','utf8','unicode-1-1-utf-8'].includes(semanticString(label).trim().toLowerCase()))
-                throw new RangeError('Unsupported encoding');
+              label=semanticString(label).trim().toLowerCase();
+              const aliases=Object.assign(Object.create(null),{
+                'utf-8':'utf-8','utf8':'utf-8','unicode-1-1-utf-8':'utf-8',
+                'utf-16':'utf-16le','utf-16le':'utf-16le','ucs-2':'utf-16le','utf-16be':'utf-16be',
+                'ascii':'windows-1252','us-ascii':'windows-1252','iso-8859-1':'windows-1252','iso-ir-100':'windows-1252','latin1':'windows-1252','l1':'windows-1252','cp1252':'windows-1252','x-cp1252':'windows-1252',
+                'windows-1250':'windows-1250','cp1250':'windows-1250','windows-1251':'windows-1251','cp1251':'windows-1251',
+                'windows-1253':'windows-1253','cp1253':'windows-1253','windows-1254':'windows-1254','cp1254':'windows-1254',
+                'windows-1255':'windows-1255','cp1255':'windows-1255','windows-1256':'windows-1256','cp1256':'windows-1256',
+                'windows-1257':'windows-1257','cp1257':'windows-1257','windows-1258':'windows-1258','cp1258':'windows-1258',
+                'gbk':'gbk','gb2312':'gbk','chinese':'gbk','csgb2312':'gbk','x-gbk':'gbk','gb18030':'gb18030',
+                'big5':'big5','big5-hkscs':'big5','cn-big5':'big5','x-x-big5':'big5',
+                'shift_jis':'shift_jis','shift-jis':'shift_jis','sjis':'shift_jis','ms_kanji':'shift_jis','csshiftjis':'shift_jis','windows-31j':'shift_jis',
+                'euc-jp':'euc-jp','x-euc-jp':'euc-jp','euc-kr':'euc-kr','ks_c_5601-1987':'euc-kr','korean':'euc-kr',
+                'iso-8859-2':'iso-8859-2','latin2':'iso-8859-2','iso-8859-3':'iso-8859-3','iso-8859-4':'iso-8859-4',
+                'iso-8859-5':'iso-8859-5','iso-8859-6':'iso-8859-6','iso-8859-7':'iso-8859-7','iso-8859-8':'iso-8859-8','iso-8859-8-i':'iso-8859-8-i',
+                'iso-8859-9':'iso-8859-9','iso-8859-13':'iso-8859-13','iso-8859-15':'iso-8859-15',
+                'koi8-r':'koi8-r','koi8-u':'koi8-u','ibm866':'ibm866','cp866':'ibm866','windows-874':'windows-874','tis-620':'windows-874',
+                'macintosh':'macintosh','x-mac-roman':'macintosh'
+              });
+              const encoding=aliases[label];
+              if(!encoding)throw new RangeError('Unsupported encoding');
+              this._encoding=encoding;
+              this._genericUtf16=label==='utf-16';
               this.fatal=!!options.fatal;this.ignoreBOM=!!options.ignoreBOM;
               this._reset();
             }
-            get encoding(){return 'utf-8'}
-            _reset(){this._tail=null;this._started=false}
+            get encoding(){return this._encoding}
+            _reset(){this._tail=null;this._started=false;this._utf16Encoding=null}
+            _incompletePrefix(bytes){
+              const length=bytes.length,encoding=this._encoding;
+              const inRange=(value,low,high)=>value>=low&&value<=high;
+              let i=0;
+              if(encoding==='gb18030'){
+                while(i<length){
+                  const first=bytes[i];
+                  if(first<0x81||first>0xfe){i++;continue}
+                  if(i+1>=length)return i;
+                  const second=bytes[i+1];
+                  if(second>=0x30&&second<=0x39){
+                    if(i+2>=length)return i;
+                    const third=bytes[i+2];
+                    if(third>=0x81&&third<=0xfe){
+                      if(i+3>=length)return i;
+                      if(bytes[i+3]>=0x30&&bytes[i+3]<=0x39){i+=4;continue}
+                    }
+                    i++;
+                  }else if(inRange(second,0x40,0x7e)||inRange(second,0x80,0xfe))i+=2;
+                  else i++;
+                }
+                return length;
+              }
+              while(i<length){
+                const first=bytes[i];
+                if(encoding==='euc-jp'){
+                  if(first===0x8e){
+                    if(i+1>=length)return i;
+                    i+=bytes[i+1]>=0xa1&&bytes[i+1]<=0xdf?2:1;continue;
+                  }
+                  if(first===0x8f){
+                    if(i+1>=length)return i;
+                    if(bytes[i+1]<0xa1||bytes[i+1]>0xfe){i++;continue}
+                    if(i+2>=length)return i;
+                    i+=bytes[i+2]>=0xa1&&bytes[i+2]<=0xfe?3:1;continue;
+                  }
+                  if(first>=0xa1&&first<=0xfe){
+                    if(i+1>=length)return i;
+                    i+=bytes[i+1]>=0xa1&&bytes[i+1]<=0xfe?2:1;continue;
+                  }
+                  i++;continue;
+                }
+                let lead=false,trail=false;
+                if(encoding==='shift_jis'){
+                  lead=inRange(first,0x81,0x9f)||inRange(first,0xe0,0xfc);
+                  trail=inRange(bytes[i+1],0x40,0x7e)||inRange(bytes[i+1],0x80,0xfc);
+                }else if(encoding==='gbk'){
+                  lead=inRange(first,0x81,0xfe);
+                  trail=inRange(bytes[i+1],0x40,0x7e)||inRange(bytes[i+1],0x80,0xfe);
+                }else if(encoding==='big5'){
+                  lead=inRange(first,0x81,0xfe);
+                  trail=inRange(bytes[i+1],0x40,0x7e)||inRange(bytes[i+1],0xa1,0xfe);
+                }else if(encoding==='euc-kr'){
+                  lead=inRange(first,0xa1,0xfe);
+                  trail=inRange(bytes[i+1],0xa1,0xfe);
+                }
+                if(lead){
+                  if(i+1>=length)return i;
+                  i+=trail?2:1;
+                }else i++;
+              }
+              return length;
+            }
             decode(input=new Uint8Array(),options={}){
               let bytes=byteView(input);
               if(this._tail){bytes=joinBytes([this._tail,bytes]);this._tail=null}
+              if(bytes.length>4*1024*1024)throw new RangeError('TextDecoder input limit exceeded');
+              if(this._encoding!=='utf-8'){
+                let end=bytes.length;
+                if(options.stream&&end){
+                  if(this._encoding==='utf-16le'||this._encoding==='utf-16be'){
+                    if(end&1)end--;
+                    if(end>=2){
+                      if(this._genericUtf16&&!this._utf16Encoding&&end>=2)
+                        this._utf16Encoding=bytes[0]===0xfe&&bytes[1]===0xff?'utf-16be':'utf-16le';
+                      const order=this._genericUtf16?(this._utf16Encoding??'utf-16le'):this._encoding;
+                      const unit=order==='utf-16le'?bytes[end-2]|bytes[end-1]<<8:bytes[end-2]<<8|bytes[end-1];
+                      if(unit>=0xd800&&unit<=0xdbff)end-=2;
+                    }
+                  }else{
+                    end=this._incompletePrefix(bytes);
+                  }
+                }
+                let decodeEncoding=this._encoding;
+                if(this._genericUtf16){
+                  if(!this._utf16Encoding&&end>=2)
+                    this._utf16Encoding=bytes[0]===0xfe&&bytes[1]===0xff?'utf-16be':'utf-16le';
+                  decodeEncoding=this._utf16Encoding??'utf-16le';
+                }
+                const result=host.decodeText(decodeEncoding,bytes.subarray(0,end).toBase64(),this.fatal);
+                if(result===null){this._reset();throw new TypeError('Invalid encoded data')}
+                this._tail=end===bytes.length?null:bytes.slice(end);
+                let output=result;
+                if(!this._started&&!this.ignoreBOM&&output.charCodeAt(0)===0xfeff)output=output.slice(1);
+                if(end>0)this._started=true;
+                if(!options.stream)this._reset();
+                return output;
+              }
               let result='';
               const error=()=>{
                 if(this.fatal){this._reset();throw new TypeError('Invalid UTF-8')}

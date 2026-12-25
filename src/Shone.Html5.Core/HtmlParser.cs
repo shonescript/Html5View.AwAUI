@@ -5,7 +5,8 @@ namespace Shone.Html5;
 
 internal sealed partial class DomTree
 {
-    internal readonly record struct ParserScript(int Element, string? Source, bool External, bool Async, bool Defer, bool Module = false)
+    internal readonly record struct ParserScript(int Element, string? Source, bool External, bool Async, bool Defer,
+        bool Module = false, int InlineModuleIndex = -1)
     {
         internal bool ParserBlocking => !Module && (!External || !Async && !Defer);
     }
@@ -849,7 +850,11 @@ internal sealed partial class DomTree
                 string.Equals(tree.Attribute(id,"type")?.Trim(), "module", StringComparison.OrdinalIgnoreCase))
             {
                 if (tree.InlineModules?.Count >= 256) throw new InvalidOperationException("Inline module count exceeded.");
-                (tree.InlineModules ??= []).Add(text);
+                var modules = tree.InlineModules ??= [];
+                int moduleIndex = modules.Count;
+                modules.Add(text);
+                if (_scripts?.Count >= 1024) throw new InvalidOperationException("Inline module script count exceeded.");
+                (_scripts ??= []).Add(new(id, text, false, false, true, Module: true, InlineModuleIndex: moduleIndex));
             }
             else if (tag is "script" or "js" && closed && IsClassic(id))
             {

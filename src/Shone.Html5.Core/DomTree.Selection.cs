@@ -72,6 +72,18 @@ internal sealed partial class DomTree
         return node;
     }
 
+    // DOM compareDocumentPosition bitmask for two nodes in this tree.
+    internal int DocumentPosition(int a, int b)
+    {
+        if (a == b) return 0;
+        if (!Exists(a) || !Exists(b)) return 0;
+        const int Disconnected = 1, Preceding = 2, Following = 4, Contains = 8, ContainedBy = 16, Specified = 32;
+        if (RootOf(a) != RootOf(b)) return Disconnected | Specified | (a < b ? Preceding : Following);
+        for (int i = Parent(b); i >= 0; i = Parent(i)) if (i == a) return ContainedBy | Following;
+        for (int i = Parent(a); i >= 0; i = Parent(i)) if (i == b) return Contains | Preceding;
+        return Precedes(a, b) ? Following : Preceding;
+    }
+
     internal void SetBoundary(DomRange range, Boundary point, bool end)
     {
         var other = end ? range.Start : range.End;

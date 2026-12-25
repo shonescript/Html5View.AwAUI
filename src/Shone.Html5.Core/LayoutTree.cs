@@ -623,6 +623,7 @@ internal sealed partial class LayoutTree
             before.MarginLeft != after.MarginLeft || before.MarginRight != after.MarginRight ||
             before.BorderBox != after.BorderBox || before.MinWidthSize != after.MinWidthSize || before.MaxWidthSize != after.MaxWidthSize);
         bool cascade = descend || reanchor || before.Backdrop!=after.Backdrop && cascadeForNode.InheritsBackground ||
+            before.ImageStack != after.ImageStack && cascadeForNode.InheritsBackground ||
             before.BackdropFilter != after.BackdropFilter ||
             before.OverflowX != after.OverflowX || before.OverflowY != after.OverflowY ||
             IsGrid(before.Display) != IsGrid(after.Display) || IsFlex(before.Display) != IsFlex(after.Display) ||
@@ -928,6 +929,12 @@ internal sealed partial class LayoutTree
         string tag = _dom.Tag(id);
         bool replaced = tag is "canvas" or "img" or "svg" or "iframe" or "video" or "audio";
         bool formControl = tag is "input" or "textarea" or "select" or "progress";
+        if (s.AspectRatio > 0 && height == null && width.HasValue && !replaced && !formControl &&
+            constraint is GridConstraint.None or GridConstraint.Area or GridConstraint.FlexWidth)
+        {
+            float boxWidth = Math.Max(0, width.Value - (s.BorderBox ? px : 0));
+            height = boxWidth / s.AspectRatio + (s.BorderBox ? py : 0);
+        }
         if (replaced)
         {
             if (!s.WidthSpecified) width ??= Dimension(id, "width");

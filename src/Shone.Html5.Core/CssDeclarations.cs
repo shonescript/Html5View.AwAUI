@@ -402,6 +402,7 @@ internal sealed partial class CssCascade
                 if(key is "background" or "background-image")
                 {
                     Put(buffer,Property.Image,rank,new(){Unit=Unit.Initial});
+                    Put(buffer,Property.ImageLayers,rank,new(){Unit=Unit.Initial});
                     if(key is "background")ResetBackground(Unit.Initial,rank,buffer);
                 }
                 // A substitution failure computes to unset, not to an earlier declaration.
@@ -472,7 +473,11 @@ internal sealed partial class CssCascade
                     continue;
                 }
                 if (key is "background-image") continue;
-                if (TryColor(text, out _, current: AwAUI.Color.Black)) Put(buffer, Property.Image, rank, default);
+                if (TryColor(text, out _, current: AwAUI.Color.Black))
+                {
+                    Put(buffer, Property.Image, rank, default);
+                    Put(buffer, Property.ImageLayers, rank, default);
+                }
             }
             if (nv < 0) continue;
             if (key is "font" or "font-family")

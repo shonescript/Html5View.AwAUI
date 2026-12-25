@@ -6,6 +6,7 @@ internal sealed partial class PageScript
 {
     private static void BindDocuments(JsEngine engine, DomTree dom)
     {
+        engine.SetFunction<int,int,int>("__page_documentPosition", dom.DocumentPosition);
         engine.SetFunction<int,string>("__page_docType", dom.ContentType);
         engine.SetFunction<int,int>("__page_documentOwner", dom.DocumentOwner);
         engine.SetFunction<int,int,int>("__page_ownNode", dom.OwnNode);

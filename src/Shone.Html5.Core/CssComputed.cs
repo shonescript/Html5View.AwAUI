@@ -49,6 +49,7 @@ internal sealed partial class CssCascade
             "h4" => (1f, 1.33f), "h5" => (.83f, 1.67f), "h6" => (.67f, 2.33f),
             "small" or "sub" or "sup" => (1f / 1.2f, 0f),
             "pre" or "p" or "blockquote" or "ol" or "ul" or "menu" or "dl" or "figure" => (1f, 1f),
+            "hr" => (1f, .5f),
             _ => (1f, 0f)
         };
         if (_relativeLengths) ResolveLength(ref values[(int)Property.FontSize], parent.FontSize, root ? 16 : _rootFont);
@@ -150,7 +151,7 @@ internal sealed partial class CssCascade
             BoxDisplay.Row or BoxDisplay.HeaderGroup or BoxDisplay.RowGroup or BoxDisplay.FooterGroup => 0,
             _ => 1
         };
-        float uaBorderWidth = tag == "fieldset" || buttonControl || textInput ? 2 : tag is "select" or "textarea" ? 1 : 0;
+        float uaBorderWidth = tag == "fieldset" || buttonControl || textInput ? 2 : tag is "select" or "textarea" or "hr" ? 1 : 0;
         float topInset = textArea || buttonControl ? 2 : tag == "fieldset" ? .35f * font : textInput ? 1 : padding;
         float bottomInset = tag == "fieldset" ? .625f * font : topInset;
         float sideInset = buttonControl ? 6 : tag == "fieldset" ? .75f * font :
@@ -163,7 +164,7 @@ internal sealed partial class CssCascade
                 var styleProperty = SideStyle(side);
                 var colorProperty = SideColor(side);
                 if (values[(int)styleProperty].Rank == 0)
-                    values[(int)styleProperty] = new() { Rank = 1, Unit = Unit.Px, Number = tag == "fieldset" ? 5 : 1 };
+                    values[(int)styleProperty] = new() { Rank = 1, Unit = Unit.Px, Number = tag switch { "fieldset" => 5, "hr" => 7, _ => 1 } };
                 var widthProperty = (Property)((int)Property.BorderTop + side);
                 if (values[(int)widthProperty].Rank == 0)
                     values[(int)widthProperty] = new() { Rank = 1, Unit = Unit.Px, Number = uaBorderWidth };
@@ -282,6 +283,9 @@ internal sealed partial class CssCascade
                 values[(int)Property.BackdropFilter].Number > 0 ? _filters[(int)values[(int)Property.BackdropFilter].Number-1] : null,
             Image = values[(int)Property.Image].Unit == Unit.Inherit ? parent.Image :
                 values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
+            ImageStack = values[(int)Property.ImageLayers].Unit == Unit.Inherit ? parent.ImageStack :
+                values[(int)Property.ImageLayers].Number is > 0 ? _gradientStacks[(int)values[(int)Property.ImageLayers].Number - 1] : null,
+            AspectRatio = ratio > 0 ? ratio : 0,
             Backdrop = ComputeBackdrop(values,parent.Backdrop),
             OverflowX = overflowX, OverflowY = overflowY, Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag is "table" or "select" || buttonControl || inputType is "checkbox" or "radio" or "search"),
@@ -366,6 +370,7 @@ internal sealed partial class CssCascade
     {
         Unit.Inherit => parent,
         Unit.Fraction => new(value.Number, SizeUnit.Fraction, value.Y),
+        Unit.FractionClamp => new(value.Number, SizeUnit.Fraction, value.Y, value.FractionX, value.FractionY),
         Unit.MinContent => new(0, SizeUnit.MinContent),
         Unit.MaxContent => new(0, SizeUnit.MaxContent),
         Unit.FitContent => new(0, SizeUnit.FitContent),

@@ -449,7 +449,11 @@ public sealed partial class HtmlDocument
                 break;
             }
         }
-        try { return ImageDecoder.Decode(png,(long)w*h); }
+        try
+        {
+            if (LowBitDepthPng.IsLowBit(png)) return LowBitDepthPng.Decode(png, w, h, (long)w * h);
+            return ImageDecoder.Decode(png,(long)w*h);
+        }
         catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or ArgumentException or OverflowException) { return null; }
     }
 

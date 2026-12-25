@@ -144,6 +144,40 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
             catch (CookieException) { }
         };
         document.SetRequestHandler(token => DispatchDocumentRequest(document, token));
+        document.FrameRequested += request => DispatchFrameRequest(document, request);
+    }
+
+    private void DispatchFrameRequest(HtmlDocument parent, HtmlFrameRequest request)
+    {
+        var dispatcher = Root?.Host?.Dispatcher;
+        if (dispatcher == null || !IsMounted)
+        {
+            parent.FailFrame(request);
+            return;
+        }
+        _ = FetchFrameAsync(parent, request, action => dispatcher.Post(action));
+    }
+
+    private async Task FetchFrameAsync(HtmlDocument parent, HtmlFrameRequest request, Action<Action> post)
+    {
+        string? html = null;
+        Uri? address = null;
+        try
+        {
+            var page = await FetchPageWithAddressAsync(_http, _cookies, request.Address, request.Cancellation).ConfigureAwait(false);
+            html = page.Html;
+            address = page.Address;
+        }
+        catch (OperationCanceledException) when (request.Cancellation.IsCancellationRequested) { return; }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException) { }
+        if (request.Cancellation.IsCancellationRequested) return;
+        string referrer = parent.Address?.AbsoluteUri ?? "";
+        post(() =>
+        {
+            if (!IsMounted || request.Cancellation.IsCancellationRequested) return;
+            if (html is null || address is null) { parent.FailFrame(request); return; }
+            parent.CompleteTrustedFrame(request, html, child => ConfigureExternalDocument(child, address, referrer));
+        });
     }
 
     private string VisibleCookies(Uri address) => string.Join("; ",
@@ -177,7 +211,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
         if (token.Cancellation.IsCancellationRequested) return;
         post(() =>
         {
-            if (!IsMounted || !ReferenceEquals(Document, document)) return;
+            if (!IsMounted) return;
             if (response is not null)
             {
                 if (ShouldSendCookies(token.Request.FetchPolicy, new Uri(token.Request.Target)))

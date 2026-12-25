@@ -165,7 +165,11 @@ internal sealed partial class LayoutTree
                 }
                 else
                 {
-                    top = floats.Clear(y, s.Flow?.Clear ?? FloatSide.None);
+                    float cleared = floats.Clear(y, s.Flow?.Clear ?? FloatSide.None);
+                    // Clearance moves the block's border edge below the float.
+                    // Its top margin is consumed by that clearance rather than
+                    // being added a second time after the float's margin edge.
+                    top = cleared > y ? Math.Max(y, cleared - s.MarginTop) : y;
                     if (floats.Active(top) && IsFormattingRoot(s))
                     {
                         float edges = s.MarginLeft + s.MarginRight;
@@ -190,12 +194,32 @@ internal sealed partial class LayoutTree
                 y = ArrangeColumns(flow, tracks, definite ? height : null, style.Flow!.FillAuto);
             else if (inherited == null && (IsFormattingRoot(style) || id == _html || IsGrid(_boxes[box.Owner].Style.Display) || IsFlex(_boxes[box.Owner].Style.Display)))
                 y = floats.Clear(y, FloatSide.Both);
+            if (!definite && style.Display == BoxDisplay.Block && !IsFormattingRoot(style) && style.PaddingBottom == 0 &&
+                style.MinHeightSize.Unit is (SizeUnit.Auto or SizeUnit.Pixels) && style.MinHeightSize.Value == 0 &&
+                LastInFlowBlock(flow) is int lastChild and >= 0)
+            {
+                ref readonly var lastStyle = ref _boxes[lastChild].Style;
+                if (!IsFormattingRoot(lastStyle)) y -= lastStyle.MarginBottom;
+            }
             float used = definite ? height : y;
             if (hasPositioned || box.AbsolutePath) PlacePositioned(id, flow, width, used, definite);
             FinishFragments(flow, y, used);
             if (inherited == null && floats.Reusable) _floatScratch = floats;
         }
         finally { _flowDepth--; }
+    }
+
+    private int LastInFlowBlock(FragmentFlow flow)
+    {
+        for (int i = flow.Rows.Count - 1; i >= 0; i--)
+        {
+            var row = flow.Rows[i];
+            if (row.Inline != null) return -1;
+            ref readonly var style = ref _boxes[row.Node].Style;
+            if (style.Display == BoxDisplay.None || Floating(style) || Position(style) is BoxPosition.Absolute or BoxPosition.Fixed) continue;
+            return style.Display == BoxDisplay.Block ? row.Node : -1;
+        }
+        return -1;
     }
 
     private void AssignOrdinal(int child, bool ordered, bool reversed, ref int ordinal)

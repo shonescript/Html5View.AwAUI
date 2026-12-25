@@ -14,8 +14,9 @@ internal sealed class LiveHost : IDisposable
     private const int MaxSiteResponseBytes = 16 * 1024 * 1024;
     private readonly HttpClient _http;
     private readonly CookieContainer _cookies = new();
-    private readonly Queue<HtmlHostRequestToken> _pending = new();
+    private readonly Queue<(HtmlDocument Document, HtmlHostRequestToken Token)> _pending = new();
     private readonly Queue<(HtmlNavigationRequest Request, Uri? Referrer)> _navigations = new();
+    private readonly Queue<(HtmlDocument Parent, HtmlFrameRequest Request, Uri? Referrer)> _frames = new();
     private readonly List<string> _errors = new();
     private int _requests;
     private long _bytes;
@@ -78,8 +79,9 @@ internal sealed class LiveHost : IDisposable
             }
             catch (CookieException) { }
         };
-        document.SetRequestHandler(token => _pending.Enqueue(token));
+        document.SetRequestHandler(token => _pending.Enqueue((document, token)));
         document.NavigationRequested += request => _navigations.Enqueue((request, document.Address));
+        document.FrameRequested += request => _frames.Enqueue((document, request, document.Address));
     }
 
     public HtmlDocument Pump(HtmlDocument document, CancellationToken cancellation, int maxFrames = 300, int settleMs = 2500)
@@ -109,22 +111,46 @@ internal sealed class LiveHost : IDisposable
                 _pending.Clear();
                 using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 batchCancellation.CancelAfter(TimeSpan.FromSeconds(8));
-                var tasks = batch.Select(token => Task.Run(() => ServeAsync(document, token, batchCancellation.Token), batchCancellation.Token)).ToArray();
+                var tasks = batch.Select(entry => Task.Run(() => ServeAsync(entry.Document, entry.Token, batchCancellation.Token), batchCancellation.Token)).ToArray();
                 try { Task.WaitAll(tasks); }
                 catch (AggregateException) { }
                 for (int i = 0; i < batch.Length; i++)
                 {
                     if (!tasks[i].IsCompletedSuccessfully)
                     {
-                        document.FailHostRequest(batch[i], "Resource request timed out or was cancelled.");
+                        batch[i].Document.FailHostRequest(batch[i].Token, "Resource request timed out or was cancelled.");
                         continue;
                     }
                     var (response, error) = tasks[i].Result;
-                    if (response is not null) document.CompleteHostRequest(batch[i], response);
-                    else document.FailHostRequest(batch[i], error ?? "Resource request failed.");
+                    if (response is not null) batch[i].Document.CompleteHostRequest(batch[i].Token, response);
+                    else batch[i].Document.FailHostRequest(batch[i].Token, error ?? "Resource request failed.");
                 }
             }
-            else if (!document.NeedsFrame)
+            while (_frames.TryDequeue(out var pendingFrame))
+            {
+                if (pendingFrame.Request.Cancellation.IsCancellationRequested) continue;
+                idleFrames = 0;
+                try
+                {
+                    var page = FetchPageAsync(pendingFrame.Request.Address, pendingFrame.Request.Cancellation)
+                        .GetAwaiter().GetResult();
+                    if (pendingFrame.Request.Cancellation.IsCancellationRequested) continue;
+                    Uri? referrer = pendingFrame.Referrer;
+                    Uri childAddress = page.Address;
+                    pendingFrame.Parent.CompleteTrustedFrame(pendingFrame.Request, page.Html,
+                        child => Configure(child, childAddress, referrer?.AbsoluteUri ?? ""));
+                }
+                catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException or CookieException)
+                {
+                    pendingFrame.Parent.FailFrame(pendingFrame.Request);
+                }
+            }
+            if (_pending.Count > 0)
+            {
+                // Child frames may have queued their own subresources during the frame pass.
+                continue;
+            }
+            if (!document.NeedsFrame)
             {
                 idleFrames++;
                 if (idleFrames >= 4 && clock.ElapsedMilliseconds >= settleMs) break;

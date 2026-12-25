@@ -28,6 +28,38 @@ internal sealed partial class PageScript
             Object.defineProperty(HTMLElement.prototype, key, Object.getOwnPropertyDescriptor(EventTarget.prototype, key));
           }
           Object.defineProperty(globalThis, 'onClick', Object.getOwnPropertyDescriptor(EventTarget.prototype, 'onClick'));
+          const inlineHandlers = new WeakMap();
+          function syncInlineHandler(el, type) {
+            if (!el || el.nodeType !== 1) return;
+            const target = type === 'load' && el === doc.body ? globalThis : el;
+            const source = el.getAttribute('on' + type);
+            let map = inlineHandlers.get(el);
+            if (source === null) {
+              const stale = map?.get(type);
+              if (stale) { map.delete(type); if (stale.record) drop(listeners.get(target), stale.record); }
+              return;
+            }
+            if (!map) inlineHandlers.set(el, map = new Map());
+            const existing = map.get(type);
+            if (existing) {
+              if (existing.source === source) return;
+              if (existing.record) drop(listeners.get(target), existing.record);
+              map.delete(type);
+            }
+            let callback = null;
+            try {
+              callback = new Function('event', 'with(document){with(this instanceof Element?this:{}){\n' + source + '\n}}');
+            } catch (error) { host.report(error); }
+            if (!callback) { map.set(type, { source, record: null }); return; }
+            let list = listeners.get(target);
+            if (!list) listeners.set(target, list = []);
+            if (count >= 16384) throw new RangeError('Event listener limit exceeded');
+            const record = { callback, type, capture: false, once: false, handler: true, passive: false, removed: false };
+            list.push(record);
+            if (pointerTypes.has(type)) host.watchPointer(type, 1);
+            count++;
+            map.set(type, { source, record });
+          }
         """;
 
     // These notifications cannot be cancelled with script timer handles. The parser

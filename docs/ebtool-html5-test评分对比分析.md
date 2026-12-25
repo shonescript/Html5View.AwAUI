@@ -160,3 +160,18 @@ WebAssembly SIMD。
 ### Html5View 反向领先（2 项，权重 2）
 
 ReadableStream 异步迭代、`<picture> / srcset`。
+
+## 4. 本轮实现进度
+
+以下是代码变更记录，不代表评分页已重跑，文中的 321 / 746 仍是原始快照分数。
+
+- 已修复分离 `new Image()` 的源加载启动与完成唤醒。图片仍分离时也能排队派发 `load` / `error`，避免异步探测 Promise 悬挂。
+- CSS 颜色解析已增加 `hwb()`、`lab()` / `lch()`、`color(srgb)`、`color(srgb-linear)`、`color(display-p3)` 与透明度处理。渐变绘制已扩展多图层、线性像素长度和 radial shape / extent。选择器解析和匹配已增加 `:lang()`、`:dir(ltr|rtl)`、完整 `an+b` 与 `:nth-child(... of S)`。
+- 百分比 `min()` / `max()` / `clamp()` 的常见可表示形式现保留比例与像素偏移；不同斜率且无法由当前布局尺寸模型表达的组合不会错误折算成像素边界。
+- 已补充真实页面接口，包括 `crypto.randomUUID`、`isSecureContext`、`navigator.storage`、`hardwareConcurrency`、`requestIdleCallback`、`scheduler`、`TreeWalker`、`NodeIterator`、`XMLSerializer`、`Element.checkVisibility/getHTML`、图片 `decode()`、`File`、`FileReader`、popover 属性、部分表单及 iframe IDL 反射、`relList.supports()` 和 `HTMLScriptElement.supports()`。
+- `Node.compareDocumentPosition()`、inline event handler 与 inline module 延后执行也已补齐；SiteCompare 记录脚本来源及有界异常详情。
+- `TextDecoder` 已扩展到常见 UTF-16、GBK / GB18030、Big5、日文与韩文编码、Windows 单字节编码及部分 ISO-8859 / KOI8 / Macintosh 标签，保留有界输入、fatal 与流式尾部状态。
+- Jaunt 全局对象的属性新增、定义与删除现在递增全局缓存版本，避免属性字典变化后读取陈旧槽位。
+- 按既有要求，WebAssembly SIMD 不进入本轮实现队列。AVIF 和 JPEG XL 不在 ShoneHtml 的本次支持差异中。
+
+全解决方案 Release 编译已通过，0 警告、0 错误。本轮没有新增测试，也没有运行集成、回归或评分测试。`FileList`、文件选择器、完整 `CSS.supports` 项目以及未实现的高阶 Web API 仍未覆盖。

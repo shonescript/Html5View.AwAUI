@@ -169,6 +169,8 @@ internal sealed partial class LayoutTree
             if (s.Shadow.Enabled && s.Shadow.Effect?.Inset != true) PaintShadow(dc, rect, s);
             if (!s.Background.IsTransparent) dc.FillRoundRect(rounded, s.Background);
             if (s.Image != null) dc.FillRoundRect(rounded, new Paint(s.Image.BrushFor(rect)));
+            if (s.ImageStack is { } pseudoStack)
+                for (int i = pseudoStack.Layers.Length - 1; i >= 0; i--) dc.FillRoundRect(rounded, new Paint(pseudoStack.Layers[i].BrushFor(rect)));
             if (s.Shadow.Effect?.Inset == true) PaintShadow(dc, rect, s);
             if (s.Flow?.Edges != null) PaintStyledBorder(dc, rect, s, s.Flow.Edges);
             if (s.OutlineWidth > 0) PaintOutline(dc, rect, s, input);

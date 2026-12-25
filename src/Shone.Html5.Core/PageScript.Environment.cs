@@ -199,6 +199,10 @@ internal sealed partial class PageScript
             scroll:scrollWindow,scrollTo:scrollWindow,scrollBy:(x,y)=>moveViewport(x,y,true)
           });
           if (typeof globalThis.console==='undefined') globalThis.console={};
+          if (typeof globalThis.alert!=='function') {
+            // No native dialog surface: script dialogs are inert notifications.
+            Object.assign(globalThis,{alert(){},confirm(){return false},prompt(){return null}});
+          }
           for(const method of ['log','warn','error','info','debug','trace','dir','table','assert','clear','time','timeEnd'])
             if(typeof globalThis.console[method]!=='function')globalThis.console[method]=()=>{};
           Object.defineProperties(globalThis,{

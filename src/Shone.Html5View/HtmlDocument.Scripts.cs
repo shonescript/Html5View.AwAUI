@@ -62,6 +62,7 @@ public sealed partial class HtmlDocument
     private int _externalModuleCount;
     private bool _drainingDeferred;
     private bool _deferredWakePending;
+    private bool _inlineModuleRegistryReady;
     private bool _lifecycleRequested;
     // Parser-blocking external classic scripts are admitted on the first frame
     // after initial layout. This keeps initial DOM construction synchronous while
@@ -103,6 +104,24 @@ public sealed partial class HtmlDocument
                     ContinueParserScript();
                 }
                 return;
+            }
+
+            if (item.Module && item.InlineModuleIndex >= 0)
+            {
+                if (_script != null && _inlineModules)
+                {
+                    var scheduled = new ScheduledScript(_parserScriptIndex, item)
+                    {
+                        Attempted = true,
+                        Completed = true,
+                        Source = item.Source
+                    };
+                    _scheduledScripts.Add(scheduled);
+                    _deferredScripts.Add(scheduled);
+                    RefreshScriptLoadCounts();
+                }
+                ContinueParserScript();
+                continue;
             }
 
             if (_script != null && item.Source is { } source)
@@ -282,7 +301,13 @@ public sealed partial class HtmlDocument
 
     private void DrainDeferredScripts()
     {
-        if (_drainingDeferred || !_dom.ParserComplete || _deferredScripts.Count == 0) return;
+        if (_drainingDeferred || !_dom.ParserComplete) return;
+        if (_inlineModules && !_inlineModuleRegistryReady && _dom.InlineModules is { } modules && _script is { } runtime)
+        {
+            runtime.RegisterInlineModules(modules);
+            _inlineModuleRegistryReady = true;
+        }
+        if (_deferredScripts.Count == 0) return;
         _drainingDeferred = true;
         try
         {
@@ -300,7 +325,11 @@ public sealed partial class HtmlDocument
                 }
                 if (script.Item.Module)
                 {
-                    if (!script.ModuleStarted) StartExternalModuleGraph(script);
+                    if (!script.ModuleStarted)
+                    {
+                        if (script.Item.InlineModuleIndex >= 0) StartInlineModule(script);
+                        else StartExternalModuleGraph(script);
+                    }
                     if (!script.ModuleCompleted) break;
                     _deferredScripts.RemoveAt(0);
                     script.Executed = true;
@@ -316,6 +345,33 @@ public sealed partial class HtmlDocument
             }
         }
         finally { _drainingDeferred = false; }
+    }
+
+    private void StartInlineModule(ScheduledScript scheduled)
+    {
+        scheduled.ModuleStarted = true;
+        if (_script is not { } runtime)
+        {
+            CompleteInlineModule(scheduled, new InvalidOperationException("The script runtime is unavailable."));
+            return;
+        }
+        try { runtime.RunInlineModule(scheduled.Item.InlineModuleIndex, error => CompleteInlineModule(scheduled, error)); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            if (error is JsLimitExceededException or TimeoutException or JsEngineFaultedException)
+                ReportTurnError($"inline:{scheduled.Item.InlineModuleIndex}", error);
+            CompleteInlineModule(scheduled, error);
+        }
+    }
+
+    private void CompleteInlineModule(ScheduledScript scheduled, Exception? error)
+    {
+        if (_disposed || scheduled.ModuleCompleted) return;
+        scheduled.ModuleCompleted = true;
+        scheduled.ModuleError = error;
+        if (!_updating && !_drainingDeferred) DrainDeferredScripts();
+        if (_updating && !_commitDrained) _deferredWakePending = true;
+        Request();
     }
 
     private void StartExternalModuleGraph(ScheduledScript scheduled)
