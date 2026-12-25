@@ -66,7 +66,7 @@ internal abstract class IndexedFlow : FlowIndex
 
     internal void Complete(float height, float bottom)
     {
-        Total = height;
+        Total = float.IsFinite(height) ? Math.Clamp(height, 0, MaxFlowExtent) : 0;
         IncludeOverflow(bottom - height);
         for (int i = _base - 1; i > 0; --i)
         {

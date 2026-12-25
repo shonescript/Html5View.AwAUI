@@ -100,7 +100,7 @@ internal sealed partial class DomTree
         {
             if (id != 0 && ShadowHost(id) < 0) return false;
             int size = ProjectedSize(id, css, false, out _);
-            if (size > (id == 0 ? 2097152 : 131072)) return false;
+            if (size > (id == 0 ? 2097152 : 1048576)) return false;
             sizes.Add(id, size);
             if (_adopted.TryGetValue(id, out var previous))
             {
@@ -167,7 +167,7 @@ internal sealed partial class DomTree
         if (!scope && !SheetOwner(id)) throw new ArgumentException("Invalid stylesheet owner.");
         var table = scope ? _adopted : _ruleText;
         int bytes = ProjectedSize(id, css, disabled, out int root);
-        int limit = root > 0 ? 131072 : 2097152;
+        int limit = root > 0 ? 1048576 : 2097152;
         if (bytes > limit || ByteCount(css) > limit) throw new InvalidOperationException("Stylesheet budget exceeded.");
         if ((!scope || css.Length != 0) && !table.ContainsKey(id) && table.Count >= 4096) throw new InvalidOperationException("Stylesheet count exceeded.");
         ReserveValues(css.Length - (table.GetValueOrDefault(id)?.Length ?? 0));
@@ -199,7 +199,7 @@ internal sealed partial class DomTree
         if (_adopted.TryGetValue(root, out var text)) target.Append('\n').Append(text);
         // Text and media attribute mutations can rebuild the sheet directly,
         // without passing through the CSSOM byte projection.
-        int limit=root==0 ? 2097152 : 131072;
+        int limit=root==0 ? 2097152 : 1048576;
         if(target.Length>limit)throw new InvalidOperationException("Stylesheet budget exceeded.");
         string result=target.ToString();
         if(ByteCount(result)>limit)throw new InvalidOperationException("Stylesheet budget exceeded.");

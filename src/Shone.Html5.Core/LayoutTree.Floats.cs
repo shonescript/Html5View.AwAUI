@@ -60,6 +60,10 @@ internal sealed partial class LayoutTree
 
         internal Band Fit(ref float y, float required, ref int work, bool floating = false)
         {
+            // If exclusion scanning exceeds its independent budget, continue with
+            // the full formatting width. Text and floats remain placeable and the
+            // ordinary flow budget is unaffected.
+            if (work <= 0) return new(0, Width, float.PositiveInfinity);
             // The float cursor and normal cursor advance independently. A tile
             // wall can have thousands of completed bands before the first line.
             ref int first = ref (floating ? ref _floatStart : ref _lineStart);
@@ -69,7 +73,11 @@ internal sealed partial class LayoutTree
                 while (first < _edges!.Count && _edges[first].Bottom <= y + Y) first++;
                 for (int i = first; i < _edges.Count; i++)
                 {
-                    if (--work < 0) throw new InvalidOperationException("Float exclusion budget exceeded.");
+                    if (--work < 0)
+                    {
+                        work = 0;
+                        return new(0, Width, float.PositiveInfinity);
+                    }
                     var edge = _edges[i];
                     if (edge.Bottom <= y + Y) continue;
                     if (edge.Top > y + Y) { next = Math.Min(next, edge.Top - Y); break; }
@@ -96,7 +104,7 @@ internal sealed partial class LayoutTree
         int sourceStart = 0;
         do
         {
-            var band = floats.Fit(ref cursor, Math.Min(width, .01f), ref _flowWork);
+            var band = floats.Fit(ref cursor, Math.Min(width, .01f), ref _floatWork);
             float left = Math.Max(0, band.Left - dx);
             float available = Math.Max(0, Math.Min(width, band.Right - dx) - left);
             if (text == null)

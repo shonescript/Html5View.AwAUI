@@ -55,7 +55,7 @@ internal sealed partial class DomTree
             {
                 if (css.Length != 0) css.Append('\n');
                 AppendSheet(css, i, TextContent(i));
-                if (css.Length>131072) throw new InvalidOperationException("Shadow stylesheet budget exceeded.");
+                if (css.Length>1048576) throw new InvalidOperationException("Shadow stylesheet budget exceeded.");
             }
         return FinishStyleText(css, root);
     }

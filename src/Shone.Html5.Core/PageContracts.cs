@@ -162,6 +162,9 @@ internal readonly record struct BoxStyle
     internal BoxSize Radius { get; init; }
     internal bool MatrixRequired => Motion?.Path != null || HasTransform && !Transform.IsTranslation;
     internal Filter? Filter { get; init; }
+    // AwAUI has no scene readback API. This is represented as a bounded layer
+    // effect and safely degrades to the element layer when sampling is unavailable.
+    internal Filter? BackdropFilter { get; init; }
     internal CssAnimation? Animation { get; init; }
     internal OverflowMode OverflowX { get; init; }
     internal OverflowMode OverflowY { get; init; }

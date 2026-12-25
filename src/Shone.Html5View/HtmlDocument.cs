@@ -145,6 +145,7 @@ public sealed partial class HtmlDocument : IDisposable
         SuspendBackgrounds();
         SuspendFonts();
         SuspendParserScriptRequest();
+        _script?.CancelDynamicModuleGraphs();
         CancelHostRequests();
     }
 
@@ -241,7 +242,7 @@ public sealed partial class HtmlDocument : IDisposable
                 _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, RequestTask, Tree.Media, Tree,
                     Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength,
                     CancelHostRequest, RequestNavigation, Channels, BrowserEnvironment, MaximumTimers, RequestPicker, _inlineModules,
-                    () => _webGlRequested = true);
+                    () => _webGlRequested = true, _dom.InlineImportMaps);
                 _script.OnError = (source, error) =>
                 {
                     ReportScriptError(source, error);

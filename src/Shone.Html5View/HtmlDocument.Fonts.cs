@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Numerics;
 using AwAUI;
 using AwAUI.Graphics;
@@ -119,7 +121,9 @@ public sealed partial class HtmlDocument
             }
             int comma = key.IndexOf(',');
             if (comma < 0 || key[..comma].ToLowerInvariant() is not ("data:font/ttf;base64" or "data:font/otf;base64" or
-                "data:application/x-font-ttf;base64" or "data:application/font-sfnt;base64")) return null;
+                "data:font/woff;base64" or "data:application/x-font-ttf;base64" or "data:application/font-sfnt;base64" or
+                "data:application/font-woff;base64")) return null;
+            if (key.Length - comma - 1 > 1_398_104) return null;
             try { face = _fontAssets[key] = DecodeFont(Convert.FromBase64String(key[(comma + 1)..])); }
             catch (FormatException) { return null; }
         }
@@ -131,11 +135,133 @@ public sealed partial class HtmlDocument
     private FontFace? DecodeFont(ReadOnlyMemory<byte> bytes)
     {
         _fontBytes += bytes.Length;
-        if (bytes.Length is < 12 or > 1_048_576 || _fontBytes > 4_000_000 ||
-            !bytes.Span.StartsWith("OTTO"u8) && !bytes.Span.StartsWith("\0\x01\0\0"u8)) return null;
-        try { return OpenTypeFace.Load(bytes); }
+        if (bytes.Length is < 12 or > 1_048_576 || _fontBytes > 4_000_000) return null;
+        try
+        {
+            if (bytes.Span.StartsWith("wOFF"u8))
+            {
+                if (!TryDecodeWoff(bytes, out byte[]? sfnt) || sfnt == null ||
+                    _fontBytes > 4_000_000 - sfnt.Length) return null;
+                _fontBytes += sfnt.Length;
+                bytes = sfnt;
+            }
+            if (!bytes.Span.StartsWith("OTTO"u8) && !bytes.Span.StartsWith("\0\x01\0\0"u8)) return null;
+            return OpenTypeFace.Load(bytes);
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
+
+    private static bool TryDecodeWoff(ReadOnlyMemory<byte> source, out byte[]? sfnt)
+    {
+        sfnt = null;
+        ReadOnlySpan<byte> input = source.Span;
+        const int headerLength = 44, tableRecordLength = 20;
+        if (input.Length < headerLength || BinaryPrimitives.ReadUInt16BigEndian(input[14..]) != 0 ||
+            BinaryPrimitives.ReadUInt32BigEndian(input[8..]) != input.Length) return false;
+
+        uint flavor = BinaryPrimitives.ReadUInt32BigEndian(input[4..]);
+        if (flavor is not (0x00010000 or 0x4F54544F)) return false;
+        int tableCount = BinaryPrimitives.ReadUInt16BigEndian(input[12..]);
+        if (tableCount is < 1 or > 512) return false;
+        int directoryEnd = headerLength + tableCount * tableRecordLength;
+        if (directoryEnd > input.Length) return false;
+
+        uint sfntSize = BinaryPrimitives.ReadUInt32BigEndian(input[16..]);
+        uint compressedSize = BinaryPrimitives.ReadUInt32BigEndian(input[20..]);
+        if (sfntSize is < 28 or > 1_048_576 || sfntSize < 12u + (uint)tableCount * 16u) return false;
+
+        Span<WoffTable> tables = tableCount <= 128
+            ? stackalloc WoffTable[tableCount]
+            : new WoffTable[tableCount];
+        List<(uint Start, uint End)> payloads = new(tableCount + 2);
+        uint compressedSum = 0;
+        uint originalSfntSize = 12u + (uint)tableCount * 16u;
+        uint previousTag = 0;
+        for (int i = 0, position = headerLength; i < tableCount; i++, position += tableRecordLength)
+        {
+            uint tag = BinaryPrimitives.ReadUInt32BigEndian(input[position..]);
+            uint offset = BinaryPrimitives.ReadUInt32BigEndian(input[(position + 4)..]);
+            uint compressedLength = BinaryPrimitives.ReadUInt32BigEndian(input[(position + 8)..]);
+            uint originalLength = BinaryPrimitives.ReadUInt32BigEndian(input[(position + 12)..]);
+            uint checksum = BinaryPrimitives.ReadUInt32BigEndian(input[(position + 16)..]);
+            if (i != 0 && tag <= previousTag || offset < directoryEnd || (offset & 3) != 0 ||
+                compressedLength == 0 || originalLength == 0 || compressedLength > originalLength ||
+                originalLength > 1_048_576 || offset > (uint)input.Length ||
+                compressedLength > (uint)input.Length - offset) return false;
+            previousTag = tag;
+            compressedSum = checked(compressedSum + compressedLength);
+            uint alignedLength = checked((originalLength + 3u) & ~3u);
+            originalSfntSize = checked(originalSfntSize + alignedLength);
+            tables[i] = new(tag, offset, compressedLength, originalLength, checksum);
+            payloads.Add((offset, offset + compressedLength));
+        }
+        if (compressedSum != compressedSize || originalSfntSize != sfntSize) return false;
+
+        uint metadataOffset = BinaryPrimitives.ReadUInt32BigEndian(input[24..]);
+        uint metadataLength = BinaryPrimitives.ReadUInt32BigEndian(input[28..]);
+        uint metadataOriginalLength = BinaryPrimitives.ReadUInt32BigEndian(input[32..]);
+        uint privateOffset = BinaryPrimitives.ReadUInt32BigEndian(input[36..]);
+        uint privateLength = BinaryPrimitives.ReadUInt32BigEndian(input[40..]);
+        if (!AddOptionalPayload(metadataOffset, metadataLength, metadataOriginalLength, directoryEnd, input.Length, payloads) ||
+            !AddOptionalPayload(privateOffset, privateLength, privateLength, directoryEnd, input.Length, payloads)) return false;
+        payloads.Sort(static (left, right) => left.Start.CompareTo(right.Start));
+        for (int i = 0; i < payloads.Count; i++)
+            if (payloads[i].Start >= payloads[i].End || i != 0 && payloads[i].Start < payloads[i - 1].End) return false;
+
+        byte[] output = new byte[(int)sfntSize];
+        BinaryPrimitives.WriteUInt32BigEndian(output, flavor);
+        BinaryPrimitives.WriteUInt16BigEndian(output.AsSpan(4), (ushort)tableCount);
+        int power = 1, selector = 0;
+        while (power <= tableCount / 2) { power <<= 1; selector++; }
+        BinaryPrimitives.WriteUInt16BigEndian(output.AsSpan(6), (ushort)(power * 16));
+        BinaryPrimitives.WriteUInt16BigEndian(output.AsSpan(8), (ushort)selector);
+        BinaryPrimitives.WriteUInt16BigEndian(output.AsSpan(10), (ushort)(tableCount * 16 - power * 16));
+
+        int dataOffset = 12 + tableCount * 16;
+        for (int i = 0; i < tableCount; i++)
+        {
+            WoffTable table = tables[i];
+            int directory = 12 + i * 16;
+            BinaryPrimitives.WriteUInt32BigEndian(output.AsSpan(directory), table.Tag);
+            BinaryPrimitives.WriteUInt32BigEndian(output.AsSpan(directory + 4), table.Checksum);
+            BinaryPrimitives.WriteUInt32BigEndian(output.AsSpan(directory + 8), (uint)dataOffset);
+            BinaryPrimitives.WriteUInt32BigEndian(output.AsSpan(directory + 12), table.OriginalLength);
+
+            Span<byte> destination = output.AsSpan(dataOffset, (int)table.OriginalLength);
+            if (table.CompressedLength == table.OriginalLength)
+                input.Slice((int)table.Offset, destination.Length).CopyTo(destination);
+            else
+            {
+                using var compressed = new MemoryStream(input.Slice((int)table.Offset, (int)table.CompressedLength).ToArray(), writable: false);
+                using var inflater = new ZLibStream(compressed, CompressionMode.Decompress);
+                int written = 0;
+                while (written < destination.Length)
+                {
+                    int read = inflater.Read(destination[written..]);
+                    if (read == 0) return false;
+                    written += read;
+                }
+                if (inflater.ReadByte() != -1) return false;
+            }
+            dataOffset = (dataOffset + destination.Length + 3) & ~3;
+        }
+        sfnt = output;
+        return true;
+    }
+
+    private static bool AddOptionalPayload(uint offset, uint length, uint originalLength,
+        int directoryEnd, int sourceLength, List<(uint Start, uint End)> payloads)
+    {
+        if (offset == 0) return length == 0 && originalLength == 0;
+        if (length == 0 || originalLength == 0 || originalLength > 1_048_576 || offset < directoryEnd ||
+            (offset & 3) != 0 || offset > (uint)sourceLength ||
+            length > (uint)sourceLength - offset) return false;
+        payloads.Add((offset, offset + length));
+        return true;
+    }
+
+    private readonly record struct WoffTable(uint Tag, uint Offset, uint CompressedLength,
+        uint OriginalLength, uint Checksum);
 
     private void RefreshWebFonts()
     {
@@ -173,7 +299,7 @@ public sealed partial class HtmlDocument
             try
             {
                 _fontRequests++;
-                var token = StartScriptFetch("GET", key, default, [new("Accept", "font/ttf, font/otf")],
+                var token = StartScriptFetch("GET", key, default, [new("Accept", "font/ttf, font/otf, font/woff")],
                     new(false, false, "strict-origin-when-cross-origin", "same-origin"), (response, _) =>
                     {
                         if (_fontLoads.GetValueOrDefault(key) == transfer) CompleteFont(key, response);

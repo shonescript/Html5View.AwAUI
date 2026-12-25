@@ -56,7 +56,7 @@ internal sealed partial class DomTree
         int n = 0;
         for (int i = id; i >= 0; i = PreviousSibling(i))
         {
-            if (--budget < 0) throw new InvalidOperationException("CSS sibling budget exceeded.");
+            if (--budget < 0) throw new CssCascade.CssComplexityLimitException();
             if (!IsElement(i)) continue;
             if (_ordinals.TryGetValue(i, out var entry) && entry.Parent == parent && entry.Version == version)
             {
@@ -79,7 +79,7 @@ internal sealed partial class DomTree
 
     internal bool Matches(int id, string selector)
     {
-        int budget = 131_072;
+        int budget = 1_048_576;
         return Compile(selector).Test(this, id, ref budget);
     }
 

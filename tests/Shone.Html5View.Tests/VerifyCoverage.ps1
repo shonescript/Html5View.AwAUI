@@ -3,12 +3,27 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $ledger = Import-Csv -Encoding UTF8 (Join-Path $root 'docs/Html5View测试逐项追踪.csv')
 $branchAbandonments = Import-Csv -Encoding UTF8 (Join-Path $root 'docs/Html5View测试分支放弃.csv')
+
+function ConvertTo-ParameterIndices {
+    param([string]$Value, [string]$Context)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return @() }
+    $parts = @($Value -split ';')
+    $indices = @()
+    foreach ($part in $parts) {
+        if ($part -notmatch '^[1-9]\d*$') { throw "Invalid parameter index '$part' for $Context" }
+        $indices += [int]$part
+    }
+    if (@($indices | Sort-Object -Unique).Count -ne $indices.Count) { throw "Duplicate parameter index for $Context" }
+    return $indices
+}
+
 $branchesById = @{}
 foreach ($branch in $branchAbandonments) {
     if (!$branch.Id -or !$branch.Parameters -or !$branch.Reason -or $branch.Reason -notmatch '(?i)wasm|webgl|intl') {
         throw 'Invalid unsupported-feature branch record.'
     }
     if ($branchesById.ContainsKey($branch.Id)) { throw "Duplicate branch abandonment for $($branch.Id)" }
+    [void](ConvertTo-ParameterIndices $branch.Parameters "branch abandonment $($branch.Id)")
     $branchesById[$branch.Id] = $branch
 }
 $results = @{}
@@ -41,22 +56,26 @@ foreach ($row in $ledger) {
     if ($seen.ContainsKey($id)) { throw "Duplicate ledger entry $id" }
     $seen[$id] = $true
     if ($row.Status -notin 'Pending','Passed','Abandoned') { throw "Invalid status for ${id}: $($row.Status)" }
+    if ($row.Equivalence -notin 'General','JauntReplacement','WebViewReplacement','WasmUnsupported','WebGLUnsupported','IntlUnsupported') {
+        throw "Invalid equivalence classification for ${id}: $($row.Equivalence)"
+    }
     if (!$row.ReferenceBehavior -or !$row.AssertionMap -or !$row.Equivalence) { throw "Missing behavior mapping for $id" }
     $count = [int]$row.InlineDataCount + [int]$row.MemberDataCount
     if ($row.Kind -eq 'Theory' -and !$count) { throw "Missing theory data count for $id" }
     if ($branchesById.ContainsKey($id)) {
         $branch = $branchesById[$id]
         if ($row.Status -ne 'Pending') { throw "Branch abandonment must remain attached to a pending method for $id" }
-        $abandonedIndices = @($branch.Parameters -split ';' | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+        if ($row.Equivalence -in 'WasmUnsupported','WebGLUnsupported','IntlUnsupported') { throw "Mixed branch abandonment cannot mark the entire method unsupported for $id" }
+        $abandonedIndices = @(ConvertTo-ParameterIndices $branch.Parameters "branch abandonment $id")
         if (!$count -or ($abandonedIndices | Where-Object { $_ -lt 1 -or $_ -gt $count })) { throw "Invalid abandoned parameter for $id" }
-        $executedIndices = @($row.ExecutedParameters -split ';' | Where-Object { $_ } | ForEach-Object { [int]$_ })
+        $executedIndices = @(ConvertTo-ParameterIndices $row.ExecutedParameters "executed parameter mapping $id")
         if ($abandonedIndices | Where-Object { $_ -in $executedIndices }) { throw "Abandoned parameter was also executed for $id" }
         $abandonedBranches += $abandonedIndices.Count
     }
     if ($row.Status -eq 'Pending') {
         if (!$row.Gap) { throw "Pending item lacks a gap for $id" }
         if ($row.ExecutedParameters) {
-            $indices = @($row.ExecutedParameters -split ';' | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+            $indices = @(ConvertTo-ParameterIndices $row.ExecutedParameters "executed parameter mapping $id")
             if ($indices | Where-Object { $_ -lt 1 -or $_ -gt [Math]::Max(1,$count) }) { throw "Invalid recorded parameter index for $id" }
             foreach ($i in $indices) {
                 $key = if ($count) { "$id[$i]" } else { $id }
@@ -72,7 +91,13 @@ foreach ($row in $ledger) {
     }
     if ($row.Status -eq 'Abandoned') {
         if ($row.Equivalence -notin 'WasmUnsupported','WebGLUnsupported','IntlUnsupported' -or !$row.AbandonReason) { throw "Abandonment is not an allowed unsupported capability for $id" }
-        if ($row.ReferenceBehavior -notmatch '(?i)wasm|webgl|intl' -and $row.Gap -notmatch '(?i)wasm|webgl|intl') { throw "Abandoned item does not identify wasm, WebGL or Intl for $id" }
+        $unsupportedPattern = switch ($row.Equivalence) {
+            'WasmUnsupported' { '(?i)wasm|webassembly' }
+            'WebGLUnsupported' { '(?i)webgl' }
+            'IntlUnsupported' { '(?i)intl|ecma-?402|numberformat' }
+        }
+        $unsupportedEvidence = "$($row.ReferenceBehavior) $($row.Gap) $($row.AbandonReason)"
+        if ($unsupportedEvidence -notmatch $unsupportedPattern) { throw "Abandoned item does not identify its unsupported capability for $id" }
         $abandoned++
         continue
     }
@@ -81,7 +106,7 @@ foreach ($row in $ledger) {
     if ($unreviewedMapping) { $unreviewed++ }
     $indices = 1..([Math]::Max(1,$count))
     if ($row.ExecutedParameters) {
-        $indices = @($row.ExecutedParameters -split ';' | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+        $indices = @(ConvertTo-ParameterIndices $row.ExecutedParameters "executed parameter mapping $id")
         if ($indices | Where-Object { $_ -lt 1 -or $_ -gt [Math]::Max(1,$count) }) { throw "Invalid executed parameter index for $id" }
         if ($count -and $indices.Count -ne $count -and $row.Equivalence -ne 'JauntReplacement') {
             throw "Passed theory has incomplete parameter coverage for $id"

@@ -9,13 +9,16 @@ internal sealed record CssEasing(string Text, float[] Parameters)
     internal static bool Parse(string text, out CssEasing result)
     {
         result = Default;
+        if (text.Length > 1024) return false;
+        text = text.Trim().ToLowerInvariant();
+        if (text.Length == 0) return false;
         if (text is "linear" or "ease" or "ease-in" or "ease-out" or "ease-in-out" or "step-start" or "step-end")
         {
             result = new(text, []);
             return true;
         }
         int open = text.IndexOf('(');
-        if (open <= 0 || text.Length > 1024 || !text.EndsWith(')')) return false;
+        if (open <= 0 || !text.EndsWith(')')) return false;
         var args = text[(open + 1)..^1].Split(',', StringSplitOptions.TrimEntries);
         static bool Read(string token, out float n) =>
             float.TryParse(token,NumberStyles.Float,CultureInfo.InvariantCulture,out n) && float.IsFinite(n) && Math.Abs(n) <= 1000000;

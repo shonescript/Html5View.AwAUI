@@ -5,7 +5,7 @@ namespace Shone.Html5;
 internal sealed partial class LayoutTree
 {
     private bool _hasFragments;
-    private int _flowDepth, _flowWork;
+    private int _flowDepth, _flowWork, _floatWork;
     private void ChargeFlow(int work = 1)
     {
         if ((_flowWork -= work) < 0) throw new InvalidOperationException("Flow placement budget exceeded.");
@@ -158,7 +158,7 @@ internal sealed partial class LayoutTree
                     Measure(child, ShrinkToFit(child, childWidth), height);
                     float outer = Math.Max(0, b.Local.Width + s.MarginLeft + s.MarginRight);
                     top = Math.Max(floats.LastTop, floats.Clear(y, s.Flow!.Clear));
-                    var band = floats.Fit(ref top, outer, ref _flowWork, floating: true);
+                    var band = floats.Fit(ref top, outer, ref _floatWork, floating: true);
                     bool left = s.Flow.Float == FloatSide.Left;
                     x = left ? band.Left : band.Right - outer;
                     floats.Add(left, left ? x + outer : x, top, top + OuterHeight(b), y);
@@ -171,7 +171,7 @@ internal sealed partial class LayoutTree
                         float edges = s.MarginLeft + s.MarginRight;
                         float required = s.WidthSize.Resolve(childWidth) is float w
                             ? w + edges + (s.BorderBox ? 0 : s.PaddingLeft + s.PaddingRight) : edges + s.PaddingLeft + s.PaddingRight;
-                        var band = floats.Fit(ref top, required, ref _flowWork);
+                        var band = floats.Fit(ref top, required, ref _floatWork);
                         x = band.Left;
                         if (s.WidthSize.Unit == SizeUnit.Auto) childWidth = band.Right - x;
                     }

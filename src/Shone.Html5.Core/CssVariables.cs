@@ -6,6 +6,7 @@ namespace Shone.Html5;
 // the parent's token streams in the context of its own overrides.
 internal sealed class CssVariableEnvironment : IEquatable<CssVariableEnvironment>
 {
+    internal const int MaxVariables = 2048;
     private readonly Dictionary<string, string> _values;
     internal CssVariableEnvironment(CssVariableEnvironment? parent) =>
         _values = parent == null ? new(StringComparer.Ordinal) : new(parent._values, StringComparer.Ordinal);
@@ -15,8 +16,7 @@ internal sealed class CssVariableEnvironment : IEquatable<CssVariableEnvironment
     internal void Set(string name, string? value)
     {
         if (value == null) _values.Remove(name);
-        else _values[name] = value;
-        if (_values.Count > 512) throw new InvalidOperationException("CSS variable limit exceeded.");
+        else if (_values.ContainsKey(name) || _values.Count < MaxVariables) _values[name] = value;
     }
     public bool Equals(CssVariableEnvironment? other)
     {
@@ -74,13 +74,26 @@ internal sealed partial class CssCascade
         {
             var rest = css;
             List<CustomDeclaration>? custom = null;
+            Dictionary<string, int>? customIndex = null;
             bool defer = false;
             while (Next(ref rest, out var name, out var value))
             {
                 if (!VariableName(name)) { defer |= HasVariable(value); continue; }
                 ulong rank = StripPriority(ref value) ? Important : 0;
                 if (value.Length > MaxVariableLength || Boundary(value, "!") != value.Length) continue;
-                (custom ??= []).Add(new(name.ToString(), value.ToString(), rank));
+                string key = name.ToString();
+                customIndex ??= new(StringComparer.Ordinal);
+                custom ??= [];
+                if (customIndex.TryGetValue(key, out int index))
+                {
+                    if ((custom[index].Rank & Important) == 0 || rank != 0)
+                        custom[index] = new(key, value.ToString(), rank);
+                }
+                else if (custom.Count < CssVariableEnvironment.MaxVariables)
+                {
+                    customIndex.Add(key, custom.Count);
+                    custom.Add(new(key, value.ToString(), rank));
+                }
             }
             if (custom != null || defer) block = new(custom?.ToArray() ?? [], defer ? css.ToString() : null);
             if (defer) return 0;
@@ -98,20 +111,22 @@ internal sealed partial class CssCascade
         internal readonly bool Defines => _winners != null;
         internal void Add(VariableBlock block, ulong rank)
         {
-            if (block.Deferred != null)
+            const int maxWork = 2_097_152;
+            if (block.Deferred != null && block.Deferred.Length <= maxWork - _work)
             {
                 _work += block.Deferred.Length;
                 if (Deferred == null) (Deferred, Rank) = (block.Deferred, rank);
                 else (Extra ??= []).Add((block.Deferred, rank));
             }
-            Require((_work += block.Custom.Length) <= 2_097_152);
+            if (block.Custom.Length > maxWork - _work) return;
+            _work += block.Custom.Length;
             foreach (var item in block.Custom)
             {
                 var winners = _winners ??= new(StringComparer.Ordinal);
                 ulong priority = Priority(item.Rank, rank);
+                if (!winners.ContainsKey(item.Name) && winners.Count >= CssVariableEnvironment.MaxVariables) continue;
                 if (!winners.TryGetValue(item.Name, out var old) || old.Rank <= priority)
                     winners[item.Name] = item with { Rank = priority };
-                Require(winners.Count <= 512);
             }
         }
         internal CssVariableEnvironment? Compute(CssVariableEnvironment? parent) =>

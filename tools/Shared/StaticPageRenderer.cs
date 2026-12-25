@@ -24,6 +24,49 @@ internal static class StaticPageRenderer
         if (baseUrl is not null && Uri.TryCreate(baseUrl, UriKind.Absolute, out var address)) document.Address = address;
         document.Layout(new TestTextEngine(), new Size(width, height));
         document.AdvanceFrame(0);
+        return Paint(document, width, height, evaluate, out evaluation);
+    }
+
+    /// <summary>Renders with host-supplied network, cookies and script/subresource loading on one owner thread.</summary>
+    internal static (Result Result, string? Evaluation) RenderLive(string html, int width, int height,
+        Action<HtmlDocument> configure, Func<HtmlDocument, HtmlDocument> pump, string? evaluate = null, Action<HtmlDocument>? onCreate = null)
+    {
+        HtmlDocument initial = HtmlDocument.Parse(html);
+        HtmlDocument active = initial;
+        try
+        {
+            configure(active);
+            onCreate?.Invoke(active);
+            var viewport = new Size(width, height);
+            active.Layout(new TestTextEngine(), viewport);
+            for (int navigation = 0; navigation <= 16; navigation++)
+            {
+                HtmlDocument next = pump(active);
+                if (ReferenceEquals(next, active)) break;
+                if (navigation == 16)
+                {
+                    next.Dispose();
+                    throw new InvalidOperationException("Document navigation limit exceeded.");
+                }
+                active.Detach();
+                active.Dispose();
+                active = next;
+                configure(active);
+                onCreate?.Invoke(active);
+                active.Layout(new TestTextEngine(), viewport);
+            }
+            return (Paint(active, width, height, evaluate, out string? evaluation), evaluation);
+        }
+        finally
+        {
+            if (!ReferenceEquals(active, initial)) active.Dispose();
+            initial.Dispose();
+        }
+    }
+
+    private static Result Paint(HtmlDocument document, int width, int height, string? evaluate, out string? evaluation)
+    {
+        evaluation = null;
         if (evaluate is not null)
         {
             document.Evaluate("(()=>{let e=document.createElement('div');e.id='__eval';e.textContent=String(" + evaluate + ");document.body.appendChild(e)})()");

@@ -53,9 +53,14 @@ public sealed partial class HtmlDocument
         Check();
         if (_nextHtml is not { } pending) return null;
         _nextHtml = null;
-        // Navigation responses are host-approved transport data. Keep them inert
-        // unless the host explicitly constructs a trusted document and assigns it.
-        var next = ParseUntrusted(pending.Source);
+        // A completed navigation was fetched and approved by the host. Preserve
+        // the current document's trust and explicit permission restrictions so
+        // trusted sites can continue executing after a full-document redirect.
+        var next = _trusted ? new HtmlDocument(pending.Source, true, _inlineModules) : ParseUntrusted(pending.Source);
+        next._scriptsDisabled = _scriptsDisabled;
+        next._allowNavigation = _allowNavigation;
+        next._allowStyleResources = _allowStyleResources;
+        next._allowCrossOriginRequests = _allowCrossOriginRequests;
         next.Address = pending.Address;
         next.UserAgent = UserAgent;
         next.AvailableScreen = AvailableScreen;

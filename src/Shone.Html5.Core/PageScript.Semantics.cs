@@ -101,6 +101,7 @@ internal sealed partial class PageScript
           globalThis.Image=Image;
           class HTMLMetaElement extends HTMLElement {}
           class HTMLStyleElement extends HTMLElement {}
+          class HTMLScriptElement extends HTMLElement {}
           class HTMLLinkElement extends HTMLElement {}
           class HTMLInputElement extends HTMLElement {}
           class HTMLDialogElement extends HTMLElement {}
@@ -121,7 +122,7 @@ internal sealed partial class PageScript
             ul: HTMLUListElement, dl: HTMLDListElement, ol: HTMLOListElement, li: HTMLLIElement,
             time: HTMLTimeElement, data: HTMLDataElement, q: HTMLQuoteElement, blockquote: HTMLQuoteElement,
             ins: HTMLModElement, del: HTMLModElement, details: HTMLDetailsElement, form: HTMLFormElement,
-            a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement, link: HTMLLinkElement,
+            a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement, script: HTMLScriptElement, link: HTMLLinkElement,
             input: HTMLInputElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement,
             select: HTMLSelectElement, button: HTMLButtonElement, label: HTMLLabelElement,
             dialog: HTMLDialogElement, datalist: HTMLDataListElement, optgroup: HTMLOptGroupElement
@@ -258,6 +259,22 @@ internal sealed partial class PageScript
           for (const prop of ['name', 'content', 'media']) semanticStringAttribute(HTMLMetaElement, prop);
           semanticStringAttribute(HTMLMetaElement, 'httpEquiv', 'http-equiv');
           semanticStringAttribute(HTMLStyleElement, 'media');
+          semanticBooleanAttribute(HTMLScriptElement, 'async');
+          semanticBooleanAttribute(HTMLScriptElement, 'defer');
+          semanticBooleanAttribute(HTMLScriptElement, 'noModule', 'nomodule');
+          for(const prop of ['type','integrity'])semanticStringAttribute(HTMLScriptElement,prop);
+          semanticProperty(HTMLScriptElement,'crossOrigin',id=>{
+            const value=host.attr(id,'crossorigin');
+            return value===null?null:value.toLowerCase()==='use-credentials'?'use-credentials':'anonymous';
+          },(id,value)=>host.setAttr(id,'crossorigin',value==null?null:semanticString(value)));
+          semanticKeywordAttribute(HTMLScriptElement,'referrerPolicy','referrerpolicy',referrerPolicies,'');
+          semanticProperty(HTMLScriptElement,'src',id=>{
+            const raw=host.attr(id,'src');
+            if(raw===null)return '';
+            return URL.parse(raw,host.environment('base'))?.href??raw;
+          },(id,value)=>host.setAttr(id,'src',semanticString(value)));
+          semanticProperty(HTMLScriptElement,'text',id=>host.text(id),
+            (id,value)=>host.setText(id,semanticString(value)));
           for(const prop of ['rel','media','type','hreflang','as'])semanticStringAttribute(HTMLLinkElement,prop);
           semanticProperty(HTMLLinkElement,'href',id=>{
             const raw=host.attr(id,'href');
@@ -285,7 +302,7 @@ internal sealed partial class PageScript
             HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement, HTMLBRElement, HTMLHRElement,
             HTMLPreElement, HTMLUListElement, HTMLDListElement, HTMLOListElement, HTMLLIElement,
             HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement, HTMLFormElement,
-            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLLinkElement, HTMLInputElement, HTMLTextAreaElement,
+            HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLScriptElement, HTMLLinkElement, HTMLInputElement, HTMLTextAreaElement,
             HTMLSelectElement, HTMLButtonElement, HTMLOptionElement, HTMLLabelElement, HTMLDialogElement,
             HTMLDataListElement, HTMLOptGroupElement]) {
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });

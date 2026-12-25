@@ -44,6 +44,10 @@ internal sealed partial class PageScript
 
     private const string DocumentBindings = """
           const frameViews=new WeakMap();
+          Document.prototype.hasFocus=function(){
+            if(!(this instanceof Document))throw new TypeError('Illegal invocation');
+            return this===doc;
+          };
           Document.prototype.open=function(){
             if(this===doc||this instanceof XMLDocument)
               throw new DOMException('Cannot replace the active page or XML','InvalidStateError');

@@ -196,6 +196,7 @@ internal sealed partial class LayoutTree
             "border-bottom-style" => edges?.Hidden(2) == true ? "hidden" : b > 0 ? "solid" : "none",
             "border-left-style" => edges?.Hidden(3) == true ? "hidden" : l > 0 ? "solid" : "none",
             "filter" => FilterText(id, s.Filter),
+            "backdrop-filter" => FilterText(id, s.BackdropFilter),
             "z-index" => s.Grid?.ZIndex?.ToString(CultureInfo.InvariantCulture) ?? "auto",
             "border-collapse" => s.Collapse ? "collapse" : "separate",
             "border-spacing" => s.SpacingX == s.SpacingY ? Pixels(s.SpacingX) : Pixels(s.SpacingX) + " " + Pixels(s.SpacingY),

@@ -48,8 +48,75 @@ internal sealed partial class PageScript
             }
           }
           Object.assign(globalThis,{BroadcastChannel,navigation:new EventTarget(),visualViewport:new EventTarget()});
-          // Storage is disabled. Publish the failure asynchronously through the
-          // same queue as other page tasks, without opening a database or files.
+          // Storage is private to this page realm. It never opens a database or
+          // file, and fixed entry/character quotas keep script writes bounded.
+          const storageStates=new WeakMap(), storageKey={};
+          const maxStorageEntries=4096, maxStorageChars=1048576;
+          function storageState(receiver){
+            const state=storageStates.get(receiver);
+            if(!state)throw new TypeError('Illegal invocation');
+            return state;
+          }
+          function storagePut(state,key,value){
+            const old=state.entries.get(key);
+            const next=state.characters-(old===undefined?0:key.length+old.length)+key.length+value.length;
+            if(next>maxStorageChars||old===undefined&&state.entries.size>=maxStorageEntries)
+              throw new DOMException('Storage quota exceeded','QuotaExceededError');
+            state.characters=next;state.entries.set(key,value);
+          }
+          class Storage {
+            constructor(key){
+              if(key!==storageKey)throw new TypeError('Illegal constructor');
+              storageStates.set(this,{entries:new Map(),characters:0});
+            }
+            get length(){return storageState(this).entries.size}
+            key(index){
+              const n=Number(index);
+              if(!Number.isFinite(n)||n<0)return null;
+              return Array.from(storageState(this).entries.keys())[Math.trunc(n)]??null;
+            }
+            getItem(key){return storageState(this).entries.get(String(key))??null}
+            setItem(key,value){storagePut(storageState(this),String(key),String(value))}
+            removeItem(key){
+              const state=storageState(this),name=String(key),old=state.entries.get(name);
+              if(old!==undefined){state.entries.delete(name);state.characters-=name.length+old.length}
+            }
+            clear(){const state=storageState(this);state.entries.clear();state.characters=0}
+          }
+          function createStorage(){
+            const target=new Storage(storageKey),state=storageState(target);
+            const store=new Proxy(target,{
+              get(object,key,receiver){
+                if(typeof key==='string'&&!Reflect.has(object,key))return state.entries.get(key);
+                return Reflect.get(object,key,receiver);
+              },
+              set(object,key,value,receiver){
+                if(typeof key==='string'&&!Reflect.has(object,key)){storagePut(state,key,String(value));return true}
+                return Reflect.set(object,key,value,receiver);
+              },
+              deleteProperty(object,key){
+                if(typeof key==='string'&&!Reflect.has(object,key)){
+                  const old=state.entries.get(key);
+                  if(old!==undefined){state.entries.delete(key);state.characters-=key.length+old.length}
+                  return true;
+                }
+                return Reflect.deleteProperty(object,key);
+              },
+              has(object,key){return Reflect.has(object,key)||typeof key==='string'&&state.entries.has(key)},
+              ownKeys(object){return [...Reflect.ownKeys(object),...Array.from(state.entries.keys()).filter(key=>!Reflect.has(object,key))]},
+              getOwnPropertyDescriptor(object,key){
+                const descriptor=Reflect.getOwnPropertyDescriptor(object,key);
+                if(descriptor)return descriptor;
+                if(typeof key==='string'&&state.entries.has(key))return {value:state.entries.get(key),writable:true,enumerable:true,configurable:true};
+              }
+            });
+            storageStates.set(store,state);
+            return store;
+          }
+          const localStorage=createStorage(),sessionStorage=createStorage();
+          Object.assign(globalThis,{Storage,localStorage,sessionStorage});
+          // IndexedDB is intentionally unavailable. Publish a bounded async
+          // failure instead of exposing a host database or filesystem.
           const databaseRequests=new WeakMap();
           class IDBRequest extends EventTarget {
             constructor(){super();throw new TypeError('Illegal constructor')}

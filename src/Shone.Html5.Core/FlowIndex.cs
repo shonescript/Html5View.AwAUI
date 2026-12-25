@@ -7,6 +7,10 @@ namespace Shone.Html5;
 // change updates a logarithmic number of prefix sums, even in a 50,000-row document.
 internal class FlowIndex
 {
+    // Keep hostile or runaway script-generated flows finite while preserving
+    // ordinary long documents. Layout callers treat the cap as a safe extent,
+    // and painting remains clipped to the viewport.
+    internal const float MaxFlowExtent = 16_777_216f;
     internal struct Row
     {
         public int Node;
@@ -115,8 +119,8 @@ internal class FlowIndex
         {
             var row = Rows[i - 1];
             if (row.Inline != null) IncludeOverflow(row.Inline.InkOverflow);
-            float height = row.Height;
-            Total += height;
+            float height = float.IsFinite(row.Height) ? Math.Max(0, row.Height) : 0;
+            Total = Math.Min(MaxFlowExtent, Total + height);
             if (_sums is null) continue;
             _sums[i] += height;
             int parent = i + (i & -i);
@@ -131,7 +135,7 @@ internal class FlowIndex
         if (delta == 0) return;
         row.Height = height;
         Rows[slot] = row;
-        Total += delta;
+        Total = Math.Clamp(Total + delta, 0, MaxFlowExtent);
         if (_sums is null) return;
         for (int i = slot + 1; i <= Rows.Count; i += i & -i) _sums[i] += delta;
     }

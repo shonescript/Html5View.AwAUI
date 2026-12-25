@@ -446,7 +446,11 @@ internal sealed partial class CssCascade
                 continue;
             }
             int nv = value.ToLowerInvariant(valueBuffer);
-            if (nv > 0 && key is "filter") { ParseFilter(valueBuffer[..nv],rank,buffer); continue; }
+            if (nv > 0 && key is "filter" or "backdrop-filter")
+            {
+                ParseFilter(valueBuffer[..nv], rank, buffer, key.SequenceEqual("backdrop-filter") ? Property.BackdropFilter : Property.Filter);
+                continue;
+            }
             if (nv > 0 && key is "mask" or "mask-image") { ParseImage(valueBuffer[..nv],rank,buffer,this,Property.Mask); continue; }
             if (nv > 0 && key is "background" or "background-image")
             {

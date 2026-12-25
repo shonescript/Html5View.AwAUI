@@ -21,6 +21,7 @@ internal sealed partial class CssCascade
     private readonly HashSet<string> _ancestorAttributes = new(StringComparer.OrdinalIgnoreCase);
     private const string Whitespace = " \t\r\n\f";
     private const int MaxInlineLength = 65_536;
+    private const int MaxSheetLength = 2_097_152;
     private const ulong Important = 1UL << 63, Inline = 1UL << 62;
     // Reserve a bit above specificity for encapsulation. A host declaration
     // loses to outer author declarations, except when both are important.
@@ -59,11 +60,14 @@ internal sealed partial class CssCascade
         _host = host;
         _containerStyleAt = containerStyleAt;
         string sheet = scopedSheet ?? dom.StyleText;
-        Require(sheet.Length <= 2_097_152);
+        if (sheet.Length > MaxSheetLength) sheet = sheet[..MaxSheetLength];
         ReadOnlySpan<char> css = WithoutComments(sheet);
         int order = 0;
         Span<Declaration> block = stackalloc Declaration[(int)Property.Count];
-        ParseRules(css, block, ref order);
+        // A pathological selector must not abort layout for the whole document.
+        // Keep rules successfully parsed before the complexity boundary.
+        try { ParseRules(css, block, ref order); }
+        catch (CssComplexityLimitException) { }
     }
 
     // A group shares its compiled parent across every occurrence of &. Only the
@@ -289,10 +293,14 @@ internal sealed partial class CssCascade
         Span<Declaration> winners = stackalloc Declaration[(int)Property.Count];
         winners.Clear();
         VariableWork work = default;
-        int budget = 131_072;
+        // Utility-heavy production stylesheets can require hundreds of
+        // thousands of selector checks for one element. Keep the work bounded
+        // while allowing the stylesheet to degrade only after this larger scan.
+        int budget = 1_048_576;
         if (HostScope is { _hostRules: { } hosts } inner && inner._host == id)
             foreach (var rule in hosts)
             {
+                if (budget <= 0) break;
                 if (!starting && inner._startRules?.Contains((ushort)rule.Rank) == true ||
                     !inner.ConditionsMatch(rule.Rank, id) || !Matches(_dom, rule.Parts, id, ref budget, host: id)) continue;
                 work.Add(rule.Block, rule.Rank | Inner);
@@ -309,17 +317,22 @@ internal sealed partial class CssCascade
                 if (lookup.TryGetValue(classes[range], out rules)) Match(rules, id, winners, ref work, ref budget, starting);
         }
         foreach (var (name, bucket) in _attributes)
+        {
+            if (budget <= 0) break;
             if (_dom.Attribute(id, name) != null) Match(bucket, id, winners, ref work, ref budget, starting);
+        }
         if (_dom.Attribute(id, "style") is { Length: > 0 } inline)
         {
-            Require(inline.Length <= MaxInlineLength);
-            if (inline != _lastInline)
+            if (inline.Length <= MaxInlineLength && inline != _lastInline)
             {
                 _inlineCount = Prepare(WithoutComments(inline), _inlineBuffer, out _inlineVariables, inline: true);
                 _lastInline = inline;
             }
-            Apply(_inlineBuffer.AsSpan(0, _inlineCount), Inline, winners);
-            if (_inlineVariables != null) work.Add(_inlineVariables, Inline);
+            if (inline.Length <= MaxInlineLength)
+            {
+                Apply(_inlineBuffer.AsSpan(0, _inlineCount), Inline, winners);
+                if (_inlineVariables != null) work.Add(_inlineVariables, Inline);
+            }
         }
         if (starting)
         {
@@ -415,6 +428,7 @@ internal sealed partial class CssCascade
     {
         foreach (var rule in rules)
         {
+            if (budget <= 0) break;
             if (rule.Target != PseudoTarget.None || !starting && _startRules?.Contains((ushort)rule.Rank) == true || !ConditionsMatch(rule.Rank, id)) continue;
             if (!Matches(_dom, rule.Parts, id, ref budget, host: _host)) continue;
             Apply(rule.Values, rule.Rank, winners);
@@ -448,42 +462,50 @@ internal sealed partial class CssCascade
 
     private static bool Matches(DomTree dom, Part[] parts, int id, ref int budget, int start = 0, int anchor = -1, int host = -1)
     {
-        uint active = 1u << start;
-        while (active != 0 && dom.IsElement(id))
+        try
         {
-            uint next = 0;
-            for (; active != 0; active &= active - 1)
+            uint active = 1u << start;
+            while (active != 0 && dom.IsElement(id))
             {
-                Require(--budget >= 0);
-                int index = BitOperations.TrailingZeroCount(active);
-                var part = parts[index];
-                if (id == host && !IsHostPart(part)) continue;
-                if (!part.Direct) next |= 1u << index;
-                if (IsHostPart(part) && id != host) continue;
-                if (part.Tag != null && !dom.MatchesType(id, part.Tag)) continue;
-                if (!TestAttributes(dom, part.Tests, id, ref budget, anchor)) continue;
-                if (index + 1 == parts.Length) return true;
-                if (parts[index + 1].Adjacent)
+                uint next = 0;
+                for (; active != 0; active &= active - 1)
                 {
-                    int previous = ElementSibling(dom, id, true, ref budget);
-                    while (previous >= 0)
+                    Require(--budget >= 0);
+                    int index = BitOperations.TrailingZeroCount(active);
+                    var part = parts[index];
+                    if (id == host && !IsHostPart(part)) continue;
+                    if (!part.Direct) next |= 1u << index;
+                    if (IsHostPart(part) && id != host) continue;
+                    if (part.Tag != null && !dom.MatchesType(id, part.Tag)) continue;
+                    if (!TestAttributes(dom, part.Tests, id, ref budget, anchor)) continue;
+                    if (index + 1 == parts.Length) return true;
+                    if (parts[index + 1].Adjacent)
                     {
-                        if (Matches(dom, parts, previous, ref budget, index + 1, anchor, host)) return true;
-                        if (!parts[index + 1].General) break;
-                        previous = ElementSibling(dom, previous, true, ref budget);
+                        int previous = ElementSibling(dom, id, true, ref budget);
+                        while (previous >= 0)
+                        {
+                            if (Matches(dom, parts, previous, ref budget, index + 1, anchor, host)) return true;
+                            if (!parts[index + 1].General) break;
+                            previous = ElementSibling(dom, previous, true, ref budget);
+                        }
                     }
+                    else next |= 1u << (index + 1);
                 }
-                else next |= 1u << (index + 1);
+                active = next;
+                if (id == host) break;
+                if (active != 0)
+                {
+                    id = dom.Parent(id);
+                    if (host >= 0 && dom.ShadowHost(id) == host) id = host;
+                }
             }
-            active = next;
-            if (id == host) break;
-            if (active != 0)
-            {
-                id = dom.Parent(id);
-                if (host >= 0 && dom.ShadowHost(id) == host) id = host;
-            }
+            return false;
         }
-        return false;
+        catch (CssComplexityLimitException)
+        {
+            budget = 0;
+            return false;
+        }
     }
 
     private static bool RelativeMatch(DomTree dom, Part[] parts, int anchor, ref int budget)
@@ -815,8 +837,10 @@ internal sealed partial class CssCascade
         return true;
     }
 
+    internal sealed class CssComplexityLimitException : Exception { }
+
     private static void Require(bool withinLimit)
     {
-        if (!withinLimit) throw new InvalidOperationException("CSS complexity limit exceeded.");
+        if (!withinLimit) throw new CssComplexityLimitException();
     }
 }

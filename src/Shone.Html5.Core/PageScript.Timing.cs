@@ -44,6 +44,10 @@ internal sealed partial class PageScript
             timings=timings.filter(t=>t.entryType!==type||name!==undefined&&t.name!==name);
           }
           class Performance extends EventTarget {
+            get timeOrigin(){timingReceiver(this);return performanceOrigin}
+            get navigationStart(){timingReceiver(this);return performanceOrigin}
+            get timing(){timingReceiver(this);return pageTiming}
+            get navigation(){timingReceiver(this);return pageNavigation}
             now(){timingReceiver(this);return host.elapsed()}
             mark(name,options={}){
               timingReceiver(this);
@@ -79,6 +83,15 @@ internal sealed partial class PageScript
             clearMarks(name){clearTime(this,name,'mark')}
             clearMeasures(name){clearTime(this,name,'measure')}
           }
+          const performanceOrigin=Date.now()-host.elapsed();
+          const pageTiming=Object.freeze({
+            navigationStart:performanceOrigin,fetchStart:performanceOrigin,
+            unloadEventStart:0,unloadEventEnd:0,redirectStart:0,redirectEnd:0,
+            domainLookupStart:0,domainLookupEnd:0,connectStart:0,connectEnd:0,secureConnectionStart:0,
+            requestStart:0,responseStart:0,responseEnd:0,domLoading:0,domInteractive:0,
+            domContentLoadedEventStart:0,domContentLoadedEventEnd:0,domComplete:0,loadEventStart:0,loadEventEnd:0
+          });
+          const pageNavigation=Object.freeze({type:0,redirectCount:0});
           const pagePerformance=new Performance();
           Object.assign(globalThis,{Performance,performance:pagePerformance});
         """;

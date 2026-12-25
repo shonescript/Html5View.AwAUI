@@ -7,7 +7,7 @@ internal sealed partial class LayoutTree
 {
     private static BoxPosition Position(in BoxStyle style) => style.Flow?.Position ?? BoxPosition.Static;
     private static bool PositionedContainer(in BoxStyle style) => Position(style) != BoxPosition.Static ||
-        style.HasTransform || style.Motion?.Path != null || style.Filter != null;
+        style.HasTransform || style.Motion?.Path != null || style.Filter != null || style.BackdropFilter != null;
     private static bool Floating(in BoxStyle style) => style.Flow is { Float: FloatSide.Left or FloatSide.Right,
         Position: not (BoxPosition.Absolute or BoxPosition.Fixed) };
 
@@ -30,7 +30,7 @@ internal sealed partial class LayoutTree
 
     private static long Layer(in BoxStyle s) => Position(s) != BoxPosition.Static
         ? s.Grid?.ZIndex is < 0 and int z ? z : 3L + (s.Grid?.ZIndex ?? 0)
-        : s.HasTransform || s.Motion?.Path != null || s.Filter != null || s.ClipPath != null || s.Mask != null || s.Opacity < 1 ? 3 :
+        : s.HasTransform || s.Motion?.Path != null || s.Filter != null || s.BackdropFilter != null || s.ClipPath != null || s.Mask != null || s.Opacity < 1 ? 3 :
             Floating(s) ? 1 : 0;
 
     private float ShrinkToFit(int id, float available)

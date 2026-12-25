@@ -63,7 +63,8 @@ internal sealed partial class PageScript
 
     internal void DeliverFetchCompletions()
     {
-        if (_fetchCompletions.Count == 0 || _engine == null) return;
+        if (_engine == null || _fetchCompletions.Count == 0 && _dynamicModuleCompletions.IsEmpty &&
+            _dynamicModuleCancellations.IsEmpty) return;
         int count = _fetchCompletions.Count;
         var engine = Enter();
         try
@@ -93,12 +94,14 @@ internal sealed partial class PageScript
                 Checkpoint(engine);
                 if (Stopwatch.GetElapsedTime(_start) >= TaskSlice) break;
             }
+            DeliverDynamicModuleCompletions(engine);
             ReportErrors("fetch");
         }
         finally
         {
             Exit(engine);
-            if (_fetchCompletions.Count != 0) _requestFrame?.Invoke();
+            if (_fetchCompletions.Count != 0 || !_dynamicModuleCompletions.IsEmpty || !_dynamicModuleCancellations.IsEmpty)
+                _requestFrame?.Invoke();
         }
     }
 
@@ -456,7 +459,7 @@ internal sealed partial class PageScript
           class XMLHttpRequest extends EventTarget {
             constructor(){
               super();
-              this._state=0;this._responseType='';this._sent=false;this._clearResponse();
+              this._state=0;this._responseType='';this._sent=false;this._withCredentials=false;this._clearResponse();
             }
             get readyState(){return this._state}
             get status(){return this._status}
@@ -491,10 +494,10 @@ internal sealed partial class PageScript
                 c.abort();this._finish(c,'timeout');
               },Math.max(0,this.timeout-(host.now()-this._started)),[]);
             }
-            get withCredentials(){return false}
+            get withCredentials(){return this._withCredentials}
             set withCredentials(value){
               if(this.readyState>1||this._sent)throw new DOMException('Request already started','InvalidStateError');
-              if(value)throw new TypeError('XHR credentials are unsupported');
+              this._withCredentials=!!value;
             }
             _clearResponse(){
               this._status=0;this._statusText='';this._responseURL='';
@@ -534,7 +537,8 @@ internal sealed partial class PageScript
               this._started=host.now();this._armTimeout();this._sent=true;
               this.dispatchEvent(new ProgressEvent('loadstart'));
               if(!this._active(c))return;
-              fetch(this._url,{method:this._method,body,headers:this._headers,signal:c.signal})
+              fetch(this._url,{method:this._method,body,headers:this._headers,signal:c.signal,
+                credentials:this._withCredentials?'include':'same-origin'})
                 .then(response=>this._receive(c,response))
                 .catch(error=>this._finish(c,error?.name==='AbortError'?'abort':'error'));
             }

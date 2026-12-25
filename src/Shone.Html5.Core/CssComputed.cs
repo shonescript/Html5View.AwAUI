@@ -213,6 +213,8 @@ internal sealed partial class CssCascade
                 values[(int)Property.Mask].Number > 0 ? _gradients[(int)values[(int)Property.Mask].Number-1] : null,
             Filter = values[(int)Property.Filter].Unit == Unit.Inherit ? parent.Filter :
                 values[(int)Property.Filter].Number > 0 ? _filters[(int)values[(int)Property.Filter].Number-1] : null,
+            BackdropFilter = values[(int)Property.BackdropFilter].Unit == Unit.Inherit ? parent.BackdropFilter :
+                values[(int)Property.BackdropFilter].Number > 0 ? _filters[(int)values[(int)Property.BackdropFilter].Number-1] : null,
             Image = values[(int)Property.Image].Unit == Unit.Inherit ? parent.Image :
                 values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
             Backdrop = ComputeBackdrop(values,parent.Backdrop),

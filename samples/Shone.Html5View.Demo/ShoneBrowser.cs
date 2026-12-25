@@ -106,7 +106,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
             if (address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0)
                 throw new InvalidOperationException("Navigation scheme or credentials rejected.");
             using var request = new HttpRequestMessage(HttpMethod.Get, address);
-            request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+            request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8");
             request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
             request.Headers.TryAddWithoutValidation("User-Agent", HtmlDocument.DefaultUserAgent);
             AddCookieHeader(request, cookies, address);

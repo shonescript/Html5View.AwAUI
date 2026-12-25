@@ -403,6 +403,7 @@ internal sealed partial class LayoutTree
                 {
                     ref readonly var parent = ref _boxes[i];
                     if (_usesFilters && parent.Style.Filter is { } filter) bounds = filter.Inflate(bounds);
+                    if (_usesFilters && parent.Style.BackdropFilter is { } backdropFilter) bounds = backdropFilter.Inflate(bounds);
                     if (parent.Style.MatrixRequired) bounds = bounds.TransformBounds(LocalMatrix(i, Bounds(i)));
                     if (i == _documentRoot || parent.Style.Fixed || parent.Owner == i) break;
                 }
@@ -474,7 +475,7 @@ internal sealed partial class LayoutTree
         ClipPath = null, Motion = null, Radius = default,
         Fit = default, Placement = default, ImportantOpacity = false, ImportantTransform = false, HasTransform = false,
         OutlineWidth = 0, OutlineOffset = 0, OutlineStyle = default, OutlineColor = default, DecorationColor = default, DecorationStyle = default, TextShadow = default,
-        Invisible = false, IgnorePointer = false, Foreground = default, Background = default, Image = null, Backdrop = null, Mask = null, Filter = null, Animation = null, Decoration = default, Shadow = default, Opacity = 1,
+        Invisible = false, IgnorePointer = false, Foreground = default, Background = default, Image = null, Backdrop = null, Mask = null, Filter = null, BackdropFilter = null, Animation = null, Decoration = default, Shadow = default, Opacity = 1,
         Transform = default, TransformOrigin = default, Transitions = null, OverflowX = default, OverflowY = default
     };
 
@@ -505,7 +506,7 @@ internal sealed partial class LayoutTree
             ? cascadeForNode.StartingStyle(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle()) : before;
         after = TransitionStyle(id, source, after, entering && source.Display != BoxDisplay.None);
         after = ApplyWebEffect(id, after);
-        _usesFilters |= after.Filter != null;
+        _usesFilters |= after.Filter != null || after.BackdropFilter != null;
         descend |= variablesChanged;
         if (descend && _dom.IsSvg(id) && _vectors.Remove(id)) ChangedPixels(id);
         if (box.Measured && after.Flow?.Edges is { } edges)
@@ -618,6 +619,7 @@ internal sealed partial class LayoutTree
             before.MarginLeft != after.MarginLeft || before.MarginRight != after.MarginRight ||
             before.BorderBox != after.BorderBox || before.MinWidthSize != after.MinWidthSize || before.MaxWidthSize != after.MaxWidthSize);
         bool cascade = descend || reanchor || before.Backdrop!=after.Backdrop && cascadeForNode.InheritsBackground ||
+            before.BackdropFilter != after.BackdropFilter ||
             before.OverflowX != after.OverflowX || before.OverflowY != after.OverflowY ||
             IsGrid(before.Display) != IsGrid(after.Display) || IsFlex(before.Display) != IsFlex(after.Display) ||
             before.Flow != after.Flow && _css.FlowMayInherit ||
@@ -646,6 +648,7 @@ internal sealed partial class LayoutTree
         _pseudoTextWork = 0;
         if (synchronous) _barriers++;
         _flowWork = 8_000_000;
+        _floatWork = 1_000_000;
         _columnHeightEdit = -1;
         if (_boxes.Length < _dom.Count) _boxes.Grow(_dom.Count);
         // A blocking script can read geometry before <body> has been parsed.
@@ -777,6 +780,7 @@ internal sealed partial class LayoutTree
 
     private static float Overflow(in Box b) => TransformOverflow(b) + EffectOverflow(b.Style) +
         (b.Style.Filter is { } filter ? Math.Max(0,filter.Inflate(b.Local).Height-b.Local.Height) : 0) +
+        (b.Style.BackdropFilter is { } backdropFilter ? Math.Max(0,backdropFilter.Inflate(b.Local).Height-b.Local.Height) : 0) +
         Math.Abs(b.Style.TranslateY + b.Style.TranslateYFraction * b.Local.Height) + Math.Abs(Math.Min(0, b.Style.MarginTop)) +
         Math.Abs(Math.Min(0, b.Style.MarginBottom)) + (b.Style.Clip ? 0 : b.Flow is null ? b.DeferredExtent :
             b.Flow.Overhang + Math.Max(0, b.Flow.Total - b.Local.Height + b.Style.PaddingTop));

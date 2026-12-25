@@ -93,7 +93,7 @@ internal sealed partial class CssCascade
         string? winner = null;
         ulong winningRank = 0;
         bool found = false;
-        int budget = 131_072;
+        int budget = 1_048_576;
         Consider(_pseudoUniversal);
         if (_pseudoTags.TryGetValue(_dom.Tag(id), out var rules)) Consider(rules);
         if (_dom.Attribute(id, "id") is { } key && _pseudoIds.TryGetValue(key, out rules)) Consider(rules);

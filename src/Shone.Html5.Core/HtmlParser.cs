@@ -828,6 +828,16 @@ internal sealed partial class DomTree
                 if (_styles.Length != 0) _styles.Append('\n');
                 tree.AppendSheet(_styles, id, text);
             }
+            else if (tag == "script" && closed && tree.Attribute(id, "src") == null &&
+                string.Equals(tree.Attribute(id, "type")?.Trim(), "importmap", StringComparison.OrdinalIgnoreCase))
+            {
+                // Import maps are inert JSON metadata. Keep only bounded inline maps
+                // and install them before module scripts are evaluated.
+                int mapBytes = Encoding.UTF8.GetByteCount(text);
+                int usedBytes = tree.InlineImportMaps?.Sum(static item => Encoding.UTF8.GetByteCount(item)) ?? 0;
+                if ((tree.InlineImportMaps?.Count ?? 0) < 16 && text.Length <= 262_144 && mapBytes <= 524_288 - usedBytes)
+                    (tree.InlineImportMaps ??= []).Add(text);
+            }
             else if (tag == "script" && closed && tree.Attribute(id, "src") != null &&
                 string.Equals(tree.Attribute(id, "type")?.Trim(), "module", StringComparison.OrdinalIgnoreCase))
             {

@@ -193,13 +193,22 @@ SiteCompare 节点/高度为引擎内建 DOM 数与内容高度；WebView2 为 `
 
 本节记录 2026-12-25 的代码改动，不代表网站复测通过。按本轮要求，当前阶段只做 Release 编译检查，真实网站和回归集成结果留待修复收尾统一验证。
 
-- J1 将 Jaunt 单脚本编译上限由 128 KiB 提至有界 1 MiB，并相应提高 AST 节点预算。编译超时、执行量、嵌套和内存限制仍保留。
+- J1 将 Jaunt 页面脚本编译上限提至有界 8 MiB、AST 节点 4,194,304、嵌套 512，并同步提高执行、栈和跟踪分配预算。编译超时、单页硬上限和宿主取消仍保留。
 - J2/J3/D1 增加宿主可配置的 `document.cookie`、`document.referrer`，Cookie 写入交给宿主策略处理，`navigator.cookieEnabled` 反映宿主设置。表单代理原型显式绑定 `HTMLFormElement.prototype`。
-- J4 增加外链经典脚本请求，支持解析阻塞、`async`、`defer`、协议相对地址、`crossorigin`、`referrerpolicy`、请求取消和过期结果检查。外链 ES module/import graph 尚未完成。
+- J4 增加外链经典脚本请求，支持解析阻塞、`async`、`defer`、协议相对地址、`crossorigin`、`referrerpolicy`、请求取消和过期结果检查。外链 ES module/import graph、动态 `import()` 和有界 import maps 已接入。
 - J5 脚本异常及未处理 Promise 拒绝改为可选上报，不再默认中止后续文档解析。异常诊断回调自身抛错也不会打断解析。
 - J6 Demo 外部导航现设置最终文档地址和 referrer。Demo 宿主接入有界请求管线、有限重定向、Cookie 容器、UA、CORS 预检与响应校验、外链脚本、样式、图片和字体请求，以及按 BOM、HTTP charset、meta charset 解码。
 - C1/M2 的引擎资源入口已有宿主消费者。站点实际样式、图片和字体显示仍需真实运行确认。C2 `backdrop-filter` 仍未实现。C3 字体解码当前接受 SFNT/OTF，WOFF/WOFF2 仍不支持。
 - M1 原报告所写的“栅格解码仅 PNG”与当前代码不符。现有 `HtmlDocument.Raster.cs` 已使用锁定的 `Sdcb.SimdCodecs.*` 解码 JPEG、GIF 和 WebP，PNG 也已支持。本轮补通的是 Demo 资源请求，不声称 AVIF 或所有站点资源均可显示。
 - N1/N3/N4 在 Demo 层增加手动有界重定向、Cookie 容器和响应编码识别。N2 的默认 UA 与 Cookie 支持已补充，但反机器人策略和站点 HTTP 403 仍由对端决定。HTTP 错误响应正文会继续交给文档渲染路径。
+
+## 8. 二轮反馈后的修复批次（编译阶段）
+
+本批次将二轮截图中的致命预算和宿主缺口纳入修复队列。当前只完成 Release 编译验证，未把历史截图数据改写为复测结论。
+
+- JS 采用有界 8 MiB 源码、4,194,304 AST 节点、512 层可捕获调用栈、20M 指令和 768 MiB realm 跟踪分配上限。超限仍会隔离脚本执行，页面生命周期保持可回收。
+- CSS 选择器匹配和查询预算提升到 1,048,576，变量环境提升到 2,048 项，float exclusion 保留独立预算和安全降级。`backdrop-filter` 已加入 v0.8 批准的有界层路径，AwAUI 无场景采样时退化为元素层滤镜。
+- LiveHost 已接入脚本导航、可信导航文档替换、并发统计原子汇总和不再声明未实现的 AVIF 响应格式。import maps 支持有界 `imports`、`scopes`、最长前缀和 `null` 阻断。
+- WOFF1 解码、XHR `withCredentials`、Storage、传统 performance timing、`Document.hasFocus()` 和 `HTMLScriptElement` 均已接入。WOFF2、AVIF、WebGL、wasm、Intl 仍分别按能力边界处理或未验证。
 
 当前验证只有全解决方案 Release 编译通过，0 警告、0 错误。SiteCompare 仍是静态 HTML 对照工具，其旧报告不能作为以上改动的复验结果。

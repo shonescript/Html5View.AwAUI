@@ -189,11 +189,11 @@ internal sealed partial class LayoutTree
             var next = ApplyWebEffect(id, playback.Sample(timestamp));
             if (!playback.Done) _playing++;
             bool geometry = next.Transform != style.Transform || next.HasTransform != style.HasTransform ||
-                !Equals(next.Filter, style.Filter) || next.Motion != style.Motion;
+                !Equals(next.Filter, style.Filter) || !Equals(next.BackdropFilter, style.BackdropFilter) || next.Motion != style.Motion;
             if (!geometry && next.Opacity == style.Opacity && next.ClipPath == style.ClipPath) continue;
-            _usesFilters |= next.Filter != null;
+            _usesFilters |= next.Filter != null || next.BackdropFilter != null;
             style = style with { Opacity = next.Opacity, Transform = next.Transform, HasTransform = next.HasTransform,
-                Filter = next.Filter, ClipPath = next.ClipPath, Motion = next.Motion };
+                Filter = next.Filter, BackdropFilter = next.BackdropFilter, ClipPath = next.ClipPath, Motion = next.Motion };
             EffectDamage(id, geometry);
             changed = true;
         }

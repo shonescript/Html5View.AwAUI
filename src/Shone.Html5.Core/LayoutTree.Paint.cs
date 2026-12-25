@@ -544,13 +544,19 @@ internal sealed partial class LayoutTree
         if (output.IsEmpty || !output.IsFinite) return;
         clip = FilterInput(s.Filter, output);
         if (!clip.IsFinite || clip.IsEmpty) return;
-        bool layer = s.Opacity < 1 || mask || s.Filter != null;
+        bool backdropLayer = s.BackdropFilter != null;
+        bool layer = s.Opacity < 1 || mask || s.Filter != null || backdropLayer;
         if (layer)
         {
             if (!s.Invisible && !mask && s.Filter == null && PaintFlatOpacity(dc, id, rect)) return;
             _paintedBottom = float.PositiveInfinity;
             Flush(dc);
             dc.PushLayer(new LayerOptions(s.Opacity, BlendMode.SrcOver, mask ? output : clip, mask ? null : s.Filter));
+            // AwAUI's public DrawingContext cannot read back the already
+            // composited scene. Keep backdrop-filter on a bounded layer so it
+            // still has a deterministic visual effect, and degrade safely to
+            // the element layer when a backend does not support sampling.
+            if (backdropLayer) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, clip, s.BackdropFilter));
             if (mask && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, clip, s.Filter));
         }
         if (!s.Invisible)
@@ -632,6 +638,7 @@ internal sealed partial class LayoutTree
                 if (s.Filter != null) dc.PopLayer();
                 dc.FillRect(rect, new Paint(s.Mask!.BrushFor(rect), BlendMode.DstIn));
             }
+            if (backdropLayer) dc.PopLayer();
             dc.PopLayer();
         }
     }

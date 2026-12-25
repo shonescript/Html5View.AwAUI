@@ -18,7 +18,7 @@ internal sealed partial class CssCascade
         BreakBefore, BreakAfter, BreakInside, MinWidth, MinHeight, MaxWidth, MaxHeight,
         TransitionProperty, TransitionDuration, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderStyle, BorderColor, BoxShadow,
         Image, AnimationName, AnimationDuration, AnimationIterations, AnimationFill,
-        AnimationDelay, AnimationDirection, AnimationTiming, AnimationPlay, Filter, Mask, Fit, ObjectPosition,
+        AnimationDelay, AnimationDirection, AnimationTiming, AnimationPlay, Filter, BackdropFilter, Mask, Fit, ObjectPosition,
         TransformOrigin, Translate, Rotate, Scale, TransitionDelay, TransitionTiming, TextShadow, DecorationColor,
         OutlineColor, OutlineWidth, OutlineStyle, BorderRightColor, BorderBottomColor, BorderLeftColor, ClipPath,
         BackgroundX, BackgroundY, BackgroundRepeat, BackgroundSize, BorderRightStyle, BorderBottomStyle, BorderLeftStyle,

@@ -1,3 +1,7 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Threading;
+using System.Text.Json;
 using Jaunt;
 
 namespace Shone.Html5;
@@ -5,28 +9,114 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     private readonly JsDictionaryModuleResolver? _modules;
+    private readonly Dictionary<string, ExternalModuleSource> _externalModules = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, JsModule> _compiledExternalModules = new(StringComparer.Ordinal);
     private readonly IJsModuleResolver? _moduleResolver;
     private readonly HashSet<string> _openModules = [];
     private readonly Dictionary<string, List<Action<Exception?>>> _moduleCompletions = new(StringComparer.Ordinal);
     private JsFunction? _importInline;
+    private readonly Dictionary<string, string?> _importMapImports = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<string, string?>> _importMapScopes = new(StringComparer.Ordinal);
+    private Uri? _importMapBase;
 
-    private sealed class PageModuleResolver(JsDictionaryModuleResolver modules) : IJsModuleResolver
+    internal sealed record ExternalModuleSource(string Id, byte[] Bytes, string Source);
+    internal static string ModuleCacheKey(string id, string? type) => id + "\0" + (type ?? "");
+
+    private sealed record DynamicModuleNode(Uri Address, Uri Referrer, string? Type, bool Root);
+
+    private sealed class DynamicModuleGraph(
+        string specifier, JsDynamicImportPhase phase, Action<JsModuleSource?, Exception?> complete)
+    {
+        internal readonly string Specifier = specifier;
+        internal readonly JsDynamicImportPhase Phase = phase;
+        internal readonly Action<JsModuleSource?, Exception?> Complete = complete;
+        internal readonly Queue<DynamicModuleNode> Pending = [];
+        internal readonly HashSet<string> Discovered = new(StringComparer.Ordinal);
+        internal DynamicModuleNode? CurrentNode;
+        internal JsModuleSource? RootSource;
+        internal HtmlHostRequestToken? Token;
+        internal CancellationTokenRegistration CancellationRegistration;
+        internal long Generation;
+        internal long Bytes;
+        internal int ModuleCount;
+        internal int CancellationQueued;
+        internal volatile bool IsCompleted;
+    }
+
+    private readonly HashSet<DynamicModuleGraph> _dynamicModuleGraphs = [];
+    private readonly ConcurrentQueue<(DynamicModuleGraph Graph, long Generation,
+        HtmlHostResponse? Response, Exception? Error)> _dynamicModuleCompletions = new();
+    private readonly ConcurrentQueue<DynamicModuleGraph> _dynamicModuleCancellations = new();
+    private readonly HashSet<string> _dynamicModuleCacheKeys = new(StringComparer.Ordinal);
+    private long _dynamicModuleCacheBytes;
+    private const int MaxDynamicModuleGraphs = 16;
+    private const int MaxDynamicModulesPerGraph = 64;
+    private const int MaxDynamicModuleBytesPerGraph = 8 * 1024 * 1024;
+    private const int MaxDynamicModulesPerPage = 128;
+    private const int MaxDynamicModuleCacheBytesPerPage = 32 * 1024 * 1024;
+
+    private sealed class PageModuleResolver(PageScript page) : IJsDynamicModuleResolver
     {
         public JsModuleSource? Resolve(string specifier, string? referrerId)
         {
-            if (TryExternalModuleId(specifier, referrerId, out string id)) return modules.Resolve(id, null);
-            return modules.Resolve(specifier, referrerId);
+            return Resolve(specifier, referrerId, EmptyAttributes);
         }
 
         public JsModuleSource? Resolve(string specifier, string? referrerId,
             IReadOnlyDictionary<string, string> attributes)
         {
-            // Jaunt's dictionary resolver currently exposes the two-argument
-            // overload. Import attributes are accepted by the page resolver so
-            // the engine can use the common resolver contract, but do not alter
-            // module lookup here.
-            if (TryExternalModuleId(specifier, referrerId, out string id)) return modules.Resolve(id, null);
-            return modules.Resolve(specifier, referrerId);
+            if (page.TryResolveImportMap(specifier, referrerId, out string? mapped, out bool blocked))
+            {
+                if (blocked) return null;
+                specifier = mapped!;
+            }
+            if (TryExternalModuleId(specifier, referrerId, out string id))
+            {
+                string? type = null;
+                if (attributes.TryGetValue("type", out string? requestedType)) type = requestedType;
+                string cacheKey = ModuleCacheKey(id, type);
+                if (!page._externalModules.TryGetValue(cacheKey, out var external))
+                    return page._modules!.Resolve(specifier, referrerId);
+                string canonicalKey = ModuleCacheKey(external.Id, type);
+                if (!page._compiledExternalModules.TryGetValue(canonicalKey, out JsModule? typed))
+                {
+                    var options = ExternalOptions(external.Id);
+                    typed = type switch
+                    {
+                        "json" => JsCompiler.CompileJsonModule(DecodeUtf8(external.Bytes), options),
+                        "text" => JsCompiler.CreateTextModule(DecodeUtf8(external.Bytes), options),
+                        "bytes" => JsCompiler.CreateBytesModule(external.Bytes, options),
+                        not null => JsCompiler.CreateTextModule("", options),
+                        _ => JsCompiler.CompileModule(external.Source, options)
+                    };
+                    if (page._compiledExternalModules.Count < 128) page._compiledExternalModules[canonicalKey] = typed;
+                }
+                return new(type is null ? external.Id : external.Id + "#" + type, typed);
+            }
+            return page._modules!.Resolve(specifier, referrerId);
+        }
+
+        public void ResolveDynamicImport(string specifier, string? referrerId,
+            IReadOnlyDictionary<string, string> attributes, JsDynamicImportPhase phase,
+            CancellationToken cancellationToken, Action<JsModuleSource?, Exception?> complete) =>
+            page.StartDynamicModuleGraph(specifier, referrerId, attributes, phase, cancellationToken, complete);
+
+        private static readonly IReadOnlyDictionary<string, string> EmptyAttributes =
+            new Dictionary<string, string>(StringComparer.Ordinal);
+
+        private static JsCompileOptions ExternalOptions(string id) => new()
+        {
+            SourceName = id,
+            MaxSourceLength = CompileOptions.MaxSourceLength,
+            MaxNestingDepth = CompileOptions.MaxNestingDepth,
+            MaxNodes = CompileOptions.MaxNodes,
+            Timeout = Deadline
+        };
+
+        private static string DecodeUtf8(ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.StartsWith(new byte[] { 0xef, 0xbb, 0xbf })) bytes = bytes[3..];
+            return System.Text.Encoding.UTF8.GetString(bytes);
         }
 
         private static bool TryExternalModuleId(string specifier, string? referrerId, out string id)
@@ -47,11 +137,118 @@ internal sealed partial class PageScript
         }
     }
 
-    internal IReadOnlyList<string> RegisterExternalModule(string id, string source)
+    private void InitializeImportMaps(IReadOnlyList<string>? maps)
+    {
+        if (maps is null || maps.Count == 0) return;
+        string baseText = _environment?.Invoke("base") ?? "";
+        if (!Uri.TryCreate(baseText, UriKind.Absolute, out Uri? mapBase) ||
+            mapBase.Scheme is not ("http" or "https")) _importMapBase = null;
+        else _importMapBase = mapBase;
+        foreach (string source in maps)
+        {
+            if (source.Length > 262_144) continue;
+            try
+            {
+                using JsonDocument json = JsonDocument.Parse(source, new JsonDocumentOptions { MaxDepth = 32 });
+                JsonElement root = json.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                if (root.TryGetProperty("imports", out JsonElement imports) && imports.ValueKind == JsonValueKind.Object)
+                    ReadImportMapEntries(imports, _importMapImports);
+                if (root.TryGetProperty("scopes", out JsonElement scopes) && scopes.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (JsonProperty scope in scopes.EnumerateObject())
+                    {
+                        if (scope.Value.ValueKind != JsonValueKind.Object || scope.Name.Length == 0 || scope.Name.Length > 4096) continue;
+                        string? key = ResolveMapUrl(scope.Name);
+                        if (key == null) continue;
+                        if (!_importMapScopes.TryGetValue(key, out var table)) _importMapScopes[key] = table = new(StringComparer.Ordinal);
+                        ReadImportMapEntries(scope.Value, table);
+                    }
+                }
+            }
+            catch (JsonException) { }
+            catch (InvalidOperationException) { }
+        }
+    }
+
+    private void ReadImportMapEntries(JsonElement objectValue, Dictionary<string, string?> destination)
+    {
+        foreach (JsonProperty property in objectValue.EnumerateObject())
+        {
+            string key = property.Name;
+            if (key.Length == 0 || key.Length > 4096 || key.Any(char.IsControl) || key.Contains('\\')) continue;
+            string? target = property.Value.ValueKind switch
+            {
+                JsonValueKind.Null => null,
+                JsonValueKind.String => property.Value.GetString(),
+                _ => ""
+            };
+            if (target is { Length: 0 or > 4096 } || target?.Any(char.IsControl) == true || target?.Contains('\\') == true) continue;
+            if (target != null && ResolveMapUrl(target) == null) continue;
+            destination[key] = target;
+            if (destination.Count >= 2048) break;
+        }
+    }
+
+    private string? ResolveMapUrl(string raw)
+    {
+        if (_importMapBase == null || raw.Length == 0 || raw.Contains('\\') || HasControlCharacter(raw)) return null;
+        if (!Uri.TryCreate(_importMapBase, raw, out Uri? result) || result.Scheme is not ("http" or "https") ||
+            result.Host.Length == 0 || result.UserInfo.Length != 0 || result.AbsoluteUri.Length > 4096) return null;
+        return result.GetLeftPart(UriPartial.Query);
+    }
+
+    private bool TryResolveImportMap(string specifier, string? referrerId, out string? mapped, out bool blocked)
+    {
+        mapped = null;
+        blocked = false;
+        if (_importMapImports.Count == 0 && _importMapScopes.Count == 0) return false;
+        string referrer = referrerId ?? _importMapBase?.AbsoluteUri ?? "";
+        if (referrer.StartsWith("inline:", StringComparison.Ordinal)) referrer = _importMapBase?.AbsoluteUri ?? referrer;
+        Dictionary<string, string?>? table = null;
+        string? scopeMatch = null;
+        foreach (var entry in _importMapScopes)
+            if (referrer.StartsWith(entry.Key, StringComparison.Ordinal) && (scopeMatch == null || entry.Key.Length > scopeMatch.Length))
+            {
+                scopeMatch = entry.Key;
+                table = entry.Value;
+            }
+        if (!TryImportMapEntry(table, specifier, out string? target) && !TryImportMapEntry(_importMapImports, specifier, out target))
+            return false;
+        if (target == null) { blocked = true; return true; }
+        if (target.Length == 0) { blocked = true; return true; }
+        string? resolved = ResolveMapUrl(target);
+        if (resolved == null) return false;
+        mapped = resolved;
+        return true;
+    }
+
+    private static bool TryImportMapEntry(Dictionary<string, string?>? table, string specifier, out string? target)
+    {
+        target = null;
+        if (table == null) return false;
+        if (table.TryGetValue(specifier, out target)) return true;
+        string? best = null;
+        foreach (string key in table.Keys)
+            if (key.EndsWith('/') && specifier.StartsWith(key, StringComparison.Ordinal) && (best == null || key.Length > best.Length)) best = key;
+        if (best == null) return false;
+        target = table[best];
+        if (target != null && target.EndsWith('/')) target += specifier[best.Length..];
+        return true;
+    }
+
+    internal IReadOnlyList<Jaunt.JsModuleRequest> RegisterExternalModule(string id, ReadOnlyMemory<byte> bytes,
+        string source, string? type = null, string? requestedId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentNullException.ThrowIfNull(source);
-        var module = JsCompiler.CompileModule(source, new JsCompileOptions
+        string cacheKey = ModuleCacheKey(id, type);
+        var external = new ExternalModuleSource(id, bytes.ToArray(), source);
+        _externalModules[cacheKey] = external;
+        if (requestedId is { Length: > 0 } && requestedId != id)
+            _externalModules[ModuleCacheKey(requestedId, type)] = external;
+        if (type != null) return [];
+        JsModule module = JsCompiler.CompileModule(source, new JsCompileOptions
         {
             SourceName = id,
             MaxSourceLength = CompileOptions.MaxSourceLength,
@@ -59,8 +256,326 @@ internal sealed partial class PageScript
             MaxNodes = CompileOptions.MaxNodes,
             Timeout = Deadline
         });
-        _modules!.Add(id, module);
-        return module.RequestedModules;
+        if (_compiledExternalModules.Count < 128) _compiledExternalModules[cacheKey] = module;
+        return module.RequestedModuleRequests;
+    }
+
+    internal void RegisterExternalModuleAlias(string id, string requestedId, string? type)
+    {
+        if (id == requestedId || !_externalModules.TryGetValue(ModuleCacheKey(id, type), out var source)) return;
+        _externalModules[ModuleCacheKey(requestedId, type)] = source;
+    }
+
+    private void StartDynamicModuleGraph(string specifier, string? referrerId,
+        IReadOnlyDictionary<string, string> attributes, JsDynamicImportPhase phase,
+        CancellationToken cancellationToken, Action<JsModuleSource?, Exception?> complete)
+    {
+        CheckOwner();
+        ArgumentNullException.ThrowIfNull(attributes);
+        ArgumentNullException.ThrowIfNull(complete);
+        if (_dynamicModuleGraphs.Count >= MaxDynamicModuleGraphs)
+        {
+            complete(null, new InvalidOperationException("Dynamic module graph limit exceeded."));
+            return;
+        }
+        if (cancellationToken.IsCancellationRequested)
+        {
+            complete(null, new OperationCanceledException("Dynamic module import was cancelled.", cancellationToken));
+            return;
+        }
+        if (!TryResolveDynamicModuleAddress(specifier, referrerId, out Uri address))
+        {
+            complete(null, new InvalidOperationException($"Cannot resolve module '{specifier}'"));
+            return;
+        }
+
+        var copiedAttributes = attributes.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        var graph = new DynamicModuleGraph(specifier, phase, complete);
+        _dynamicModuleGraphs.Add(graph);
+        if (cancellationToken.CanBeCanceled)
+            graph.CancellationRegistration = cancellationToken.Register(static state =>
+            {
+                var (owner, current) = ((PageScript Owner, DynamicModuleGraph Graph))state!;
+                if (Interlocked.Exchange(ref current.CancellationQueued, 1) != 0) return;
+                owner._dynamicModuleCancellations.Enqueue(current);
+                owner._requestFrame?.Invoke();
+            }, (this, graph));
+
+        string? type = copiedAttributes.GetValueOrDefault("type");
+        EnqueueDynamicModule(graph, address, DynamicModuleReferrer(referrerId, address), type, root: true);
+        PumpDynamicModuleGraph(graph);
+    }
+
+    private Uri DynamicModuleReferrer(string? referrerId, Uri fallback)
+    {
+        if (Uri.TryCreate(referrerId, UriKind.Absolute, out var referrer) && referrer.Scheme is "http" or "https")
+            return new Uri(referrer.GetLeftPart(UriPartial.Query));
+        if (_environment?.Invoke("base") is { } baseAddress &&
+            Uri.TryCreate(baseAddress, UriKind.Absolute, out var parsedBase) && parsedBase.Scheme is "http" or "https")
+            return new Uri(parsedBase.GetLeftPart(UriPartial.Query));
+        return fallback;
+    }
+
+    private bool TryResolveDynamicModuleAddress(string specifier, string? referrerId, out Uri address)
+    {
+        address = null!;
+        if (specifier.Length is 0 or > 4096 || HasControlCharacter(specifier) || specifier.Contains('\\')) return false;
+        if (TryResolveImportMap(specifier, referrerId, out string? mapped, out bool blocked))
+        {
+            if (blocked || mapped is null) return false;
+            specifier = mapped;
+        }
+        Uri? basis = Uri.TryCreate(referrerId, UriKind.Absolute, out Uri? referrer) &&
+            referrer.Scheme is "http" or "https" ? referrer : null;
+        if (basis == null && _environment?.Invoke("base") is { } baseAddress &&
+            Uri.TryCreate(baseAddress, UriKind.Absolute, out var parsedBase) && parsedBase.Scheme is "http" or "https")
+            basis = parsedBase;
+        bool absolute = Uri.TryCreate(specifier, UriKind.Absolute, out Uri? requested);
+        bool supported = absolute && requested!.Scheme is "http" or "https" ||
+            specifier.StartsWith("./", StringComparison.Ordinal) || specifier.StartsWith("../", StringComparison.Ordinal) ||
+            specifier.StartsWith('/', StringComparison.Ordinal) || specifier.StartsWith("//", StringComparison.Ordinal);
+        if (!supported) return false;
+        bool valid = absolute
+            ? true
+            : basis != null && Uri.TryCreate(basis, specifier, out requested);
+        if (!valid || requested == null || requested.Scheme is not ("http" or "https") ||
+            requested.Host.Length == 0 || requested.UserInfo.Length != 0 || requested.AbsoluteUri.Length > 4096)
+            return false;
+        address = new Uri(requested.GetLeftPart(UriPartial.Query));
+        return true;
+    }
+
+    private static bool HasControlCharacter(string value)
+    {
+        foreach (char character in value)
+            if (char.IsControl(character)) return true;
+        return false;
+    }
+
+    private void EnqueueDynamicModule(DynamicModuleGraph graph, Uri address, Uri referrer, string? type, bool root = false)
+    {
+        string id = address.GetLeftPart(UriPartial.Query);
+        string key = ModuleCacheKey(id, type);
+        if (!graph.Discovered.Add(key)) return;
+        if (++graph.ModuleCount > MaxDynamicModulesPerGraph)
+            throw new InvalidOperationException("Dynamic module graph module limit exceeded.");
+        graph.Pending.Enqueue(new(address, referrer, type, root));
+    }
+
+    private void PumpDynamicModuleGraph(DynamicModuleGraph graph)
+    {
+        if (graph.IsCompleted || _engine == null) return;
+        try
+        {
+            while (graph.Pending.TryDequeue(out var node))
+            {
+                string requestedId = node.Address.GetLeftPart(UriPartial.Query);
+                string requestedKey = ModuleCacheKey(requestedId, node.Type);
+                if (_externalModules.TryGetValue(requestedKey, out var cached))
+                {
+                    if (cached.Bytes.Length > MaxDynamicModuleBytesPerGraph - graph.Bytes)
+                        throw new InvalidOperationException("Dynamic module graph byte limit exceeded.");
+                    graph.Bytes += cached.Bytes.Length;
+                    RegisterExternalModuleAlias(cached.Id, requestedId, node.Type);
+                    ProcessDynamicModuleSource(graph, node, cached.Id);
+                    continue;
+                }
+                StartDynamicModuleFetch(graph, node);
+                return;
+            }
+            if (graph.RootSource == null)
+                throw new InvalidOperationException($"Cannot find module '{graph.Specifier}'");
+            CompleteDynamicModuleGraph(graph, graph.RootSource, null);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            CompleteDynamicModuleGraph(graph, null, error);
+        }
+    }
+
+    private void StartDynamicModuleFetch(DynamicModuleGraph graph, DynamicModuleNode node)
+    {
+        graph.CurrentNode = node;
+        long generation = Interlocked.Increment(ref graph.Generation);
+        string target = node.Address.GetLeftPart(UriPartial.Query);
+        var headers = new[] { new HtmlHostHeader("Accept", DynamicModuleAccept(node.Type)) };
+        Uri referrer = node.Referrer;
+        var options = new HtmlFetchOptions(false, false, "", "same-origin", CorsMode: true, ReferrerSource: referrer);
+        HtmlHostRequestToken? token = _startFetch?.Invoke("GET", target, default, headers, options, (response, error) =>
+        {
+            if (graph.IsCompleted || Volatile.Read(ref graph.Generation) != generation) return;
+            _dynamicModuleCompletions.Enqueue((graph, generation, response, error));
+            _requestFrame?.Invoke();
+        });
+        if (token == null) throw new InvalidOperationException("No explicit module request handler is configured.");
+        graph.Token = token;
+        if (graph.IsCompleted || Volatile.Read(ref graph.Generation) != generation)
+            _cancelFetch?.Invoke(token);
+    }
+
+    private void DeliverDynamicModuleCompletions(JsEngine engine)
+    {
+        while (_dynamicModuleCancellations.TryDequeue(out var cancelled))
+        {
+            if (cancelled.IsCompleted) continue;
+            Interlocked.Increment(ref cancelled.Generation);
+            if (cancelled.Token is { } token)
+            {
+                cancelled.Token = null;
+                _cancelFetch?.Invoke(token);
+            }
+            CompleteDynamicModuleGraph(cancelled, null,
+                new OperationCanceledException("Dynamic module import was cancelled."));
+            Checkpoint(engine);
+        }
+
+        int count = Math.Min(64, _dynamicModuleCompletions.Count);
+        while (count-- > 0 && _dynamicModuleCompletions.TryDequeue(out var item))
+        {
+            DynamicModuleGraph graph = item.Graph;
+            if (graph.IsCompleted || Volatile.Read(ref graph.Generation) != item.Generation) continue;
+            graph.Token = null;
+            if (item.Error != null || item.Response is not { StatusCode: >= 200 and < 300 } response)
+            {
+                CompleteDynamicModuleGraph(graph, null, item.Error ?? new IOException("Dynamic module request failed."));
+                Checkpoint(engine);
+                continue;
+            }
+            if (response.Body.Length > MaxDynamicModuleBytesPerGraph - graph.Bytes)
+            {
+                CompleteDynamicModuleGraph(graph, null,
+                    new InvalidOperationException("Dynamic module graph byte limit exceeded."));
+                Checkpoint(engine);
+                continue;
+            }
+            graph.Bytes += response.Body.Length;
+            try
+            {
+                DynamicModuleNode node = graph.CurrentNode ??
+                    throw new InvalidOperationException("Dynamic module request lost its graph node.");
+                graph.CurrentNode = null;
+                Uri finalAddress = response.FinalUrl ?? node.Address;
+                string source = DecodeDynamicModuleSource(response.Body.Span);
+                string finalId = finalAddress.GetLeftPart(UriPartial.Query);
+                string requestedId = node.Address.GetLeftPart(UriPartial.Query);
+                ReserveDynamicModuleCache(finalId, requestedId, node.Type, response.Body.Length);
+                IReadOnlyList<JsModuleRequest> dependencies = RegisterExternalModule(finalId, response.Body, source,
+                    node.Type, requestedId);
+                var canonicalNode = new DynamicModuleNode(finalAddress, node.Referrer, node.Type, node.Root);
+                ProcessDynamicModuleSource(graph, canonicalNode, finalId, dependencies);
+                PumpDynamicModuleGraph(graph);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                CompleteDynamicModuleGraph(graph, null, error);
+            }
+            Checkpoint(engine);
+            if (Stopwatch.GetElapsedTime(_start) >= TaskSlice) break;
+        }
+    }
+
+    private void ReserveDynamicModuleCache(string id, string requestedId, string? type, int bytes)
+    {
+        if (_externalModules.ContainsKey(ModuleCacheKey(id, type)) ||
+            _externalModules.ContainsKey(ModuleCacheKey(requestedId, type))) return;
+        string key = ModuleCacheKey(id, type);
+        if (_dynamicModuleCacheKeys.Contains(key)) return;
+        if (_dynamicModuleCacheKeys.Count >= MaxDynamicModulesPerPage ||
+            bytes > MaxDynamicModuleCacheBytesPerPage - _dynamicModuleCacheBytes)
+            throw new InvalidOperationException("Dynamic module page cache limit exceeded.");
+        _dynamicModuleCacheKeys.Add(key);
+        _dynamicModuleCacheBytes += bytes;
+    }
+
+    private void ProcessDynamicModuleSource(DynamicModuleGraph graph, DynamicModuleNode node, string canonicalId,
+        IReadOnlyList<JsModuleRequest>? knownDependencies = null)
+    {
+        string? type = node.Type;
+        var attributes = type == null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal) { ["type"] = type };
+        JsModuleSource source = _moduleResolver!.Resolve(canonicalId, null, attributes) ??
+            throw new InvalidOperationException($"Cannot find module '{canonicalId}'");
+        if (node.Root) graph.RootSource = source;
+        if (graph.Phase == JsDynamicImportPhase.Source || type != null) return;
+        var dependencies = knownDependencies ?? source.Module.RequestedModuleRequests;
+        Uri referrer = Uri.TryCreate(source.Id, UriKind.Absolute, out var address) && address.Scheme is "http" or "https"
+            ? new Uri(address.GetLeftPart(UriPartial.Query))
+            : node.Address;
+        foreach (JsModuleRequest request in dependencies)
+        {
+            if (!TryResolveDynamicModuleAddress(request.Specifier, source.Id, out Uri child))
+                throw new InvalidOperationException($"Cannot resolve module '{request.Specifier}' imported from '{source.Id}'");
+            request.Attributes.TryGetValue("type", out string? dependencyType);
+            EnqueueDynamicModule(graph, child, referrer, dependencyType);
+        }
+    }
+
+    private void CompleteDynamicModuleGraph(DynamicModuleGraph graph, JsModuleSource? source, Exception? error)
+    {
+        if (graph.IsCompleted) return;
+        graph.IsCompleted = true;
+        graph.Token = null;
+        graph.CancellationRegistration.Dispose();
+        _dynamicModuleGraphs.Remove(graph);
+        try { graph.Complete(source, error); }
+        catch (Exception callbackError) when (callbackError is not OutOfMemoryException) { _reported ??= callbackError; }
+    }
+
+    private static string DynamicModuleAccept(string? type) => type switch
+    {
+        "json" => "application/json, */*;q=0.8",
+        "text" => "text/plain, */*;q=0.8",
+        "bytes" => "application/octet-stream, */*;q=0.8",
+        _ => "text/javascript, application/javascript, */*;q=0.8"
+    };
+
+    private static string DecodeDynamicModuleSource(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf)
+            return System.Text.Encoding.UTF8.GetString(bytes[3..]);
+        if (bytes.Length >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe)
+            return System.Text.Encoding.Unicode.GetString(bytes[2..]);
+        if (bytes.Length >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff)
+            return System.Text.Encoding.BigEndianUnicode.GetString(bytes[2..]);
+        return System.Text.Encoding.UTF8.GetString(bytes);
+    }
+
+    internal void DisposeDynamicModuleGraphs()
+    {
+        foreach (DynamicModuleGraph graph in _dynamicModuleGraphs.ToArray())
+        {
+            graph.IsCompleted = true;
+            graph.CancellationRegistration.Dispose();
+            if (graph.Token is { } token) _cancelFetch?.Invoke(token);
+        }
+        _dynamicModuleGraphs.Clear();
+        _dynamicModuleCacheKeys.Clear();
+        _dynamicModuleCacheBytes = 0;
+        while (_dynamicModuleCancellations.TryDequeue(out _)) { }
+        while (_dynamicModuleCompletions.TryDequeue(out _)) { }
+    }
+
+    internal void CancelDynamicModuleGraphs()
+    {
+        CheckOwner();
+        if (_engine == null || _dynamicModuleGraphs.Count == 0) return;
+        var engine = Enter();
+        try
+        {
+            foreach (DynamicModuleGraph graph in _dynamicModuleGraphs.ToArray())
+            {
+                Interlocked.Increment(ref graph.Generation);
+                if (graph.Token is { } token)
+                {
+                    graph.Token = null;
+                    _cancelFetch?.Invoke(token);
+                }
+                CompleteDynamicModuleGraph(graph, null,
+                    new OperationCanceledException("Document detached during dynamic module import."));
+            }
+        }
+        finally { Exit(engine); }
     }
 
     internal void RunExternalModule(string id, Action<Exception?> completed)

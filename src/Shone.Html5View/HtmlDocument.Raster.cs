@@ -54,7 +54,6 @@ public sealed partial class HtmlDocument
             }
             if (format == ImageFormat.WebP)
             {
-                if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)) != bytes.Length-8) return null;
                 var header = WebPCodec.ReadInfo(bytes);
                 if (!CanLoad(header.Width,header.Height) || header.FrameCount>128) return null;
                 if (!header.IsAnimated) return ImageDecoder.Decode(bytes,(long)header.Width*header.Height);

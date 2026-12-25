@@ -81,6 +81,7 @@ internal sealed partial class DomTree
     internal bool HasFrames { get; private set; }
     internal bool HasSvgAnimations { get; private set; }
     internal IReadOnlyList<ParserScript> Scripts { get; private set; } = [];
+    internal List<string>? InlineImportMaps { get; set; }
     internal string StyleText { get; private set; } = string.Empty;
 
     private ref Node At(int id) => ref _pages[id >> PageBits][id & (PageSize - 1)];

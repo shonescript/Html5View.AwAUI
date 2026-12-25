@@ -58,8 +58,10 @@ internal sealed partial class CssCascade
                         var raw = UnquoteFace(part[..close].Trim());
                         if (raw.IsEmpty || raw.StartsWith("#")) continue;
                         var format = part[(close + 1)..].Trim();
-                        if (!format.IsEmpty && !format.Contains("truetype", StringComparison.OrdinalIgnoreCase) &&
-                            !format.Contains("opentype", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!format.IsEmpty && (format.Contains("woff2", StringComparison.OrdinalIgnoreCase) ||
+                            !format.Contains("truetype", StringComparison.OrdinalIgnoreCase) &&
+                            !format.Contains("opentype", StringComparison.OrdinalIgnoreCase) &&
+                            !format.Contains("woff", StringComparison.OrdinalIgnoreCase))) continue;
                         source = raw.ToString();
                         break;
                     }

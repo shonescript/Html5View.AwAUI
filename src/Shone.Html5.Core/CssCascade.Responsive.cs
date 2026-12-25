@@ -175,7 +175,7 @@ internal sealed partial class CssCascade
         var grid = GridProperty(key);
         if (grid != GridKey.None && value.Length <= GridTemplate.MaxLength && ParseGrid(grid, value.ToString()).Length > 0) return true;
         var lower = value.ToString().ToLowerInvariant().AsSpan();
-        if (key is "filter") return lower is "none" or "initial" or "inherit" or "unset" || ParseDrawingFilter(lower) != null;
+        if (key is "filter" or "backdrop-filter") return lower is "none" or "initial" or "inherit" or "unset" || ParseDrawingFilter(lower) != null;
         if (key is "content") return TryContent(value, out _);
         Span<Declaration> buffer = stackalloc Declaration[(int)Property.Count];
         buffer.Clear();

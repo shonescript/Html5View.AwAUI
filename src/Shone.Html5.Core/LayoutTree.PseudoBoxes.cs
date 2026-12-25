@@ -139,7 +139,9 @@ internal sealed partial class LayoutTree
         var matrix = BoxMatrix(s, rect);
         if (s.Motion?.Path != null) matrix *= PathMatrix(s, rect, reference, _boxes[id].Style.Radius);
         var bounds = EffectBounds(rect, s);
-        if (!TryInverse(matrix, out var inverse) || !(s.Filter?.Inflate(bounds) ?? bounds).TransformBounds(matrix).Intersects(clip)) return;
+        var effectBounds = s.Filter?.Inflate(bounds) ?? bounds;
+        if (s.BackdropFilter is { } backdropFilter) effectBounds = backdropFilter.Inflate(effectBounds);
+        if (!TryInverse(matrix, out var inverse) || !effectBounds.TransformBounds(matrix).Intersects(clip)) return;
         var output = clip.TransformBounds(inverse);
         if (s.Mask != null) output = output.Intersect(rect);
         if (!output.IsFinite || output.IsEmpty) return;
@@ -156,9 +158,10 @@ internal sealed partial class LayoutTree
                 if (!shape.Rect.IsFinite || shape.Rect.IsEmpty) return;
                 dc.ClipRoundRect(shape);
             }
-            bool layer = s.Filter != null || s.Opacity < 1 || s.Mask != null;
+        bool layer = s.Filter != null || s.BackdropFilter != null || s.Opacity < 1 || s.Mask != null;
             if (layer) dc.PushLayer(new LayerOptions(s.Opacity, BlendMode.SrcOver,
                 s.Mask == null ? input : output, s.Mask == null ? s.Filter : null));
+            if (s.BackdropFilter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, input, s.BackdropFilter));
             if (s.Mask != null && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, input, s.Filter));
             var rounded = CssMotion.RoundBox(rect, s.Radius);
             if (s.Shadow.Enabled && s.Shadow.Effect?.Inset != true) PaintShadow(dc, rect, s);
@@ -173,6 +176,7 @@ internal sealed partial class LayoutTree
                 if (s.Filter != null) dc.PopLayer();
                 dc.FillRect(rect, new Paint(s.Mask.BrushFor(rect), BlendMode.DstIn));
             }
+            if (s.BackdropFilter != null) dc.PopLayer();
             if (layer) dc.PopLayer();
             _paintedBottom = float.PositiveInfinity;
         }

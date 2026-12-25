@@ -46,6 +46,15 @@
 
 本轮规则调整后，账本有 358 条旧口径 Passed、297 条 Pending、5 条 Abandoned。H-0004/H-0005 的 WebGL 纯行为和 H-0159/H-0222/H-0223 的 Intl 行为按明确不支持规则放弃。H-0008 只放弃 WebGL 参数分支，detached validation 仍需处理。旧 Passed 映射仍待逐项断言审计，已登记的历史执行数不构成等价覆盖完成证明。下列提升路线是逐批清账路线，不表示 297 条已在本轮全部重测或修复。实现时必须保留原始参考测试来源，不复制外部测试代码、fixture 或资源。
 
+### 二轮首页反馈后的当前修复阶段
+
+本阶段仍遵守“修复期间只编译，不运行回归或集成测试”。当前账本数量和每项状态保持不变，直到最终统一复跑产生实际断言证据。已纳入修复队列的实现变更如下。
+
+- JS 页面脚本预算统一调整为 8 MiB 源码、4,194,304 AST 节点、512 层可捕获调用栈、20M 指令和 768 MiB 跟踪分配。该调整只改变有界上限，不能把历史 `ScriptErrors` 站点直接记为 Passed。
+- CSS 选择器预算调整为 1,048,576，变量环境调整为 2,048 项，浮动排除保留独立预算的安全降级。`backdrop-filter` 已按 v0.8 批准的有界层路径接入，后端不支持场景保留安全退化语义。
+- SiteCompare LiveHost 已接通脚本导航和可信导航文档替换，并把并发资源统计改为原子汇总。外链模块图、动态 `import()` 和有界 import maps 已接入。WOFF1、Storage、传统 performance timing、`Document.hasFocus()`、`HTMLScriptElement` 和 XHR `withCredentials` 维持已实现状态。
+- `H-0227` 的 import-map 行为在最终 Jaunt 等价断言执行前仍保持 Pending。V8/ClearScript/ShoneJs 命名条目须在 Jaunt 上完成同输入、操作和断言后才能改为 `JauntReplacement`。当前 34 条 JauntReplacement 和其余 Pending 均未因本阶段编译通过而提升。
+
 ## ShoneHtml.Tests 文件清单
 
 | 参考测试文件 | Fact | Theory | InlineData | Html5View 对等状态 |

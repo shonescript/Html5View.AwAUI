@@ -14,11 +14,11 @@ internal sealed partial class CssCascade
         return index < 0 ? null : _filterText[index];
     }
 
-    private void ParseFilter(ReadOnlySpan<char> value, ulong rank, Span<Declaration> block)
+    private void ParseFilter(ReadOnlySpan<char> value, ulong rank, Span<Declaration> block, Property property = Property.Filter)
     {
         if (value is "none" or "initial" or "unset" or "inherit")
         {
-            Put(block, Property.Filter, rank, new() { Unit = value is "inherit" ? Unit.Inherit : Unit.Initial });
+            Put(block, property, rank, new() { Unit = value is "inherit" ? Unit.Inherit : Unit.Initial });
             return;
         }
         if (ParseDrawingFilter(value) is not { } filter) return;
@@ -30,7 +30,7 @@ internal sealed partial class CssCascade
             _filters.Add(filter);
             _filterText.Add(value.ToString());
         }
-        Put(block, Property.Filter, rank, new() { Number = index+1 });
+        Put(block, property, rank, new() { Number = index+1 });
     }
 
     internal static Filter? ParseDrawingFilter(ReadOnlySpan<char> value)

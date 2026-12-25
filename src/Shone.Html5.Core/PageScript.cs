@@ -4,20 +4,21 @@ using Jaunt;
 
 namespace Shone.Html5;
 
-// One owner, one trusted page, one realm. No source discovery, loader or asynchronous host operations.
+// One owner, one trusted page, one realm. External modules use bounded page-owned host requests.
 internal sealed partial class PageScript : IDisposable
 {
     private const int MaxFrames = 4096;
-    private const long WorkLimit = 2_000_000;
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(2);
+    private const long WorkLimit = 20_000_000;
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CompileDeadline = TimeSpan.FromSeconds(5);
     private static readonly JsCompileOptions CompileOptions = new()
     {
-        // Modern pages commonly keep hydration state in a single inline script.
-        // Keep a finite per-script cap while admitting payloads up to one MiB.
-        Timeout = Deadline, MaxSourceLength = 1024 * 1024, MaxNodes = 128 * 1024, MaxNestingDepth = 128
+        // Hydration bundles can be several MiB and contain hundreds of thousands
+        // of nodes. Keep parsing finite while leaving execution budgets separate.
+        Timeout = CompileDeadline, MaxSourceLength = 8 * 1024 * 1024, MaxNodes = 4_194_304, MaxNestingDepth = 512
     };
-    // The built-in bindings are a fixed assembly constant. Page sources still use
-    // CompileOptions above, including the independent one-MiB per-script cap.
+    // The built-in bindings are a fixed assembly constant. Page sources use the
+    // bounded options above, while bootstrap code keeps its smaller fixed budget.
     private static readonly JsScript Bindings = JsCompiler.CompileScript(Bootstrap, new JsCompileOptions
     {
         Timeout = Deadline, MaxSourceLength = Bootstrap.Length, MaxNodes = 128 * 1024, MaxNestingDepth = 128
@@ -26,6 +27,7 @@ internal sealed partial class PageScript : IDisposable
     private readonly int _owner = Environment.CurrentManagedThreadId;
     private Action? _requestFrame;
     private Action<double?>? _requestTask;
+    private Func<string, string>? _environment;
     private JsEngine? _engine;
     private JsFunction? _dispatch, _receiveRoot, _publishNames;
     private int _publishedRoots;
@@ -53,16 +55,18 @@ internal sealed partial class PageScript : IDisposable
         Func<HtmlHostRequestToken, bool>? cancelFetch = null,
         Action<string, string, string, bool>? navigate = null, PageChannels? channels = null,
         Func<string, string>? environment = null, int timerLimit = PageTasks.Capacity, Func<int, bool>? picker = null,
-        bool inlineModules = false, Action? webGlRequested = null)
+        bool inlineModules = false, Action? webGlRequested = null, IReadOnlyList<string>? importMaps = null)
     {
         _tasks = new(timerLimit);
         _modules = new();
-        _moduleResolver = new PageModuleResolver(_modules!);
+        _moduleResolver = new PageModuleResolver(this);
         _imageDom = dom;
         _startFetch = fetchRequest;
         _cancelFetch = cancelFetch;
         _requestFrame = requestFrame;
         _requestTask = requestTask;
+        _environment = environment;
+        InitializeImportMaps(importMaps);
         var engine = _engine = new JsEngine(new JsEngineOptions
         {
             TimeZone = TimeZoneInfo.Local,
@@ -70,11 +74,12 @@ internal sealed partial class PageScript : IDisposable
             CompileOptions = CompileOptions,
             Limits = new JsLimits
             {
-                Timeout = Deadline, MaxInstructions = WorkLimit, MaxStackDepth = 128,
-                MaxPendingJobs = 4096, MaxTrackedBytes = 256L * 1024 * 1024, MaxStringLength = 1024 * 1024
+                Timeout = Deadline, MaxInstructions = WorkLimit, MaxStackDepth = 512, CatchableStackOverflow = true,
+                MaxPendingJobs = 4096, MaxTrackedBytes = 768L * 1024 * 1024, MaxStringLength = 8 * 1024 * 1024
             },
             UnhandledRejection = e => _reported ??= new InvalidOperationException("Unhandled Promise rejection: " + e.Reason)
         });
+        engine.SetDynamicModuleResolver((IJsDynamicModuleResolver)_moduleResolver!);
         try
         {
             engine.SetFunction<string, int>("__page_byId", dom.ById);
@@ -566,6 +571,7 @@ internal sealed partial class PageScript : IDisposable
         _requestTask?.Invoke(null);
         _requestFrame = null;
         _requestTask = null;
+        _environment = null;
         _lastSource = null;
         _lastScript = null;
         _dispatch = _receiveRoot = _publishNames = null;
@@ -579,6 +585,9 @@ internal sealed partial class PageScript : IDisposable
         _importInline = null;
         _openModules.Clear();
         _moduleCompletions.Clear();
+        DisposeDynamicModuleGraphs();
+        _externalModules.Clear();
+        _compiledExternalModules.Clear();
         _reported = null;
         _tables?.Dispose();
         _tables = null;
@@ -962,7 +971,7 @@ internal sealed partial class PageScript : IDisposable
           }
         """ + SemanticBindings + TreeBindings + AttributeBindings + TableBindings + FormBindings + """
           function cssName(name) {
-            return String(name).replace(/^-(?:webkit|moz|ms|o)-(transform(?:-origin)?|user-select|filter)$/i,'$1');
+            return String(name).replace(/^-(?:webkit|moz|ms|o)-(transform(?:-origin)?|user-select|filter|backdrop-filter)$/i,'$1');
           }
           class CSSStyleDeclaration {
             #id;
@@ -993,7 +1002,7 @@ internal sealed partial class PageScript : IDisposable
             'animation','animationName','animationDuration','animationIterationCount','animationFillMode',
             'animationDelay','animationDirection','animationTimingFunction','animationPlayState',
             'transformOrigin','userSelect','borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius',
-            'offsetPath','offsetAnchor','offsetDistance','offsetRotate','clipPath','filter','mask','maskImage','visibility','aspectRatio','container','containerName','containerType',
+            'offsetPath','offsetAnchor','offsetDistance','offsetRotate','clipPath','filter','backdropFilter','mask','maskImage','visibility','aspectRatio','container','containerName','containerType',
             'borderRadius','objectFit','objectPosition','overflowX','textOverflow','letterSpacing','wordSpacing',
             'cursor','pointerEvents','boxShadow','textShadow','outline','outlineOffset',
             'display','font','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
@@ -1018,7 +1027,7 @@ internal sealed partial class PageScript : IDisposable
               set(value) { this.setProperty(css, value); }
             });
           }
-          for (const key of ['transform','transformOrigin','filter','userSelect']) {
+          for (const key of ['transform','transformOrigin','filter','backdropFilter','userSelect']) {
             const descriptor=Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype,key);
             for(const prefix of ['Webkit','webkit','Moz','ms','O'])
               Object.defineProperty(CSSStyleDeclaration.prototype,prefix+key[0].toUpperCase()+key.slice(1),descriptor);

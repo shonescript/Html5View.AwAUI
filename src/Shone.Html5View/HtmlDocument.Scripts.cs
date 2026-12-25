@@ -27,6 +27,7 @@ public sealed partial class HtmlDocument
         internal bool ModuleStarted;
         internal bool ModuleCompleted;
         internal Exception? ModuleError;
+        internal byte[]? ResponseBytes;
         internal long Generation;
         internal HtmlHostRequestToken? Token;
         internal string? Source;
@@ -37,14 +38,14 @@ public sealed partial class HtmlDocument
     private sealed class ExternalModuleGraph(ScheduledScript scheduled)
     {
         internal readonly ScheduledScript Scheduled = scheduled;
-        internal readonly Queue<(Uri Address, Uri Referrer)> Pending = [];
+        internal readonly Queue<(Uri Address, Uri Referrer, string? Type)> Pending = [];
         internal readonly HashSet<string> Discovered = new(StringComparer.Ordinal);
         internal readonly HashSet<string> Registered = new(StringComparer.Ordinal);
         internal string? RootId;
         internal int ModuleCount;
     }
 
-    private sealed record ExternalModuleCache(Uri Address, IReadOnlyList<string> Dependencies);
+    private sealed record ExternalModuleCache(Uri Address, IReadOnlyList<Jaunt.JsModuleRequest> Dependencies);
 
     private int _parserScriptIndex, _externalScriptRequests, _externalScriptBytes;
     private long _externalScriptGeneration;
@@ -215,6 +216,7 @@ public sealed partial class HtmlDocument
         bool success = error == null && response is { StatusCode: >= 200 and < 300 } &&
             withinBudget;
         scheduled.Completed = true;
+        scheduled.ResponseBytes = success && scheduled.Item.Module && response is { } raw ? raw.Body.ToArray() : null;
         scheduled.Source = success && response is { } accepted ? DecodeExternalScript(accepted.Body.Span) : null;
         if (response?.FinalUrl is { } finalUrl) scheduled.Address = finalUrl;
         if (scheduled.Item.Module)
@@ -287,47 +289,61 @@ public sealed partial class HtmlDocument
         scheduled.ModuleStarted = true;
         var graph = new ExternalModuleGraph(scheduled);
         scheduled.ModuleGraph = graph;
-        try { RegisterModuleSource(graph, scheduled.Address, scheduled.Source); }
+        try
+        {
+            RegisterModuleSource(graph, scheduled.Address, scheduled.ResponseBytes ?? Encoding.UTF8.GetBytes(scheduled.Source), null);
+        }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             CompleteExternalModuleGraph(graph, error);
         }
     }
 
-    private void RegisterModuleSource(ExternalModuleGraph graph, Uri address, string source)
+    private void RegisterModuleSource(ExternalModuleGraph graph, Uri address, ReadOnlyMemory<byte> bytes,
+        string? type, Uri? requestedAddress = null)
     {
         string id = address.GetLeftPart(UriPartial.Query);
-        if (!graph.Registered.Add(id)) return;
-        graph.Discovered.Add(id);
-        graph.RootId ??= id;
+        string? requestedId = requestedAddress?.GetLeftPart(UriPartial.Query);
+        string moduleKey = ModuleGraphKey(id, type);
+        if (!graph.Registered.Add(moduleKey))
+        {
+            if (requestedId != null && _script is { } existingRuntime)
+                existingRuntime.RegisterExternalModuleAlias(id, requestedId, type);
+            return;
+        }
+        graph.Discovered.Add(moduleKey);
+        if (type == null) graph.RootId ??= id;
         if (graph.ModuleCount >= MaxModulesPerEntry)
             throw new InvalidOperationException("External module graph budget exceeded.");
         graph.ModuleCount++;
-        if (!_externalModuleCache.TryGetValue(id, out var cached))
+        if (!_externalModuleCache.TryGetValue(moduleKey, out var cached))
         {
             if (_externalModuleCount >= MaxExternalModuleCount)
                 throw new InvalidOperationException("External module graph budget exceeded.");
             if (_script is not { } runtime) throw new InvalidOperationException("The script runtime is unavailable.");
-            cached = new(address, runtime.RegisterExternalModule(id, source));
-            _externalModuleCache.Add(id, cached);
+            string source = DecodeExternalScript(bytes.Span);
+            cached = new(address, runtime.RegisterExternalModule(id, bytes, source, type, requestedId));
+            _externalModuleCache.Add(moduleKey, cached);
             _externalModuleCount++;
         }
-        IReadOnlyList<string> dependencies = cached.Dependencies;
-        foreach (string specifier in dependencies)
+        else if (requestedId != null && _script is { } existingRuntime)
+            existingRuntime.RegisterExternalModuleAlias(id, requestedId, type);
+        foreach (Jaunt.JsModuleRequest request in cached.Dependencies)
         {
-            if (!TryResolveModuleAddress(cached.Address, specifier, out var dependency))
-                throw new InvalidOperationException("External module specifier is not a supported HTTP(S) URL: " + specifier);
-            string dependencyId = dependency.GetLeftPart(UriPartial.Query);
-            if (graph.Discovered.Contains(dependencyId)) continue;
+            if (!TryResolveModuleAddress(cached.Address, request.Specifier, out var dependency))
+                throw new InvalidOperationException("External module specifier is not a supported HTTP(S) URL: " + request.Specifier);
+            request.Attributes.TryGetValue("type", out string? dependencyType);
+            string dependencyKey = ModuleGraphKey(dependency.GetLeftPart(UriPartial.Query), dependencyType);
+            if (graph.Discovered.Contains(dependencyKey)) continue;
             if (graph.ModuleCount + graph.Pending.Count >= MaxModulesPerEntry)
                 throw new InvalidOperationException("External module graph budget exceeded.");
-            if (graph.Discovered.Add(dependencyId)) graph.Pending.Enqueue((dependency, address));
+            if (graph.Discovered.Add(dependencyKey)) graph.Pending.Enqueue((dependency, address, dependencyType));
         }
-        if (graph.Pending.TryDequeue(out var next)) StartModuleDependency(graph, next.Address, next.Referrer);
+        if (graph.Pending.TryDequeue(out var next)) StartModuleDependency(graph, next.Address, next.Referrer, next.Type);
         else StartExternalModuleEvaluation(graph, graph.RootId!);
     }
 
-    private void StartModuleDependency(ExternalModuleGraph graph, Uri address, Uri referrer)
+    private void StartModuleDependency(ExternalModuleGraph graph, Uri address, Uri referrer, string? type)
     {
         ScheduledScript scheduled = graph.Scheduled;
         if (_externalScriptRequests >= MaxExternalScriptRequests)
@@ -340,9 +356,9 @@ public sealed partial class HtmlDocument
         try
         {
             var token = StartScriptFetch("GET", address.GetLeftPart(UriPartial.Query), default,
-                [new("Accept", "text/javascript, application/javascript, */*;q=0.8")],
+                [new("Accept", ModuleAccept(type))],
                 ScriptFetchOptions(scheduled.Item.Element, module: true, referrerSource: referrer),
-                (response, error) => CompleteModuleDependency(graph, generation, address, response, error));
+                (response, error) => CompleteModuleDependency(graph, generation, address, type, response, error));
             if (ReferenceEquals(scheduled.ModuleGraph, graph) && scheduled.Generation == generation)
                 scheduled.Token = token;
             else CancelHostRequest(token);
@@ -353,7 +369,7 @@ public sealed partial class HtmlDocument
         }
     }
 
-    private void CompleteModuleDependency(ExternalModuleGraph graph, long generation, Uri requested,
+    private void CompleteModuleDependency(ExternalModuleGraph graph, long generation, Uri requested, string? type,
         HtmlHostResponse? response, Exception? error)
     {
         bool withinBudget = ChargeExternalScriptResponse(response);
@@ -366,12 +382,22 @@ public sealed partial class HtmlDocument
             return;
         }
         Uri finalAddress = response.FinalUrl ?? requested;
-        try { RegisterModuleSource(graph, finalAddress, DecodeExternalScript(response.Body.Span)); }
+        try { RegisterModuleSource(graph, finalAddress, response.Body, type, requested); }
         catch (Exception failure) when (failure is not OutOfMemoryException)
         {
             CompleteExternalModuleGraph(graph, failure);
         }
     }
+
+    private static string ModuleGraphKey(string id, string? type) => id + "\0" + (type ?? "");
+
+    private static string ModuleAccept(string? type) => type switch
+    {
+        "json" => "application/json, */*;q=0.8",
+        "text" => "text/plain, */*;q=0.8",
+        "bytes" => "application/octet-stream, */*;q=0.8",
+        _ => "text/javascript, application/javascript, */*;q=0.8"
+    };
 
     private void StartExternalModuleEvaluation(ExternalModuleGraph graph, string rootId)
     {
@@ -482,6 +508,7 @@ public sealed partial class HtmlDocument
             scheduled.Attempted = false;
             scheduled.Completed = false;
             scheduled.Source = null;
+            scheduled.ResponseBytes = null;
             scheduled.ModuleGraph = null;
             scheduled.ModuleStarted = false;
             scheduled.ModuleCompleted = false;
