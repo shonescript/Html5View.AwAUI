@@ -14,11 +14,21 @@ internal static class StaticPageRenderer
     internal sealed record Result(int Width, int Height, byte[] Rgb, int Nodes, float ContentHeight, long Styles, long Layouts);
     internal sealed record Difference(long ChangedPixels, double ChangedRatio, double MeanAbsoluteChannelError, int MaximumChannelError);
 
-    internal static Result Render(string html, int width, int height)
+    internal static Result Render(string html, int width, int height, string? evaluate = null, string? baseUrl = null) =>
+        Render(html, width, height, out _, evaluate, baseUrl);
+
+    internal static Result Render(string html, int width, int height, out string? evaluation, string? evaluate = null, string? baseUrl = null)
     {
+        evaluation = null;
         using var document = HtmlDocument.Parse(html);
+        if (baseUrl is not null && Uri.TryCreate(baseUrl, UriKind.Absolute, out var address)) document.Address = address;
         document.Layout(new TestTextEngine(), new Size(width, height));
         document.AdvanceFrame(0);
+        if (evaluate is not null)
+        {
+            document.Evaluate("(()=>{let e=document.createElement('div');e.id='__eval';e.textContent=String(" + evaluate + ");document.body.appendChild(e)})()");
+            evaluation = document.GetText("__eval");
+        }
         using var backend = new SoftwareRenderBackend();
         using var target = backend.CreateOffscreenTarget(new PixelSize(width, height), 1);
         using var drawing = new DrawingContext();

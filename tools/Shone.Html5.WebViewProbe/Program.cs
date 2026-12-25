@@ -22,16 +22,28 @@ internal static class Program
         ProbeApplication.Grid = args is ["--g4-grid"];
         ProbeApplication.Flow = args is ["--g4-flow"];
         ProbeApplication.Nesting = args is ["--g4-nesting"];
+        for (int i = 0; i < args.Length; i++)
+        {
+            string Value() => ++i < args.Length ? args[i] : throw new ArgumentException($"Missing value for {args[i - 1]}.");
+            switch (args[i])
+            {
+                case "--sites": SitesProbe.ListPath = Value(); break;
+                case "--output": SitesProbe.Output = Value(); break;
+                case "--wait-ms": SitesProbe.WaitMs = int.Parse(Value()); break;
+                case "--nav-timeout": SitesProbe.NavTimeoutMs = int.Parse(Value()); break;
+            }
+        }
+        bool sitesMode = SitesProbe.ListPath is not null;
         try
         {
             if (args is ["--self-test"]) return FrameCheck.SelfTest();
-            if (ProbeApplication.Scenario == null && args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"] or ["--g4-flow"] or ["--g4-nesting"]))
+            if (!sitesMode && ProbeApplication.Scenario == null && args is not ([] or ["--inject-faults"] or ["--g2"] or ["--g3"] or ["--g4"] or ["--g4-grid"] or ["--g4-flow"] or ["--g4-nesting"]))
             {
-                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g3-box | --g3-flex | --g3-interaction | --g3-images | --g3-observers | --g3-canvas | --g4 | --g4-grid | --g4-flow | --g4-nesting]");
+                Console.Error.WriteLine("Usage: Shone.Html5.WebViewProbe [--self-test | --inject-faults | --g2 | --g3 | --g3-tasks | --g3-semantics | --g3-responsive | --g3-box | --g3-flex | --g3-interaction | --g3-images | --g3-observers | --g3-canvas | --g4 | --g4-grid | --g4-flow | --g4-nesting | --sites sites.json [--output dir] [--wait-ms n]]");
                 return 2;
             }
 
-            if (ProbeApplication.G2 is null && !ProbeApplication.G3 && ProbeApplication.Scenario == null && !ProbeApplication.G4)
+            if (ProbeApplication.G2 is null && !ProbeApplication.G3 && ProbeApplication.Scenario == null && !ProbeApplication.G4 && !sitesMode)
                 Console.WriteLine("G1: WebView2 CapturePreview pixels only. External presentation, display repeats, FPS, latency and GPU draws: UNVERIFIED.");
             if (!OperatingSystem.IsWindows() || !WebView2RuntimeLocator.TryLocate(out string dll, out _))
                 throw new PlatformNotSupportedException("Windows with an installed WebView2 runtime is required.");
@@ -46,10 +58,10 @@ internal static class Program
             // Independent hard stop if native initialization or shutdown stalls the UI dispatcher.
             using var watchdog = new Timer(_ =>
             {
-                ProbeApplication.ReportError("25s process deadline; incomplete samples.");
+                ProbeApplication.ReportError((sitesMode ? "600s" : "25s") + " process deadline; incomplete samples.");
                 ProbeApplication.G2?.Finish(2);
                 Environment.Exit(2);
-            }, null, TimeSpan.FromSeconds(25), Timeout.InfiniteTimeSpan);
+            }, null, TimeSpan.FromSeconds(sitesMode ? 600 : 25), Timeout.InfiniteTimeSpan);
             int exit = AwAppBuilder.Create().Run<ProbeApplication>([]);
             int result = exit != 0 ? exit : ProbeApplication.Result;
             ProbeApplication.G2?.Finish(result);
@@ -92,6 +104,13 @@ internal sealed class ProbeApplication : Application
     {
         if (Lifetime is not DesktopApplicationLifetime desktop)
             throw new PlatformNotSupportedException("Desktop host unavailable.");
+
+        if (SitesProbe.Create() is { } sites)
+        {
+            sites.Window.Opened += opened => _ = SitesProbe.RunAsync(opened, sites.View, CancellationToken.None);
+            desktop.MainWindow = sites.Window;
+            return;
+        }
 
         var (html, title) = (G3, G2) switch
         {
