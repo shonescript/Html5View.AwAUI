@@ -17,7 +17,7 @@ internal sealed partial class PageScript
     private bool CanLoadWindow => _windowLoadPending && _imageDom.PendingImages == 0 && PendingStyleLinks == 0 &&
         PendingExternalScripts == 0 &&
         _loadingFrames is not { Count: > 0 };
-    private bool ImagesReady => _frameEvents?.Count>0 || _imageDom.ImageEvents.Count != 0 || CanLoadWindow;
+    private bool ImagesReady => _fontPending || _frameEvents?.Count>0 || _imageDom.ImageEvents.Count != 0 || CanLoadWindow;
 
     internal void FrameLoading(int id) => (_loadingFrames ??= []).Add(id);
 
@@ -50,6 +50,7 @@ internal sealed partial class PageScript
 
     private void DeliverImages(JsEngine engine)
     {
+        if (_fontPending) DeliverFontFaces(engine);
         if(_frameEvents is {Count:>0} events)
         {
             foreach(int id in events.Keys.ToArray())

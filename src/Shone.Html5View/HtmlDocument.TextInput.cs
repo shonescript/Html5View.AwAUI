@@ -281,6 +281,7 @@ public sealed partial class HtmlDocument
                 Id != id || Options.IsReadOnly || current != Value || composing != (_compositionOriginal != null)) return;
             string next = current.Remove(range.Start, range.Length).Insert(range.Start, text);
             Write(id, next);
+            owner._dom.SetSelectorState(id, DomTree.SelectorState.Edited, true);
             int caret = range.Start + text.Length;
             Selection = new(caret, caret);
             if (composing)

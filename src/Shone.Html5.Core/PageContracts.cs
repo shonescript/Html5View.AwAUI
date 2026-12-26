@@ -69,6 +69,12 @@ internal enum AutoMargin : byte { None = 0, Top = 1, Right = 2, Bottom = 4, Left
 internal enum SizeUnit : byte { Auto, Pixels, Fraction, FitContent, MinContent, MaxContent }
 internal readonly record struct BoxSize(float Value, SizeUnit Unit, float Offset = 0, float Min = float.NegativeInfinity, float Max = float.PositiveInfinity)
 {
+    // Intrinsic keywords normally carry no numeric payload. For calc-size
+    // reuse the affine coefficients and limits already present for percentages.
+    internal bool Calculated => Value != 0 && Unit is not (SizeUnit.Pixels or SizeUnit.Fraction);
+    internal float FromIntrinsic(float basis) =>
+        Calculated ? Math.Clamp(Clamp(Value * basis + Offset), 0, 16_777_216) : basis;
+
     internal float? Resolve(float basis) => Unit switch
     {
         SizeUnit.Pixels => Clamp(Value), SizeUnit.Fraction => Clamp(Value * basis + Offset), _ => null

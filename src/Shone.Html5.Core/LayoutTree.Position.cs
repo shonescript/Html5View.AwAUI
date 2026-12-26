@@ -174,7 +174,7 @@ internal sealed partial class LayoutTree
                 }
             }
         }
-        if (_dom.PopoverOpen(id))
+        if (_dom.PopoverOpen(id) || _dom.Modal(id))
         {
             if (!left.HasValue && !right.HasValue) centerX ??= width / 2;
             if (!top.HasValue && !bottom.HasValue) centerY ??= height / 2;

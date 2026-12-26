@@ -190,6 +190,8 @@ internal sealed class Paragraph(TextLayout layout, int[] textIds, int[] breaks, 
     internal float ColumnHeight, TrimTop, TrimBottom;
     internal Dictionary<int, (Color Ink, bool Hidden, BoxShadow Shadow)>? Generated;
     internal TextRun[]? Runs; // null for a direct, single text node
+    internal sealed record InitialSpan(int Run, int Start, int End, Color Foreground, Color Background);
+    internal InitialSpan? Initial;
 
     internal readonly record struct TextRun(int Start, int End, int[]? DomOffsets);
 

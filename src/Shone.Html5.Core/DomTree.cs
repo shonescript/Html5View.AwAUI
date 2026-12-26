@@ -578,7 +578,13 @@ internal sealed partial class DomTree
             current.Depth += delta;
             if (current.Connected == connected) continue;
             current.Connected = connected;
-            if (!connected) _popovers.Remove(i);
+            if (!connected)
+            {
+                _popovers.Remove(i);
+                if (_fullscreenElement == i) _fullscreenElement = -1;
+                if (_pictureInPictureElement == i) _pictureInPictureElement = -1;
+                if (current.Tag == "dialog") SetSelectorState(i, SelectorState.Modal, false);
+            }
             if (current.Tag == "link" && !current.Svg) ResetStyleLink(i);
             if (current.Tag == "iframe" && !connected) RetireFrame(i);
             if (Scripting) TrackNamedElement(i, connected);

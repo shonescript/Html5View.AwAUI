@@ -4,6 +4,39 @@ namespace Shone.Html5;
 
 internal sealed partial class CssCascade
 {
+    // The supports grammar takes a single complex selector. Unsupported
+    // branches inside normally forgiving :is() / :where() count as unsupported.
+    private static bool SupportsOrdinarySelector(ReadOnlySpan<char> selector)
+    {
+        selector = selector.Trim();
+        if (selector.IsEmpty || selector.Length > 4096 || FindTopLevel(selector, ",") < selector.Length) return false;
+        ulong rank = 0;
+        try { return ParseSelector(selector, ref rank, out _, out _, out _, SupportParent, supports: true) != null; }
+        catch (CssComplexityLimitException) { return false; }
+    }
+
+    private static readonly Group SupportParent = new([[new Part(null, [], true, false, false)]], 0);
+
+    private static bool ValidRelativeList(ReadOnlySpan<char> list)
+    {
+        while (!list.IsEmpty)
+        {
+            int comma = FindTopLevel(list, ",");
+            if (list[..comma].Trim().IsEmpty || comma == list.Length - 1) return false;
+            if (comma == list.Length) return true;
+            list = list[(comma + 1)..];
+        }
+        return false;
+    }
+
+    private static bool SelectorIdentifierStart(ReadOnlySpan<char> text)
+    {
+        if (text.IsEmpty) return false;
+        if (text[0] == '-') text = text[1..];
+        return !text.IsEmpty && (text[0] is '-' or '_' or >= '\u0080' || char.IsAsciiLetter(text[0]) ||
+            text[0] == '\\' && text.Length > 1 && text[1] is not ('\n' or '\r' or '\f'));
+    }
+
     // Reuse CSS parsing and right-to-left matching, not the stylesheet's matched nodes.
     internal sealed class Selector
     {
@@ -18,8 +51,12 @@ internal sealed partial class CssCascade
             {
                 int boundary = Boundary(rest, ",");
                 ulong rank = 0;
-                var parts = ParseSelector(rest[..boundary].Trim(), ref rank, out var id, out _, out _)
-                    ?? throw new ArgumentException("Invalid or unsupported selector.");
+                var part = rest[..boundary].Trim();
+                var parts = ParseSelector(part, ref rank, out var id, out _, out _);
+                // A valid pseudo-element has no corresponding DOM element.
+                if (parts == null && part.Contains("::", StringComparison.Ordinal) && SupportsSelector(part))
+                    parts = [];
+                if (parts == null) throw new ArgumentException("Invalid or unsupported selector.");
                 Require(_groups.Count < 64);
                 _groups.Add(parts);
                 if (boundary == rest.Length)
@@ -31,10 +68,10 @@ internal sealed partial class CssCascade
             }
         }
 
-        internal bool Test(DomTree tree, int id, ref int budget)
+        internal bool Test(DomTree tree, int id, ref int budget, int scope = 0)
         {
             foreach (var parts in _groups)
-                if (Matches(tree, parts, id, ref budget)) return true;
+                if (parts.Length != 0 && Matches(tree, parts, id, ref budget, scope: scope)) return true;
             return false;
         }
     }
@@ -80,7 +117,7 @@ internal sealed partial class DomTree
     internal bool Matches(int id, string selector)
     {
         int budget = 1_048_576;
-        return Compile(selector).Test(this, id, ref budget);
+        return Compile(selector).Test(this, id, ref budget, id);
     }
 
     internal int ScopedId(int root, string key)
@@ -100,7 +137,7 @@ internal sealed partial class DomTree
         int budget = 4_000_000;
         for (int i = FirstChild(root); i >= 0; i = NextWithin(root, i))
         {
-            if (!IsElement(i) || !compiled.Test(this, i, ref budget)) continue;
+            if (!IsElement(i) || !compiled.Test(this, i, ref budget, root)) continue;
             if (matches == null) return i;
             matches.Add(i);
         }

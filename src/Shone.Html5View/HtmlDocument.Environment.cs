@@ -78,6 +78,7 @@ public sealed partial class HtmlDocument
             _fragmentHistory.Clear();
             _fragmentHistory.Add(new(fragment, Address: _address, Key: ++_nextHistoryKey));
             _historyIndex = 0;
+            _dom.SetTargetFragment(fragment);
         }
     }
 

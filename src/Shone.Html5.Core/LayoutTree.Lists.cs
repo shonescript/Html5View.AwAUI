@@ -13,9 +13,9 @@ internal sealed partial class LayoutTree
     // Compute ordinals while building the block index, but shape markers only when
     // their rows are exposed. Color is deliberately not part of the shaping key.
     private readonly record struct MarkerKey(MarkerType Type, int Value, float Size, float Height, int Weight,
-        FontStyle Style, GenericFamily Family, FontFamilyList? List, float LetterSpacing, float WordSpacing);
+        FontStyle Style, GenericFamily Family, FontFamilyList? List, float LetterSpacing, float WordSpacing, string? Text = null);
     private readonly Dictionary<MarkerKey, TextLayout> _markerCache = [];
-    private readonly Dictionary<int, TextLayout> _visibleMarkers = [];
+    private readonly Dictionary<int, (TextLayout Layout, Color? Ink)> _visibleMarkers = [];
 
     internal bool HitDisclosure(int id, Point local)
     {
@@ -37,7 +37,7 @@ internal sealed partial class LayoutTree
             _markerCache.Add(key, layout);
             _paragraphs++;
         }
-        _visibleMarkers[id] = layout;
+        _visibleMarkers[id] = (layout, null);
     }
 
     private void PaintDisclosure(DrawingContext dc, int id, Point at, in BoxStyle style)
@@ -45,7 +45,7 @@ internal sealed partial class LayoutTree
         if (!_visibleMarkers.TryGetValue(id, out var layout)) return;
         Flush(dc);
         _paintedBottom = float.PositiveInfinity;
-        layout.Paint(dc, at, new Paint(style.Foreground));
+        layout.Layout.Paint(dc, at, new Paint(style.Foreground));
     }
 
     private int FirstOrdinal(int list, bool reversed)
@@ -107,19 +107,30 @@ internal sealed partial class LayoutTree
 
     private void PrepareMarker(int id, in Box box)
     {
-        ref readonly var style = ref box.Style;
+        var style = box.Style;
+        string? text = null;
+        Color? ink = null;
+        var cascade = CascadeAt(id);
+        if (cascade.HasPseudo(CssCascade.PseudoTarget.Marker))
+        {
+            var data = cascade.ResolvePseudo(id, CssCascade.PseudoTarget.Marker, style);
+            if (data.Style.Invisible || data.Style.Display == BoxDisplay.None || data.ContentSet && string.IsNullOrEmpty(data.Content)) return;
+            text = data.Content;
+            style = data.Style with { Marker = style.Marker };
+            if (data.ColorSet) ink = style.Foreground;
+        }
         int number = style.Marker <= MarkerType.Square ? 0 : box.Ordinal;
         var key = new MarkerKey(style.Marker, number, style.FontSize, style.LineHeight,
-            style.FontWeight, style.FontStyle, style.Family, style.FontList, style.LetterSpacing, style.WordSpacing);
+            style.FontWeight, style.FontStyle, style.Family, style.FontList, style.LetterSpacing, style.WordSpacing, text);
         if (!_markerCache.TryGetValue(key, out var layout))
         {
             if (_markerCache.Count >= 512) _markerCache.Clear();
             var format = Formatting(style with { WhiteSpace = WhiteSpace.NoWrap, TextIndent = default });
-            layout = _text.CreateLayout(MarkerLabel(style.Marker, number), format, 1_000_000);
+            layout = _text.CreateLayout(text ?? MarkerLabel(style.Marker, number), format, 1_000_000);
             _paragraphs++;
             _markerCache.Add(key, layout);
         }
-        _visibleMarkers[id] = layout;
+        _visibleMarkers[id] = (layout, ink);
     }
 
     private void PaintMarker(DrawingContext dc, int id, Rect rect, in BoxStyle style)
@@ -127,6 +138,6 @@ internal sealed partial class LayoutTree
         if (!_visibleMarkers.TryGetValue(id, out var layout)) return;
         Flush(dc);
         _paintedBottom = float.PositiveInfinity;
-        layout.Paint(dc, new Point(rect.Left - layout.Width - style.FontSize * .4f, rect.Top + style.PaddingTop), new Paint(style.Foreground));
+        layout.Layout.Paint(dc, new Point(rect.Left - layout.Layout.Width - style.FontSize * .4f, rect.Top + style.PaddingTop), new Paint(layout.Ink ?? style.Foreground));
     }
 }

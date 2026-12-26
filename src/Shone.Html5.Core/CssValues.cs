@@ -46,7 +46,7 @@ internal sealed partial class CssCascade
         ScrollbarColor, InterpolateSize, Accent, Caret, Scheme, ForcedAdjust, UserSelect, Direction, Count
     }
 
-    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, FitContent, MinContent, MaxContent, Keyword, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression, FractionClamp }
+    private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, FitContent, MinContent, MaxContent, Keyword, Rem, Lh, Rlh, Cap, Vw, Vh, Vmin, Vmax, Cqi, Expression, FractionClamp }
 
     private struct Declaration
     {
@@ -242,6 +242,11 @@ internal sealed partial class CssCascade
         }
         if (name is "aspect-ratio")
         {
+            if (wide != Unit.Px || s is "auto")
+            {
+                Put(block, Property.AspectRatio, rank, new() { Unit = wide });
+                return;
+            }
             int slash = s.IndexOf('/');
             float divisor = 1;
             if (slash >= 0 && (!Number(s[(slash + 1)..].Trim(), out divisor) || divisor <= 0)) return;
@@ -1162,8 +1167,10 @@ internal sealed partial class CssCascade
     private static bool Length(ReadOnlySpan<char> s, Property key, out Declaration result, CssCascade? owner = null)
     {
         result = default;
+        if (key is Property.Width or Property.Height && s.StartsWith("calc-size("))
+            return CalculateSize(s, key, owner, out result);
         if (s is "none" && key is Property.MaxWidth or Property.MaxHeight) { result.Unit = Unit.Auto; return true; }
-        if (key == Property.Width && s is "fit-content" or "min-content" or "max-content")
+        if (key is Property.Width or Property.Height && s is "fit-content" or "min-content" or "max-content")
         {
             result.Unit = s switch { "fit-content" => Unit.FitContent, "min-content" => Unit.MinContent, _ => Unit.MaxContent };
             return true;
@@ -1180,31 +1187,37 @@ internal sealed partial class CssCascade
         }
         if (s.StartsWith("calc(") || s.StartsWith("clamp(") || s.StartsWith("max(") || s.StartsWith("min("))
             return Expression(s, key, owner, out result);
-        if (s.StartsWith("calc-size(") && s.EndsWith(")") && key is Property.Width or Property.Height)
-        {
-            var args = s[10..^1];
-            int comma = FindTopLevel(args, ",");
-            if (comma >= args.Length || args[(comma+1)..].Trim() is not "size") return false;
-            s = args[..comma].Trim();
-        }
         if (s.StartsWith("round(") && s.EndsWith(")"))
         {
             var args = s[6..^1];
             int comma = FindTopLevel(args, ",");
+            var strategy = args[..comma].Trim();
+            if (strategy is "nearest" or "up" or "down" or "to-zero" && comma < args.Length)
+            {
+                args = args[(comma+1)..].TrimStart();
+                comma = FindTopLevel(args, ",");
+            }
             if (comma >= args.Length || args.Contains('(') ||
                 !Length(args[..comma].Trim(), Property.Left, out var amount) ||
                 !Length(args[(comma+1)..].Trim(), Property.Left, out var interval) ||
                 amount.Unit != interval.Unit || interval.Number <= 0) return false;
             result = amount;
-            result.Number = MathF.Floor(amount.Number / interval.Number + .5f) * interval.Number;
+            float quotient = amount.Number / interval.Number;
+            result.Number = interval.Number * (strategy switch
+            {
+                "up" => MathF.Ceiling(quotient),
+                "down" => MathF.Floor(quotient),
+                "to-zero" => MathF.Truncate(quotient),
+                _ => MathF.Floor(quotient + .5f)
+            });
             return float.IsFinite(result.Number) && (result.Number >= 0 || key is >= Property.MarginTop and <= Property.MarginLeft or >= Property.Top and <= Property.Left);
         }
         float scale = 1;
         bool unitless = false;
         if (s.EndsWith("px")) s = s[..^2];
-        else if (s.EndsWith("rlh")) { result.Unit = Unit.Rem; scale = 1.2f; s = s[..^3]; }
-        else if (s.EndsWith("lh")) { result.Unit = Unit.Em; scale = 1.2f; s = s[..^2]; }
-        else if (s.EndsWith("cap")) { result.Unit = Unit.Em; scale = .7f; s = s[..^3]; }
+        else if (s.EndsWith("rlh")) { result.Unit = Unit.Rlh; s = s[..^3]; }
+        else if (s.EndsWith("lh")) { result.Unit = Unit.Lh; s = s[..^2]; }
+        else if (s.EndsWith("cap")) { result.Unit = Unit.Cap; s = s[..^3]; }
         else if (s.EndsWith("rem")) { result.Unit = Unit.Rem; s = s[..^3]; }
         else if (s.EndsWith("em")) { result.Unit = Unit.Em; s = s[..^2]; }
         else if (s.EndsWith("pt")) { scale = 96f / 72; s = s[..^2]; }

@@ -58,7 +58,15 @@ internal sealed partial class CssCascade
             "hr" => (1f, .5f),
             _ => (1f, 0f)
         };
-        if (_relativeLengths) ResolveLength(ref values[(int)Property.FontSize], parent.FontSize, root ? 16 : _rootFont);
+        // A font or line-height declaration cannot depend on its own result.
+        // Resolve its line units against the parent (initial values at root).
+        if (_relativeLengths)
+        {
+            ref var size = ref values[(int)Property.FontSize];
+            float parentCap = NeedsCap(size) ? parent.FontSize *
+                (CapRatio?.Invoke(parent.FontList, parent.Family, parent.FontWeight, parent.FontStyle) ?? .7f) : 0;
+            ResolveLength(ref size, parent.FontSize, root ? 16 : _rootFont, parent.LineHeight, root ? 20 : _rootLine, parentCap);
+        }
         string inputType = tag == "input" ? (_dom.Attribute(_element, "type")?.ToLowerInvariant() ?? "text") : "";
         bool nativeControl = tag is "button" or "select" or "textarea" || tag == "input" && inputType != "hidden";
         bool disabledControl = nativeControl && _dom.Disabled(_element);
@@ -84,9 +92,6 @@ internal sealed partial class CssCascade
             "dark" or "only dark" => true, "light" or "only light" => false, _ => _viewport.Dark
         };
         if (root) _rootFont = font;
-        if (_relativeLengths)
-            foreach (ref var value in values)
-                if (value.Unit >= Unit.Rem) ResolveLength(ref value, font, _rootFont);
         int listDepth = 0;
         if (tag is "ul" or "ol" or "menu")
         {
@@ -105,13 +110,6 @@ internal sealed partial class CssCascade
             _ when tag is "ul" or "menu" => listDepth switch { 0 => MarkerType.Disc, 1 => MarkerType.Circle, _ => MarkerType.Square },
             _ => parent.Marker
         };
-        ref readonly var lh = ref values[(int)Property.LineHeight];
-        float lineScale = nativeControl && lh.Rank == 0 ? -1 : lh.Rank == 0 || lh.Unit == Unit.Inherit ? parent.LineScale :
-            lh.Unit == Unit.Initial ? 1.25f : lh.Unit == Unit.Multiple ? lh.Number : -1;
-        // Native controls establish their own font and normal line box. Keep
-        // author line heights, including explicit inheritance, on the CSS path.
-        float line = nativeControl && lh.Rank == 0 ? font * (textArea ? 1.075f : buttonControl ? 1.17f : 1.14f) : lineScale >= 0 ? Math.Min(16_777_216, lineScale * font) :
-            Scalar(values, Property.LineHeight, parent.LineHeight, parent.LineHeight, em: font);
         int defaultWeight = tag is "th" or "strong" or "b" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" ? 700 : nativeControl ? 400 : parent.FontWeight;
         int weight = (int)Scalar(values, Property.Bold, defaultWeight, parent.FontWeight, 400);
         ref readonly var faces = ref values[(int)Property.Family];
@@ -121,6 +119,29 @@ internal sealed partial class CssCascade
         var style = nativeControl && values[(int)Property.FontStyle].Rank == 0 ? FontStyle.Normal :
             tag is "em" or "i" or "cite" or "var" or "dfn" or "address" ? FontStyle.Italic : parent.FontStyle;
         var family = monospace ? GenericFamily.Monospace : nativeControl ? GenericFamily.Arial : parent.Family;
+        style = (FontStyle)Scalar(values, Property.FontStyle, (int)style, (int)parent.FontStyle);
+        family = (GenericFamily)Scalar(values, Property.Family, (int)family, (int)parent.Family);
+        ref var lh = ref values[(int)Property.LineHeight];
+        float cap = -1;
+        if (_relativeLengths)
+        {
+            if (NeedsCap(lh)) cap = font * (CapRatio?.Invoke(list, family, weight, style) ?? .7f);
+            ResolveLength(ref lh, font, _rootFont, parent.LineHeight, root ? 20 : _rootLine, cap);
+        }
+        float lineScale = nativeControl && lh.Rank == 0 ? -1 : lh.Rank == 0 || lh.Unit == Unit.Inherit ? parent.LineScale :
+            lh.Unit == Unit.Initial ? 1.25f : lh.Unit == Unit.Multiple ? lh.Number : -1;
+        // Native controls establish their own font and normal line box. Keep
+        // author line heights, including explicit inheritance, on the CSS path.
+        float line = nativeControl && lh.Rank == 0 ? font * (textArea ? 1.075f : buttonControl ? 1.17f : 1.14f) : lineScale >= 0 ? Math.Min(16_777_216, lineScale * font) :
+            Scalar(values, Property.LineHeight, parent.LineHeight, parent.LineHeight, em: font);
+        if (root) _rootLine = line;
+        if (_relativeLengths)
+            foreach (ref var value in values)
+                if (value.Unit >= Unit.Rem)
+                {
+                    if (cap < 0 && NeedsCap(value)) cap = font * (CapRatio?.Invoke(list, family, weight, style) ?? .7f);
+                    ResolveLength(ref value, font, _rootFont, line, _rootLine, cap);
+                }
         var space = tag == "pre" ? WhiteSpace.Pre : parent.WhiteSpace;
         var decoration = tag switch
         {
@@ -191,7 +212,8 @@ internal sealed partial class CssCascade
             matrix = matrix.Then(new CssTransform(System.Numerics.Matrix3x2.CreateScale(factor),default,default));
         }
         FlowStyle? flow = _mayHaveFlow ? Flow(values, parent.Flow, font) : null;
-        if (openPopover && values[(int)Property.Position].Rank == 0)
+        if ((!pseudo && (_dom.Modal(_element) || _element == _dom.FullscreenElement && _element > 0)) ||
+            openPopover && values[(int)Property.Position].Rank == 0)
             flow = (flow ?? FlowStyle.Default) with { Position = BoxPosition.Fixed };
         bool collapse = Flag(values, Property.Collapse, parent.Collapse, tag != "table" && parent.Collapse);
         float borderScale = !collapse ? 1 : display switch
@@ -202,6 +224,8 @@ internal sealed partial class CssCascade
         };
         float uaBorderWidth = tag == "fieldset" || openPopover || buttonControl || textInput ? 2 : tag is "select" or "textarea" or "hr" ? 1 : 0;
         if (noAppearance && nativeControl) uaBorderWidth = 0;
+        if (!pseudo && parent.Options?.Get("margin-trim") is { } trim and not "none" && _dom.IsElement(_element))
+            TrimMargins(trim, parent, values);
         float topInset = textArea || buttonControl ? 2 : tag == "fieldset" ? .35f * font : textInput ? 1 : padding;
         float bottomInset = tag == "fieldset" ? .625f * font : topInset;
         float sideInset = buttonControl ? 6 : tag == "fieldset" ? .75f * font :
@@ -250,9 +274,7 @@ internal sealed partial class CssCascade
             if (width.Unit == SizeUnit.Auto && intrinsic.Top > 0 && display == BoxDisplay.InlineBlock)
                 width = new(intrinsic.Top, SizeUnit.Pixels);
         }
-        float ratio = values[(int)Property.AspectRatio].Number;
-        if (ratio > 0 && height.Unit == SizeUnit.Auto && width.Unit == SizeUnit.Pixels)
-            height = new(width.Value / ratio, SizeUnit.Pixels);
+        float ratio = Scalar(values, Property.AspectRatio, 0, parent.AspectRatio);
         var overflowX = (OverflowMode)Scalar(values, Property.ClipX, 0, (int)parent.OverflowX);
         var overflowY = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.OverflowY);
         if (containment is "strict" or "content" || containment?.Contains("paint", StringComparison.Ordinal) == true ||
@@ -263,9 +285,6 @@ internal sealed partial class CssCascade
         }
         float gutter = options?.Get("scrollbar-gutter") is "stable" or "stable both-edges" or "both-edges stable" &&
             overflowY >= OverflowMode.Hidden ? options.Get("scrollbar-width") switch { "none" => 0, "thin" => 8, _ => 16 } : 0;
-        var trim = parent.Options?.Get("margin-trim");
-        bool trimFirst = trim is "block" or "block-start" && _dom.PreviousSibling(_element) < 0;
-        bool trimLast = trim is "block" or "block-end" && _dom.NextSibling(_element) < 0;
         if (overflowX >= OverflowMode.Hidden || overflowY >= OverflowMode.Hidden)
         {
             if (overflowX < OverflowMode.Hidden) overflowX = overflowX == OverflowMode.Clip ? OverflowMode.Hidden : OverflowMode.Auto;
@@ -301,9 +320,9 @@ internal sealed partial class CssCascade
             WidthSize = width,
             HeightSize = height,
             AutoMargins = autoMargins,
-            MarginTop = trimFirst ? 0 : Scalar(values, Property.MarginTop, vertical, parent.MarginTop, em: font),
+            MarginTop = Scalar(values, Property.MarginTop, vertical, parent.MarginTop, em: font),
             MarginRight = Scalar(values, Property.MarginRight, horizontal, parent.MarginRight, em: font),
-            MarginBottom = trimLast ? 0 : Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),
+            MarginBottom = Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),
             MarginLeft = Scalar(values, Property.MarginLeft, tag == "dd" ? 40 : horizontal, parent.MarginLeft, em: font),
             PaddingTop = Scalar(values, Property.PaddingTop, topInset, parent.PaddingTop, em: font) + borderScale * (edges?.Top ?? 0),
             PaddingRight = gutter + Scalar(values, Property.PaddingRight, sideInset, parent.PaddingRight, em: font) + borderScale * (edges?.Right ?? 0),
@@ -322,8 +341,7 @@ internal sealed partial class CssCascade
             SpacingY = Scalar(values, Property.SpacingY, tag == "table" ? 2 : parent.SpacingY, parent.SpacingY, em: font),
             Marker = (MarkerType)Scalar(values, Property.Marker, (int)marker, (int)parent.Marker, (int)MarkerType.Disc),
             FontSize = font, LineHeight = line, LineScale = lineScale, FontWeight = weight, FontList = list, Foreground = foreground, Background = background, Shadow = shadow,
-            FontStyle = (FontStyle)Scalar(values, Property.FontStyle, (int)style, (int)parent.FontStyle),
-            Family = (GenericFamily)Scalar(values, Property.Family, (int)family, (int)parent.Family),
+            FontStyle = style, Family = family,
             WhiteSpace = (WhiteSpace)Scalar(values, Property.WhiteSpace, (int)space, (int)parent.WhiteSpace),
             WordBreak = (CssWordBreak)Scalar(values, Property.WordBreak, (int)parent.WordBreak, (int)parent.WordBreak),
             OverflowWrap = (OverflowWrap)Scalar(values, Property.OverflowWrap, (int)parent.OverflowWrap, (int)parent.OverflowWrap),
@@ -375,6 +393,41 @@ internal sealed partial class CssCascade
             ContainerInline = Scalar(values, Property.ContainerType, 0, 0) == 1,
             ContainerScroll = Scalar(values, Property.ContainerType, 0, 0) == 2
         };
+    }
+
+    // Whitespace and comments do not generate boxes at a block edge. Trim
+    // before percentage margins are captured in BoxEdges for later resolution.
+    private void TrimMargins(string trim, in BoxStyle parent, Span<Declaration> values)
+    {
+        bool inline = trim.StartsWith("inline", StringComparison.Ordinal);
+        bool rtl = parent.Options?.Get("direction") == "rtl";
+        var start = inline ? Property.InsetInlineStart : Property.InsetBlockStart;
+        if (!trim.EndsWith("-end", StringComparison.Ordinal) && AtEdge(true, parent.WhiteSpace))
+            Zero(values, PhysicalInset(start, parent.Visual, rtl));
+        if (!trim.EndsWith("-start", StringComparison.Ordinal) && AtEdge(false, parent.WhiteSpace))
+            Zero(values, PhysicalInset(start + 1, parent.Visual, rtl));
+
+        static void Zero(Span<Declaration> values, Property side)
+        {
+            var property = Property.MarginTop + (side - Property.Top);
+            values[(int)property] = new Declaration { Key = property, Rank = 1 };
+        }
+
+        bool AtEdge(bool before, WhiteSpace space)
+        {
+            for (int id = _element; ; )
+            {
+                id = before ? _dom.PreviousSibling(id) : _dom.NextSibling(id);
+                if (id < 0) return true;
+                var tag = _dom.Tag(id);
+                if (tag is "#comment" or "script" or "style" or "template") continue;
+                if (tag != "#text") return false;
+                var text = _dom.TextContent(id).AsSpan();
+                if (space is WhiteSpace.Normal or WhiteSpace.NoWrap) text = text.Trim(Whitespace);
+                else if (space == WhiteSpace.PreLine) text = text.Trim(" \t");
+                if (!text.IsEmpty) return false;
+            }
+        }
     }
 
     // Common single declarations on cards need no per-element style object.
@@ -452,6 +505,12 @@ internal sealed partial class CssCascade
         Unit.Inherit => parent,
         Unit.Fraction => new(value.Number, SizeUnit.Fraction, value.Y),
         Unit.FractionClamp => new(value.Number, SizeUnit.Fraction, value.Y, value.FractionX, value.FractionY),
+        Unit.Auto or Unit.MinContent or Unit.MaxContent or Unit.FitContent when value.Number != 0 =>
+            new(value.Number, value.Unit switch
+            {
+                Unit.MinContent => SizeUnit.MinContent, Unit.MaxContent => SizeUnit.MaxContent,
+                Unit.FitContent => SizeUnit.FitContent, _ => SizeUnit.Auto
+            }, value.Y, value.FractionX, value.FractionY),
         Unit.MinContent => new(0, SizeUnit.MinContent),
         Unit.MaxContent => new(0, SizeUnit.MaxContent),
         Unit.FitContent => new(0, SizeUnit.FitContent),

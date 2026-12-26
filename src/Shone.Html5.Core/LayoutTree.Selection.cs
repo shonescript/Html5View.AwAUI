@@ -9,11 +9,16 @@ namespace Shone.Html5;
 internal sealed partial class LayoutTree
 {
     private static readonly Color SelectionColor = Color.FromRgb(168, 207, 255);
-    private readonly List<(string Name, DomRange Range)> _customHighlights = [];
-    internal void CustomHighlight(string name, DomRange? range)
+    private readonly List<(string Name, DomRange Range, CssCascade.PseudoTarget Target)> _customHighlights = [];
+    internal void CustomHighlight(string name, DomRange? range, string type = "")
     {
         if (range == null) _customHighlights.Clear();
-        else if (_customHighlights.Count < 256) _customHighlights.Add((name, range));
+        else if (_customHighlights.Count < 256) _customHighlights.Add((name, range, type switch
+        {
+            "spelling-error" => CssCascade.PseudoTarget.SpellingError,
+            "grammar-error" => CssCascade.PseudoTarget.GrammarError,
+            _ => CssCascade.PseudoTarget.Highlight
+        }));
         _fullDamage = true;
     }
     private bool _hadHighlight;
@@ -70,7 +75,8 @@ internal sealed partial class LayoutTree
 
     // TextLayout offsets refer to paragraph input. Uniform white space preserves
     // the original UTF-16, while locally collapsed runs carry a boundary map.
-    private void Highlight(DrawingContext dc, Paragraph paragraph, float x, float y, DomRange range, Color? color = null)
+    private void Highlight(DrawingContext dc, Paragraph paragraph, float x, float y, DomRange range,
+        CssCascade.PseudoTarget target = CssCascade.PseudoTarget.Selection, string? name = null)
     {
         for (int i = 0; i < paragraph.TextIds.Length; i++)
         {
@@ -88,16 +94,17 @@ internal sealed partial class LayoutTree
                 b = run.Start + ShapedOffset(run.DomOffsets, b);
             }
             if (a >= b) continue;
+            var paint = HighlightStyle(_dom.FlatParent(node), target, name);
             if (paragraph.Columns is { } cells)
             {
                 foreach (var cell in cells)
                     if (cell.Run == i && cell.Start < b && cell.End > a)
-                        Fill(dc, cell.Box.Offset(x, y), color ?? SelectionColor);
+                        HighlightBox(dc, cell.Box.Offset(x, y), paint, i);
                 continue;
             }
             _selection.Clear();
             paragraph.Layout.GetSelectionRects(new TextRange(a, b), _selection);
-            foreach (var part in _selection) Fill(dc, part.Offset(x, y), color ?? SelectionColor);
+            foreach (var part in _selection) HighlightBox(dc, part.Offset(x, y), paint, i);
         }
 
         static int ShapedOffset(int[]? offsets, int value)
@@ -108,9 +115,10 @@ internal sealed partial class LayoutTree
         }
     }
 
-    internal Boundary? TextHit(Point point)
+    internal Boundary? TextHit(Point point) => TextHit(point, HitTest(point));
+
+    internal Boundary? TextHit(Point point, int hit)
     {
-        int hit = HitTest(point);
         if (hit <= 0 || _boxes[hit].Style.Options?.Get("user-select") == "none") return null;
         int owner = _boxes[hit].Inline && _boxes[hit].Flow == null ? _boxes[hit].Owner : hit;
         ref var box = ref _boxes[owner];
@@ -222,18 +230,34 @@ internal sealed partial class LayoutTree
     {
         if (previous == current || _all) return;
         int a = previous, b = current, left = -1, right = -1;
+        bool descend = _dom.HasShadow || _css.BranchDescendants;
         int depth = Depth(a) - Depth(b);
-        while (depth > 0) { left = a; a = _dom.FlatParent(a); depth--; }
-        while (depth < 0) { right = b; b = _dom.FlatParent(b); depth++; }
+        while (depth > 0) { left = a; a = Visit(a); depth--; }
+        while (depth < 0) { right = b; b = Visit(b); depth++; }
         while (a > 0 && b > 0 && a != b)
         {
             left = a;
             right = b;
-            a = _dom.FlatParent(a);
-            b = _dom.FlatParent(b);
+            a = Visit(a);
+            b = Visit(b);
         }
-        StateChanged(left);
-        StateChanged(right);
+        if (descend)
+        {
+            StateChanged(left);
+            StateChanged(right);
+        }
+
+        int Visit(int node)
+        {
+            if (!descend && _dom.IsElement(node))
+            {
+                _style.Add(node);
+                InvalidateFollowing(node);
+                InvalidateOrdinals(node);
+                InvalidateRelations(node);
+            }
+            return _dom.FlatParent(node);
+        }
 
         int Depth(int node)
         {
@@ -252,6 +276,7 @@ internal sealed partial class LayoutTree
         if (_dom.Tag(id) != "dialog" || !_dom.ComposedConnected(id) || _dom.Attribute(id, "open") == null)
             throw new InvalidOperationException("Expected an open dialog.");
         if (!_modals.Contains(id)) _modals.Add(id);
+        _dom.SetSelectorState(id, DomTree.SelectorState.Modal, true);
     }
 
     private int _focus = -1;
@@ -283,7 +308,7 @@ internal sealed partial class LayoutTree
             if (_focus > 0) ChangedPixels(_focus);
             int previous = _focus;
             _dom.FocusTarget = _focus = id;
-            if (_css.UsesFocusWithin) InvalidateBranches(previous, id);
+            if (_css.UsesFocusWithin || _dom.HasShadow) InvalidateBranches(previous, id);
             if (_css.UsesFocus || _dom.HasShadow)
             {
                 StateChanged(previous);

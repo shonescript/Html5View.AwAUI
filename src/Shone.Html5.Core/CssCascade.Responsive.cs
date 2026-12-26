@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Shone.Html5;
 
 internal sealed partial class CssCascade
@@ -8,7 +10,11 @@ internal sealed partial class CssCascade
         internal bool Active;
     }
     private List<Condition>? _conditions;
-    private sealed record Guard(Guard? Outer, Condition? Media, ContainerQuery? Container);
+    private sealed record Guard(Guard? Outer, Condition? Media, ContainerQuery? Container, Layer? Layer = null, ScopeLimit? Scope = null)
+    {
+        internal readonly Layer? CurrentLayer = Layer ?? Outer?.CurrentLayer;
+        internal readonly ScopeLimit? CurrentScope = Scope ?? Outer?.CurrentScope;
+    }
     private Guard? _guard;
     private bool _readingStart;
     internal bool HasStartingStyle { get; private set; }
@@ -106,7 +112,14 @@ internal sealed partial class CssCascade
             case "@supports":
                 if (!Supports(value, !scope.IsEmpty)) return;
                 break;
-            case "@layer": break;
+            case "@layer":
+                if (ReadLayer(value) is not { } layer) return;
+                _guard = new(previous, null, null, layer);
+                break;
+            case "@scope":
+                if (ReadScope(value, parent) is not { } limit) return;
+                _guard = new(previous, null, null, Scope: limit);
+                break;
             default: return;
         }
         ParseRules(body, block, ref order, depth + 1, scope, parent);
@@ -116,13 +129,13 @@ internal sealed partial class CssCascade
     internal static bool SupportedCondition(string expression)
     {
         if (expression.Length is 0 or > 4096) return false;
-        return Supports(expression.AsSpan().Trim(), false);
+        return Supports(WithoutComments(expression).AsSpan().Trim(), false);
     }
 
     private static bool Supports(ReadOnlySpan<char> expression, bool nested)
     {
         try { return SupportCondition(expression.Trim(), nested, 0) == true; }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return false; }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or CssComplexityLimitException) { return false; }
     }
 
     // Preserve invalid syntax through negation. Parenthesized groups may
@@ -145,15 +158,7 @@ internal sealed partial class CssCascade
             var test = text[..close].Trim();
             if (test.IsEmpty) return null;
             bool? matches;
-            if (selector)
-            {
-                if (test is "&") matches = nested;
-                else
-                {
-                    try { _ = new Selector(test.ToString()); matches = true; }
-                    catch (ArgumentException) { matches = false; }
-                }
-            }
+            if (selector) matches = SupportsSelector(test);
             else matches = FindTopLevel(test, ":") < test.Length ? SupportsDeclaration(test) :
                 SupportCondition(test, nested, depth + 1);
             if (!matches.HasValue) return null;
@@ -223,52 +228,51 @@ internal sealed partial class CssCascade
         return changed;
     }
 
-    private static bool ReadPseudo(string name, ref ReadOnlySpan<char> selector, out Test test)
+    private static bool ReadPseudo(string name, ref ReadOnlySpan<char> selector, out Test test,
+        Group? parent, int depth, bool supports)
     {
         test = default;
-        name = name.ToLowerInvariant();
         string value = "";
-        if (name == "nth-child")
+        if (name is "nth-child" or "nth-last-child" or "nth-of-type" or "nth-last-of-type" or "lang" or "dir")
         {
             if (!Take(ref selector, '(')) return false;
             int end = FindTopLevel(selector, ")");
-            if (end is < 1 or > 256) return false;
+            if (end < 1 || end == selector.Length || end > 4096) return false;
             var argument = selector[..end].Trim();
-            int of = NthOfIndex(argument);
-            var formula = of < 0 ? argument : argument[..of].TrimEnd();
-            if (!TryParseAnB(formula, out int a, out int b)) return false;
-            value = $"{a},{b}";
-            Group? options = null;
-            if (of >= 0)
-            {
-                var filter = argument[(of + 2)..].Trim();
-                if (filter.IsEmpty) return false;
-                options = CompileGroup(filter, null, 0);
-                if (options.Alternatives.Length == 0) return false;
-            }
             selector = selector[(end + 1)..];
-            test = new(name, ':', value, Options: options);
-            return true;
-        }
-        else if (name is "lang" or "dir")
-        {
-            if (!Take(ref selector, '(')) return false;
-            int end = FindTopLevel(selector, ")");
-            if (end is < 1 or > 256) return false;
-            var argument = selector[..end].Trim();
             if (name == "dir")
             {
                 value = argument.ToString().ToLowerInvariant();
                 if (value is not ("ltr" or "rtl")) return false;
             }
-            else
+            else if (name == "lang")
             {
                 if (!TryParseLanguageRanges(argument, out value)) return false;
             }
-            selector = selector[(end + 1)..];
+            else
+            {
+                int of = NthOfIndex(argument);
+                var formula = of < 0 ? argument : argument[..of].TrimEnd();
+                if (!TryParseAnB(formula, out int a, out int b)) return false;
+                Group? options = null;
+                if (of >= 0)
+                {
+                    if (name is "nth-of-type" or "nth-last-of-type") return false;
+                    options = CompileGroup(argument[(of + 2)..].Trim(), parent, depth + 1, true, supports);
+                    if (options.Alternatives.Length == 0) return false;
+                }
+                test = new(name, ':', "", Options: options, Nth: new(a, b, options));
+                return true;
+            }
         }
-        else if (name is not ("root" or "first-child" or "last-child" or "only-child" or "empty" or "hover" or "active" or "focus" or "focus-within" or
-            "enabled" or "disabled" or "checked" or "required" or "optional" or "placeholder-shown" or "link" or "any-link" or "popover-open")) return false;
+        else if (name is not ("root" or "scope" or "first-child" or "last-child" or "only-child" or
+            "first-of-type" or "last-of-type" or "only-of-type" or "empty" or "hover" or "active" or
+            "focus" or "focus-visible" or "focus-within" or "enabled" or "disabled" or "checked" or
+            "required" or "optional" or "placeholder-shown" or "link" or "any-link" or "visited" or
+            "popover-open" or "modal" or "fullscreen" or "picture-in-picture" or "target" or "target-within" or
+            "valid" or "invalid" or "user-valid" or "user-invalid" or "autofill" or "-webkit-autofill" or
+            "read-only" or "read-write" or "default" or "indeterminate" or "in-range" or "out-of-range" or
+            "defined" or "open")) return false;
         test = new(name, ':', value);
         return true;
     }
@@ -301,35 +305,47 @@ internal sealed partial class CssCascade
         return -1;
     }
 
+    private sealed class NthFormula(int a, int b, Group? filter)
+    {
+        // Reuse a single cursor for an ordered run of siblings. Dynamic filters
+        // are never reused across calls because focus and input do not change attributes.
+        internal readonly bool Static = filter == null || filter.Alternatives.All(static parts =>
+            parts.All(static part => part.Tests.All(static t => t.Options == null && t.Op is not (':' or '@' or 'S'))));
+        internal double Revision;
+        internal int Parent = -1, Last = -1, Position;
+
+        internal bool Accepts(int position)
+        {
+            long delta = (long)position - b;
+            return a == 0 ? delta == 0 : delta % a == 0 && delta / a >= 0;
+        }
+    }
+
     private static bool TryParseAnB(ReadOnlySpan<char> formula, out int a, out int b)
     {
-        a = 0;
-        b = 0;
-        Span<char> compact = stackalloc char[64];
-        int length = 0;
-        foreach (char c in formula)
-        {
-            if (char.IsWhiteSpace(c)) continue;
-            if (length == compact.Length) return false;
-            compact[length++] = char.ToLowerInvariant(c);
-        }
-        var text = compact[..length];
-        if (text.SequenceEqual("odd")) { a = 2; b = 1; return true; }
-        if (text.SequenceEqual("even")) { a = 2; b = 0; return true; }
-        int n = text.IndexOf('n');
-        if (n < 0) return int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
-            System.Globalization.CultureInfo.InvariantCulture, out b);
-        if (text[(n + 1)..].IndexOf('n') >= 0) return false;
-        var coefficient = text[..n];
-        if (coefficient.IsEmpty || coefficient.SequenceEqual("+")) a = 1;
-        else if (coefficient.SequenceEqual("-")) a = -1;
-        else if (!int.TryParse(coefficient, System.Globalization.NumberStyles.AllowLeadingSign,
-            System.Globalization.CultureInfo.InvariantCulture, out a)) return false;
-        var offset = text[(n + 1)..];
+        a = b = 0;
+        if (formula.Equals("odd", StringComparison.OrdinalIgnoreCase)) { a = 2; b = 1; return true; }
+        if (formula.Equals("even", StringComparison.OrdinalIgnoreCase)) { a = 2; return true; }
+        int n = formula.IndexOfAny('n', 'N');
+        if (n < 0) return Integer(formula, out b);
+        var coefficient = formula[..n];
+        if (coefficient.IsEmpty || coefficient is "+") a = 1;
+        else if (coefficient is "-") a = -1;
+        else if (!Integer(coefficient, out a)) return false;
+        var offset = formula[(n + 1)..].TrimStart();
         if (offset.IsEmpty) return true;
         if (offset[0] is not ('+' or '-')) return false;
-        return int.TryParse(offset, System.Globalization.NumberStyles.AllowLeadingSign,
-            System.Globalization.CultureInfo.InvariantCulture, out b);
+        var digits = offset[1..].TrimStart();
+        if (digits.IsEmpty || !char.IsAsciiDigit(digits[0])) return false;
+        if (!long.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+            out long magnitude)) return false;
+        long signed = offset[0] == '-' ? -magnitude : magnitude;
+        if (signed is < int.MinValue or > int.MaxValue) return false;
+        b = (int)signed;
+        return true;
+
+        static bool Integer(ReadOnlySpan<char> input, out int result) => int.TryParse(input,
+            System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out result);
     }
 
     private static bool TryParseLanguageRanges(ReadOnlySpan<char> argument, out string value)
@@ -341,9 +357,14 @@ internal sealed partial class CssCascade
             int comma = FindTopLevel(argument, ",");
             var range = argument[..comma].Trim();
             if (range.Length >= 2 && range[0] is '\'' or '"' && range[^1] == range[0]) range = range[1..^1];
-            if (range.IsEmpty) return false;
-            foreach (char c in range)
-                if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '*')) return false;
+            if (range.IsEmpty || comma == argument.Length - 1) return false;
+            foreach (var section in range.Split('-'))
+            {
+                var part = range[section];
+                if (part is "*") continue;
+                if (part.Length is < 1 or > 8) return false;
+                foreach (char c in part) if (!char.IsAsciiLetterOrDigit(c)) return false;
+            }
             ranges.Add(range.ToString().ToLowerInvariant());
             if (comma == argument.Length) break;
             argument = argument[(comma + 1)..];
@@ -363,39 +384,52 @@ internal sealed partial class CssCascade
         return -1;
     }
 
-    private static bool StructuralMatch(DomTree dom, int id, Test test, ref int budget)
+    private static bool StructuralMatch(DomTree dom, int id, in Test test, ref int budget, int scope)
     {
         switch (test.Name)
         {
-            case "root": return dom.Parent(id) == 0;
-            case "dir": return Direction(dom, id) == test.Value;
+            case "root": return dom.Tag(dom.Parent(id)) == "#document";
+            case "scope": return dom.IsElement(scope) ? id == scope : dom.Tag(dom.Parent(id)) == "#document";
+            case "dir": return Direction(dom, id, ref budget) == test.Value;
             case "lang": return LanguageMatches(dom, id, test.Value);
             case "focus": return dom.FocusTarget == id;
+            case "focus-visible": return dom.FocusTarget == id && (dom.KeyboardFocus || dom.IsTextEntry(id));
             case "hover": return dom.FlatContains(id, dom.HoverTarget);
             case "active": return dom.FlatContains(id, dom.PressedTarget);
             case "focus-within": return dom.HasFocusWithin(id);
+            case "target": return dom.TargetElement == id;
+            case "target-within": return dom.FlatContains(id, dom.TargetElement);
             case "link": case "any-link": return dom.Tag(id) is "a" or "area" && dom.Attribute(id, "href") != null;
+            case "visited": return false; // History is not exposed through selector queries.
             case "enabled": case "disabled": return dom.CanDisable(id) && dom.Disabled(id) == (test.Name == "disabled");
-            case "checked": return dom.IsChecked(id);
+            case "checked": return dom.IsChecked(id) && !dom.IsIndeterminateCheckbox(id);
             case "popover-open": return dom.PopoverOpen(id);
+            case "open": return dom.Tag(id) is "details" or "dialog" && dom.Attribute(id, "open") != null || dom.PopoverOpen(id);
+            case "modal": return dom.Modal(id) || id == dom.FullscreenElement;
+            case "fullscreen": return id == dom.FullscreenElement;
+            case "picture-in-picture": return id == dom.PictureInPictureElement;
+            case "defined": return dom.Defined(id);
             case "optional": case "required":
-                return dom.Tag(id) is "input" or "textarea" or "select" &&
-                    (dom.Attribute(id, "required") != null) == (test.Name == "required");
+                return dom.AcceptsRequired(id) && (dom.Attribute(id, "required") != null) == (test.Name == "required");
             case "placeholder-shown":
-                return dom.Tag(id) is "input" or "textarea" && dom.Attribute(id, "placeholder") != null && dom.FormValue(id).Length == 0;
+                return dom.AcceptsPlaceholder(id) && dom.Attribute(id, "placeholder") != null && dom.FormValue(id).Length == 0;
+            case "autofill": case "-webkit-autofill": return dom.Autofilled(id);
+            case "read-only": case "read-write": return dom.ReadWrite(id) == (test.Name == "read-write");
+            case "default": return dom.DefaultControl(id, ref budget);
+            case "indeterminate": return dom.IndeterminateControl(id, ref budget);
+            case "valid": case "invalid": case "user-valid": case "user-invalid":
+                return dom.MatchesValidity(id, test.Name, ref budget);
+            case "in-range": case "out-of-range":
+                return dom.RangeState(id) is bool inRange && inRange == (test.Name == "in-range");
             case "first-child": return ElementSibling(dom, id, true, ref budget) < 0;
             case "last-child": return ElementSibling(dom, id, false, ref budget) < 0;
             case "only-child": return ElementSibling(dom, id, true, ref budget) < 0 && ElementSibling(dom, id, false, ref budget) < 0;
-            case "nth-child":
-                if (test.Options == null) return NthMatches(test.Value, dom.ElementOrdinal(id, ref budget));
-                if (!MatchesAny(dom, test.Options, id, ref budget)) return false;
-                int ordinal = 0;
-                for (int sibling = dom.PreviousSibling(id); sibling >= 0; sibling = dom.PreviousSibling(sibling))
-                {
-                    Require(--budget >= 0);
-                    if (dom.IsElement(sibling) && MatchesAny(dom, test.Options, sibling, ref budget)) ordinal++;
-                }
-                return NthMatches(test.Value, ordinal + 1);
+            case "first-of-type": return !HasTypeSibling(dom, id, true, ref budget);
+            case "last-of-type": return !HasTypeSibling(dom, id, false, ref budget);
+            case "only-of-type": return !HasTypeSibling(dom, id, true, ref budget) && !HasTypeSibling(dom, id, false, ref budget);
+            case "nth-child" when test.Options == null: return test.Nth!.Accepts(dom.ElementOrdinal(id, ref budget));
+            case "nth-child": case "nth-last-child": case "nth-of-type": case "nth-last-of-type":
+                return MatchNth(dom, id, test, scope, ref budget);
             case "empty":
                 for (int c = dom.FirstChild(id); c >= 0; c = dom.NextSibling(c))
                 {
@@ -407,68 +441,154 @@ internal sealed partial class CssCascade
         }
     }
 
-    private static bool MatchesAny(DomTree dom, Group group, int id, ref int budget)
+    private static bool SameType(DomTree dom, int a, int b) =>
+        dom.Tag(a) == dom.Tag(b) && dom.NamespaceOf(a) == dom.NamespaceOf(b);
+
+    private static bool HasTypeSibling(DomTree dom, int id, bool previous, ref int budget)
     {
-        foreach (var alternative in group.Alternatives)
-            if (Matches(dom, alternative, id, ref budget)) return true;
+        for (int i = ElementSibling(dom, id, previous, ref budget); i >= 0; i = ElementSibling(dom, i, previous, ref budget))
+            if (SameType(dom, i, id)) return true;
         return false;
     }
 
-    private static bool NthMatches(string formula, int position)
+    private static bool MatchNth(DomTree dom, int id, in Test test, int scope, ref int budget)
     {
-        int comma = formula.IndexOf(',');
-        if (comma < 1 || !int.TryParse(formula.AsSpan(0, comma), out int a) ||
-            !int.TryParse(formula.AsSpan(comma + 1), out int b)) return false;
-        int offset = position - b;
-        if (a == 0) return offset == 0;
-        return offset % a == 0 && offset / a >= 0;
+        var group = test.Options;
+        if (group != null && !MatchesAny(dom, group, id, scope, ref budget)) return false;
+        bool previous = test.Name is "nth-child" or "nth-of-type";
+        bool byType = test.Name is "nth-of-type" or "nth-last-of-type";
+        var formula = test.Nth!;
+        int parent = dom.Parent(id);
+        if (formula.Static && parent >= 0 && formula.Parent == parent && formula.Revision == dom.QueryRevision &&
+            (!byType || SameType(dom, formula.Last, id)))
+        {
+            if (id == formula.Last) return formula.Accepts(formula.Position);
+            for (int i = ElementSibling(dom, id, true, ref budget); i >= 0; i = ElementSibling(dom, i, true, ref budget))
+            {
+                if (i == formula.Last)
+                {
+                    formula.Last = id;
+                    formula.Position += previous ? 1 : -1;
+                    return formula.Accepts(formula.Position);
+                }
+                if ((!byType || SameType(dom, i, id)) && (group == null || MatchesAny(dom, group, i, scope, ref budget))) break;
+            }
+        }
+        int ordinal = 1;
+        for (int i = ElementSibling(dom, id, previous, ref budget); i >= 0; i = ElementSibling(dom, i, previous, ref budget))
+        {
+            if (byType && !SameType(dom, i, id) || group != null && !MatchesAny(dom, group, i, scope, ref budget)) continue;
+            ordinal++;
+        }
+        if (formula.Static && budget > 0)
+        {
+            formula.Parent = parent;
+            formula.Revision = dom.QueryRevision;
+            formula.Last = id;
+            formula.Position = ordinal;
+        }
+        return formula.Accepts(ordinal);
     }
 
-    private static string? Direction(DomTree dom, int id)
+    private static bool MatchesAny(DomTree dom, Group group, int id, int scope, ref int budget)
     {
-        for (int current = id; current > 0; current = dom.Parent(current))
+        foreach (var alternative in group.Alternatives)
+            if (Matches(dom, alternative, id, ref budget, scope: scope)) return true;
+        return false;
+    }
+
+    private static string Direction(DomTree dom, int id, ref int budget)
+    {
+        for (int current = id; current > 0; current = dom.SelectorParent(current))
         {
-            var value = dom.Attribute(current, "dir");
-            if (value == null) continue;
-            value = value.Trim().ToLowerInvariant();
-            if (value is "ltr" or "rtl") return value;
-            if (value == "auto") return null;
+            Require(--budget >= 0);
+            string? dir = dom.Attribute(current, "dir");
+            if (string.Equals(dir, "ltr", StringComparison.OrdinalIgnoreCase)) return "ltr";
+            if (string.Equals(dir, "rtl", StringComparison.OrdinalIgnoreCase)) return "rtl";
+            string tag = dom.Tag(current);
+            if (tag != "bdi" && !string.Equals(dir, "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                if (tag == "input" && dom.InputType(current) == "tel") return "ltr";
+                continue;
+            }
+            if (tag is "input" or "textarea") return FirstDirection(dom.FormValue(current), ref budget) ?? "ltr";
+            if (ScanDirection(dom, current, ref budget) is { } result) return result;
         }
         return "ltr";
+    }
+
+    private static string? ScanDirection(DomTree dom, int id, ref int budget)
+    {
+        for (int child = dom.FirstChild(id); child >= 0; child = dom.NextSibling(child))
+        {
+            Require(--budget >= 0);
+            string tag = dom.Tag(child);
+            if (tag is "bdi" or "script" or "style" or "textarea") continue;
+            if (tag == "#text")
+            {
+                if (FirstDirection(dom.TextContent(child), ref budget) is { } direction) return direction;
+                continue;
+            }
+            if (dom.Attribute(child, "dir")?.ToLowerInvariant() is "ltr" or "rtl" or "auto") continue;
+            if (ScanDirection(dom, child, ref budget) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    private static string? FirstDirection(string text, ref int budget)
+    {
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            Require(--budget >= 0);
+            if (rune.Value is 0x200f or 0x061c) return "rtl";
+            if (rune.Value == 0x200e) return "ltr";
+            if (!Rune.IsLetter(rune)) continue;
+            return rune.Value is >= 0x0590 and <= 0x08ff or >= 0xfb1d and <= 0xfdff or
+                >= 0xfe70 and <= 0xfeff or >= 0x10800 and <= 0x10fff or >= 0x1e800 and <= 0x1eeff ? "rtl" : "ltr";
+        }
+        return null;
     }
 
     private static bool LanguageMatches(DomTree dom, int id, string ranges)
     {
         string? language = null;
-        for (int current = id; current > 0; current = dom.Parent(current))
+        for (int current = id; current > 0; current = dom.SelectorParent(current))
         {
-            language = dom.Attribute(current, "lang") ?? dom.Attribute(current, "xml:lang");
+            language = dom.Attribute(current, "xml:lang") ?? dom.Attribute(current, "lang");
             if (language != null) break;
         }
-        if (string.IsNullOrWhiteSpace(language)) return false;
-        var tags = language.Trim().ToLowerInvariant().Split('-');
-        foreach (string range in ranges.Split(','))
-        {
-            if (range == "*") return true;
-            var subtags = range.Split('-');
-            int tagIndex = 0;
-            bool matched = true;
-            foreach (string subtag in subtags)
-            {
-                if (subtag == "*")
-                {
-                    if (tagIndex < tags.Length) tagIndex++;
-                    continue;
-                }
-                if (tagIndex >= tags.Length || !tags[tagIndex].Equals(subtag, StringComparison.OrdinalIgnoreCase))
-                {
-                    matched = false;
-                    break;
-                }
-                tagIndex++;
-            }
-            if (matched) return true;
-        }
+        var tags = language.AsSpan().Trim();
+        if (tags.IsEmpty) return false;
+        foreach (var range in ranges.AsSpan().Split(','))
+            if (LanguageRangeMatches(tags, ranges.AsSpan(range))) return true;
         return false;
+    }
+
+    // RFC 4647 extended filtering allows intermediate subtags (e.g. zh-Hans-CN
+    // for zh-CN), but a singleton such as a private-use marker ends the search.
+    private static bool LanguageRangeMatches(ReadOnlySpan<char> tags, ReadOnlySpan<char> range)
+    {
+        var tag = tags.Split('-');
+        bool first = true;
+        foreach (var part in range.Split('-'))
+        {
+            var word = range[part];
+            if (first)
+            {
+                first = false;
+                if (!tag.MoveNext() || word is not "*" && !tags[tag.Current].Equals(word, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                continue;
+            }
+            if (word is "*") continue;
+            while (true)
+            {
+                if (!tag.MoveNext()) return false;
+                var subtag = tags[tag.Current];
+                if (subtag.Equals(word, StringComparison.OrdinalIgnoreCase)) break;
+                if (subtag.Length <= 1) return false;
+            }
+        }
+        return !first;
     }
 }

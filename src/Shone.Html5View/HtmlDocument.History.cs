@@ -100,8 +100,10 @@ public sealed partial class HtmlDocument
         _historyIndex = next;
         var entry = _fragmentHistory[next];
         _address = entry.Address;
+        _dom.SetTargetFragment(entry.Fragment);
         _styleBaseRevision = -1;
         Tree.Scroll(entry.X, entry.Y);
+        Tree.TextFragment(entry.Fragment);
         _script?.QueueHashChange(old, Hash(entry.Fragment), traverse: true);
         return true;
     }
@@ -111,7 +113,12 @@ public sealed partial class HtmlDocument
 
     private void RevealFragment(string fragment)
     {
+        _dom.SetTargetFragment(fragment);
         _script?.QueueFragmentReveal(-1);
+        int textTarget = Tree.TextFragment(fragment);
+        if (textTarget > 0) { Tree.RevealElement(textTarget, true); return; }
+        int directive = fragment.IndexOf(":~:", StringComparison.Ordinal);
+        if (directive >= 0) fragment = fragment[..directive];
         if (fragment.Length == 0) { Tree.Scroll(0, 0); return; }
         int target = _dom.ById(fragment);
         for (int id = target; id > 0; id = _dom.Parent(id))

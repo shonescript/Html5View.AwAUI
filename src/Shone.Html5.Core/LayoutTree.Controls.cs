@@ -136,6 +136,9 @@ internal sealed partial class LayoutTree
         if (tag == "select")
         {
             float longest = 0;
+            int selectRows = SelectRows(id);
+            bool fitSelection = selectRows == 1 && s.Options?.Get("field-sizing") == "content";
+            int selected = fitSelection ? _dom.SelectedOption(id) : -1;
             if (!_visibleOptions.TryGetValue(id, out var options)) _visibleOptions[id] = options = [];
             options.Clear();
             foreach (int option in _dom.Options(id))
@@ -144,15 +147,15 @@ internal sealed partial class LayoutTree
                 if (_dom.Attribute(option,"hidden") != null ||
                     _dom.Tag(group) == "optgroup" && _dom.Attribute(group,"hidden") != null) continue;
                 options.Add(option);
-                longest = Math.Max(longest,ChoiceLabel(option,OptionLabel(option),s).Width);
+                if (!fitSelection || option == selected)
+                    longest = Math.Max(longest,ChoiceLabel(option,OptionLabel(option),s).Width);
             }
             if (_selectStart.TryGetValue(id, out int start))
             {
                 int visibleRows = SelectRows(id);
                 _selectStart[id] = visibleRows <= 1 ? 0 : Math.Min(start, Math.Max(0, options.Count - visibleRows));
             }
-            int selectRows = SelectRows(id);
-            width ??= longest + (selectRows == 1 ? 22 : 19);
+            width ??= longest + (selectRows != 1 ? 19 : s.Options?.Get("appearance") == "none" ? 6 : 22);
             height ??= selectRows == 1 ? Math.Max(s.LineHeight, s.FontSize * 1.23f) : selectRows * SelectRowHeight(s);
             return;
         }
@@ -174,11 +177,26 @@ internal sealed partial class LayoutTree
         }
         bool multiline = tag == "textarea";
         float columns = Dimension(id, multiline ? "cols" : "size") is > 0 and var count ? count : 20;
-        if (s.Options?.Get("field-sizing") == "content")
+        if (s.Options?.Get("field-sizing") == "content" && (!width.HasValue || multiline && !height.HasValue))
         {
             string value = _dom.FormValue(id);
+            if (!multiline && InputType(id) == "password") value = new string('\u2022', value.Length);
             if (value.Length == 0) value = _dom.Attribute(id, "placeholder") ?? "";
-            width ??= Math.Max(1, MathF.Ceiling(ChoiceLabel(id, value, s).Width));
+            if (multiline)
+            {
+                float padding = s.PaddingLeft + s.PaddingRight;
+                float available = _boxes[id].Available;
+                float lineWidth = width.HasValue ? width.Value - (s.BorderBox ? padding : 0) :
+                    available - s.MarginLeft - s.MarginRight - padding;
+                lineWidth = ClampSize(lineWidth, available, s.MinWidthSize, s.MaxWidthSize, s.BorderBox ? padding : 0);
+                bool wrap = !string.Equals(_dom.Attribute(id, "wrap"), "off", StringComparison.OrdinalIgnoreCase);
+                var layout = LayoutText(value, s with { WhiteSpace = wrap ? WhiteSpace.PreWrap : WhiteSpace.Pre },
+                    Math.Max(1, lineWidth));
+                _paragraphs++;
+                width ??= Math.Max(1, MathF.Ceiling(layout.Width));
+                height ??= Math.Max(s.LineHeight, layout.Height);
+            }
+            else width ??= Math.Max(1, MathF.Ceiling(ChoiceLabel(id, value, s).Width));
         }
         float rows = Dimension(id, "rows") is > 0 and var lines ? lines : 2;
         width ??= Dimension(id, "width") ?? Math.Min(1000000, MathF.Ceiling(columns * s.FontSize * (multiline ? .6f : .615f)));
@@ -209,9 +227,12 @@ internal sealed partial class LayoutTree
                 }
                 else
                 {
-                    dc.FillRect(box,check?accent:ink);
-                    if (!check && d>2) dc.FillRect(new Rect(x+1,y+1,w-2,h-2),Color.White);
-                    if (check)
+                    bool mixed = _dom.Indeterminate(id);
+                    dc.FillRect(box,check||mixed?accent:ink);
+                    if (mixed)
+                        dc.DrawLine(new Point(cx-d*.3f,cy),new Point(cx+d*.3f,cy),Color.White,new Stroke(Math.Max(1,d*.14f)));
+                    else if (!check && d>2) dc.FillRect(new Rect(x+1,y+1,w-2,h-2),Color.White);
+                    else if (check)
                     {
                         var stroke = new Stroke(Math.Max(1,d*.14f));
                         var bend = new Point(cx-d*.08f,cy+d*.22f);
@@ -252,6 +273,8 @@ internal sealed partial class LayoutTree
                     CultureInfo.InvariantCulture,out int rgb)?Color.FromRgb((byte)(rgb>>16),(byte)(rgb>>8),(byte)rgb):Color.Black);
                 return true;
             case "button": case "submit": case "reset": case "file":
+                if (kind == "file" && CascadeAt(id).HasPseudo(CssCascade.PseudoTarget.FileButton) &&
+                    PaintFileButton(dc, id, box, style, track)) return true;
                 var label = ChoiceLabel(id,kind=="file"?"\u9009\u62e9\u6587\u4ef6    \u672a\u9009\u62e9\u6587\u4ef6":ButtonText(id),style);
                 if (style.Background.IsTransparent)dc.FillRect(kind=="file"?new Rect(x,y,style.FontSize*4+12,h):box,track);
                 label.Layout.Paint(dc,new Point(kind=="file"?x+5:cx-label.Width/2,cy-label.Layout.Height/2),new Paint(ink));
@@ -281,11 +304,11 @@ internal sealed partial class LayoutTree
                     text.Layout.Paint(dc,new Point(x+3,top+(line-text.Layout.Height)/2),
                         new Paint(selected?Color.White:_dom.OptionDisabled(option)?ink.WithAlpha(.5f):ink));
                 }
-                if (rows==1)
+                if (rows==1 && style.Options?.Get("appearance") != "none")
                 {
                     for(int i=0;i<4;i++)dc.FillRect(new Rect(box.Right-13+i,cy-2+i,7-i*2,1),ink);
                 }
-                else if(total>rows)
+                else if(rows>1 && total>rows)
                 {
                     dc.FillRect(new Rect(box.Right-10,y,10,h),track);
                     dc.FillRect(new Rect(box.Right-9,y+1+(h-2)*first/total,8,Math.Max(4,(h-2)*rows/total)),accent);

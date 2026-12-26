@@ -4,7 +4,7 @@ using AwAUI.Graphics.Text;
 namespace Shone.Html5;
 
 internal sealed record CssWebFont(string Family, string Source, int Weight, FontStyle Style,
-    (int Low, int High)[] Ranges)
+    (int Low, int High)[] Ranges, string Display = "auto", string? LocalFamily = null)
 {
     internal bool Covers(int scalar)
     {
@@ -23,7 +23,16 @@ internal sealed partial class CssCascade
     private void ReadFontFace(ReadOnlySpan<char> css)
     {
         if ((_fontRules?.Count ?? 0) >= 64) return;
-        string? family = null, source = null;
+        if (ParseFontFace(css) is { } font) (_fontRules ??= []).Add((font, _guard));
+    }
+
+    internal static CssWebFont? ParseScriptFont(string descriptors, string source) =>
+        FindTopLevel(source, ";{}") == source.Length ? ParseFontFace(descriptors + "src:" + source + ";") : null;
+
+    private static CssWebFont? ParseFontFace(ReadOnlySpan<char> css)
+    {
+        string? family = null, source = null, local = null;
+        string display = "auto";
         int weight = 400;
         FontStyle style = FontStyle.Normal;
         List<(int, int)>? ranges = null;
@@ -33,17 +42,22 @@ internal sealed partial class CssCascade
             switch (key.ToString().ToLowerInvariant())
             {
                 case "font-family":
-                    if (value.Length > 128 || value.Contains(',')) return;
+                    if (value.Length > 128 || value.Contains(',')) return null;
                     family = UnquoteFace(value).ToString();
                     break;
                 case "font-weight":
                     if (value is "normal") weight = 400;
                     else if (value is "bold") weight = 700;
-                    else if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out weight) || weight is < 1 or > 1000) return;
+                    else if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out weight) || weight is < 1 or > 1000) return null;
                     break;
                 case "font-style":
-                    if (value is not ("normal" or "italic" or "oblique")) return;
+                    if (value is not ("normal" or "italic" or "oblique")) return null;
                     style = value is "italic" ? FontStyle.Italic : value is "oblique" ? FontStyle.Oblique : FontStyle.Normal;
+                    break;
+                case "font-display":
+                    if (value.Length > 8) break;
+                    var mode = value.ToString().ToLowerInvariant();
+                    if (mode is "auto" or "block" or "swap" or "fallback" or "optional") display = mode;
                     break;
                 case "src":
                     while (!value.IsEmpty)
@@ -51,6 +65,11 @@ internal sealed partial class CssCascade
                         int comma = FindTopLevel(value, ",");
                         var part = value[..comma].Trim();
                         value = value[comma..].TrimStart(',').TrimStart();
+                        if (part.Length is > 7 and <= 136 && part.StartsWith("local(", StringComparison.OrdinalIgnoreCase) && part[^1] == ')')
+                        {
+                            local ??= UnquoteFace(part[6..^1].Trim()).ToString();
+                            continue;
+                        }
                         if (!part.StartsWith("url(", StringComparison.OrdinalIgnoreCase)) continue;
                         part = part[4..];
                         int close = FindTopLevel(part, ")");
@@ -72,7 +91,7 @@ internal sealed partial class CssCascade
                     {
                         var token = value[segment].Trim();
                         if (ranges.Count >= 64 || token.Length is < 3 or > 15 ||
-                            !token.StartsWith("U+", StringComparison.OrdinalIgnoreCase)) return;
+                            !token.StartsWith("U+", StringComparison.OrdinalIgnoreCase)) return null;
                         var digits = token[2..];
                         int dash = digits.IndexOf('-');
                         int low, high;
@@ -80,22 +99,22 @@ internal sealed partial class CssCascade
                         {
                             if (digits.Length > 6 || !digits[digits.IndexOf('?')..].Trim('?').IsEmpty ||
                                 !Hex(digits.ToString().Replace('?', '0'), out low) ||
-                                !Hex(digits.ToString().Replace('?', 'F'), out high)) return;
+                                !Hex(digits.ToString().Replace('?', 'F'), out high)) return null;
                         }
                         else
                         {
-                            if (!Hex(dash < 0 ? digits : digits[..dash], out low)) return;
+                            if (!Hex(dash < 0 ? digits : digits[..dash], out low)) return null;
                             high = low;
-                            if (dash >= 0 && !Hex(digits[(dash + 1)..], out high)) return;
+                            if (dash >= 0 && !Hex(digits[(dash + 1)..], out high)) return null;
                         }
-                        if (high > 0x10ffff || low > high) return;
+                        if (high > 0x10ffff || low > high) return null;
                         ranges.Add((low, high));
                     }
                     break;
             }
         }
-        if (!string.IsNullOrWhiteSpace(family) && source != null)
-            (_fontRules ??= []).Add((new(family, source, weight, style, ranges?.ToArray() ?? []), _guard));
+        if (string.IsNullOrWhiteSpace(family) || source == null && string.IsNullOrEmpty(local)) return null;
+        return new(family, source ?? "", weight, style, ranges?.ToArray() ?? [], display, local);
 
         static bool Hex(ReadOnlySpan<char> number, out int result) =>
             int.TryParse(number, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out result) &&
@@ -140,8 +159,9 @@ internal sealed partial class LayoutTree
         FontsChanged();
     }
 
-    internal void FontAvailable(string family)
+    internal void FontsAvailable(HashSet<string> families)
     {
+        if (families.Count == 0) return;
         _inlineMetrics = default;
         _lastFormat = null;
         // These layouts retain shaped glyph runs independently of the text
@@ -153,7 +173,7 @@ internal sealed partial class LayoutTree
         _markerCache.Clear();
         if (_all) _controlText.Clear();
         if (_all) return;
-        // Rebuild only formatting contexts that can use this family. Include
+        // Walk once for all families affected by one font transfer. Include
         // generated runs, which do not have a dedicated DOM text node.
         for (int id = 1; id < Math.Min(_boxes.Length, _dom.Count); id++)
         {
@@ -168,7 +188,13 @@ internal sealed partial class LayoutTree
             ChangedPixels(id);
         }
 
-        bool Uses(BoxStyle style) => style.FontList?.Names.Contains(family, StringComparer.OrdinalIgnoreCase) == true;
+        bool Uses(in BoxStyle style)
+        {
+            if (style.FontList is not { } list) return false;
+            foreach (var name in list.Names)
+                if (families.Contains(name)) return true;
+            return false;
+        }
         bool Pseudo(bool before, int node, CssCascade cascade) => cascade.PseudoContent(node, before) != null &&
             Uses(cascade.PseudoStyle(node, before, _boxes[node].Style, out _, out _));
     }

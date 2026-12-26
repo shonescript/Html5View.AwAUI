@@ -9,6 +9,25 @@ internal sealed partial class LayoutTree
 {
     private static string NumberText(float value) => value.ToString("0.######", CultureInfo.InvariantCulture);
     private static string Pixels(float value) => NumberText(value) + "px";
+    private static string GapText(GridBreadth gap, float font) => gap.Unit switch
+    {
+        GridUnit.Fraction => NumberText(gap.Value * 100) + "%",
+        GridUnit.Px or GridUnit.Em => Pixels(gap.Pixels(font).Value),
+        _ => "normal"
+    };
+
+    private static string InsetsText(in BoxStyle style)
+    {
+        var flow = style.Flow;
+        var options = style.Options;
+        string top = options?.Get("top") ?? Dimension(flow?.Top ?? default);
+        string right = options?.Get("right") ?? Dimension(flow?.Right ?? default);
+        string bottom = options?.Get("bottom") ?? Dimension(flow?.Bottom ?? default);
+        string left = options?.Get("left") ?? Dimension(flow?.Left ?? default);
+        if (right != left) return $"{top} {right} {bottom} {left}";
+        if (top != bottom) return $"{top} {right} {bottom}";
+        return top == right ? top : $"{top} {right}";
+    }
     private static string AnimationValues(CssAnimation? item, Func<CssAnimation, string> value, string initial)
     {
         if (item == null) return initial;
@@ -100,7 +119,14 @@ internal sealed partial class LayoutTree
         static string Part(float value,bool percent)=>value<0?"auto":percent?NumberText(value)+"%":Pixels(value);
     }
 
-    internal string ComputedValue(int id, string name, int pseudo)
+    internal string ComputedPseudoValue(int id, string name, string selector)
+    {
+        var target = CssCascade.ParsePseudo(selector, out string? argument);
+        if (target is CssCascade.PseudoTarget.Invalid or CssCascade.PseudoTarget.Part or CssCascade.PseudoTarget.Slotted) return "";
+        return ComputedValue(id, name, (int)target, argument);
+    }
+
+    internal string ComputedValue(int id, string name, int pseudo, string? argument = null)
     {
         if (!_dom.IsElement(id)) return "";
         Ensure(true);
@@ -112,7 +138,13 @@ internal sealed partial class LayoutTree
         string? content = null;
         CssVariableEnvironment? env = null;
         PseudoBox? pseudoBox = null;
-        if (pseudo != 0)
+        if (pseudo > 2)
+        {
+            var data = CascadeAt(id).ResolvePseudo(id, (CssCascade.PseudoTarget)pseudo, s, argument);
+            (s, content, env) = (data.Style, data.Content, data.Variables);
+            if (name == "content" && data.ContentSet && content == null) return "none";
+        }
+        else if (pseudo != 0)
         {
             s = CascadeAt(id).PseudoStyle(id, pseudo == 1, s, out content, out env);
             if (_generatedBoxes.TryGetValue((id, pseudo == 1), out pseudoBox)) s = pseudoBox.Style;
@@ -152,7 +184,17 @@ internal sealed partial class LayoutTree
             "container-type" => s.ContainerScroll ? "scroll-state" : s.ContainerInline ? "inline-size" : "normal",
             "scroll-behavior" or "overscroll-behavior" or "user-select" or "touch-action" => "auto",
             "content-visibility" => "visible",
-            "scroll-snap-type" or "scroll-snap-align" or "contain" or "anchor-name" or "position-area" => "none",
+            "scroll-snap-type" or "scroll-snap-align" or "contain" or "contain-intrinsic-size" or "margin-trim" or "view-transition-name" => "none",
+            "scroll-padding" or "scroll-padding-top" or "scroll-padding-right" or "scroll-padding-bottom" or "scroll-padding-left" or
+                "scrollbar-color" or "scrollbar-width" or "scrollbar-gutter" or "will-change" or "forced-color-adjust" or "accent-color" => "auto",
+            "scroll-margin" or "scroll-margin-top" or "scroll-margin-right" or "scroll-margin-bottom" or "scroll-margin-left" => "0px",
+            "field-sizing" => "fixed",
+            "color-scheme" => "normal",
+            "caret-color" => CssColor(s.Foreground),
+            "zoom" => "1",
+            "appearance" => _dom.Tag(id) is "input" or "button" or "select" or "textarea" or "progress" or "meter" ? "auto" : "none",
+            "aspect-ratio" => s.AspectRatio > 0 ? NumberText(s.AspectRatio) + " / 1" : "auto",
+            "inset" => InsetsText(s),
             "reading-flow" => "normal",
             "visibility" => s.Invisible ? "hidden" : "visible",
             "object-fit" => s.Fit == ObjectFit.ScaleDown ? "scale-down" : s.Fit.ToString().ToLowerInvariant(),
@@ -245,6 +287,10 @@ internal sealed partial class LayoutTree
             "overflow" when s.OverflowX != s.OverflowY => $"{s.OverflowX} {s.OverflowY}".ToLowerInvariant(),
             "overflow" or "overflow-x" => s.OverflowX.ToString().ToLowerInvariant(),
             "overflow-y" => s.OverflowY.ToString().ToLowerInvariant(),
+            "gap" or "grid-gap" when s.Grid is { } grid && grid.RowGap != grid.ColumnGap =>
+                GapText(grid.RowGap, s.FontSize) + " " + GapText(grid.ColumnGap, s.FontSize),
+            "gap" or "grid-gap" or "row-gap" or "grid-row-gap" => GapText(s.Grid?.RowGap ?? default, s.FontSize),
+            "column-gap" or "grid-column-gap" => GapText(s.Grid?.ColumnGap ?? default, s.FontSize),
             "grid-template-columns" => pseudo != 0 ? "none" : s.Grid?.Columns?.Keyword ?? TrackText((box.Flow as GridFlow)?.ColumnSizes),
             "grid-template-rows" => pseudo != 0 ? "none" : s.Grid?.Rows?.Keyword ?? TrackText((box.Flow as GridFlow)?.RowSizes),
             "font-size" => Pixels(s.FontSize), "line-height" => Pixels(s.LineHeight),

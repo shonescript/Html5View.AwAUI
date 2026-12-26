@@ -270,14 +270,21 @@ internal sealed partial class LayoutTree
             float? a = from.Resolve(basis), b = to.Resolve(basis);
             if (a == null || b == null)
             {
-                if (!box.Measured || a == b || target.Options?.Get("interpolate-size") != "allow-keywords")
+                bool calculated = from.Calculated || to.Calculated;
+                if (!box.Measured || a == null && b == null && (!calculated || from.Unit != to.Unit) ||
+                    !calculated && target.Options?.Get("interpolate-size") != "allow-keywords")
                     return immediate;
                 float padding = horizontal ? target.PaddingLeft + target.PaddingRight : target.PaddingTop + target.PaddingBottom;
                 float extra = target.BorderBox ? padding : 0;
                 a ??= (horizontal ? box.Local.Width : box.Local.Height) - padding + extra;
                 if (!b.HasValue)
                 {
-                    if (!horizontal) b = (box.Flow?.Total ?? 0) + extra;
+                    if (!horizontal)
+                    {
+                        if (box.Flow == null && box.DeferredExtent > 0) RealizeContent(id);
+                        float natural = Math.Max(0, (box.Flow?.Total ?? 0) - (box.Flow?.CollapsedAfter ?? 0));
+                        b = natural + extra;
+                    }
                     else
                     {
                         float available = basis - padding - target.MarginLeft - target.MarginRight;
@@ -288,6 +295,7 @@ internal sealed partial class LayoutTree
                             b = IntrinsicWidth(to.Unit, min, max, available) + extra;
                         }
                     }
+                    b = to.FromIntrinsic(Math.Max(0, b.Value));
                 }
             }
             return float.IsFinite(a.Value) && float.IsFinite(b.Value) ? new(clock, a.Value, b.Value, to) : immediate;

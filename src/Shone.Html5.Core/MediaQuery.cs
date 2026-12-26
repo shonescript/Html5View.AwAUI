@@ -8,7 +8,7 @@ internal readonly record struct MediaViewport(float Width, float Height, float D
 // Shared immutable query plan. Unsupported or malformed branches never become true under `not`.
 internal sealed class MediaQuery
 {
-    private enum Axis { Width, Height, Dpr, Orientation, Print, ReducedMotion, Dark, ForcedColors, Browser, Srgb, AspectRatio }
+    private enum Axis { Width, Height, Dpr, Orientation, Print, ReducedMotion, Dark, ForcedColors, Browser, Srgb, AspectRatio, Hover, Pointer, Hdr }
     private enum Comparison { Equal, Min, Max, Above, Below }
     private readonly record struct Feature(Axis Axis, Comparison Comparison, float Value);
     private readonly record struct Clause(Feature[] Features, bool Negate);
@@ -47,8 +47,7 @@ internal sealed class MediaQuery
         {
             if ((typed || features.Count > 0) && !TakeWord(ref part, "and")) return false;
             int close = part.IndexOf(')');
-            if (features.Count >= 32 || close <= 1 || part[0] != '(' || !TryFeature(part[1..close].Trim(), out var feature)) return false;
-            features.Add(feature);
+            if (close <= 1 || part[0] != '(' || !AddFeature(part[1..close].Trim(), features) || features.Count > 32) return false;
             part = part[(close + 1)..].TrimStart();
         }
         clause = new(features.ToArray(), negate);
@@ -79,7 +78,11 @@ internal sealed class MediaQuery
                     Axis.ReducedMotion => viewport.ReducedMotion ? 1 : 0,
                     Axis.Dark => viewport.Dark ? 1 : 0,
                     Axis.ForcedColors => viewport.ForcedColors ? 1 : 0,
-                    Axis.Browser or Axis.Srgb => 1,
+                    // The desktop viewport exposes a mouse and renders into an
+                    // SDR sRGB target. HDR media must not match this surface.
+                    Axis.Browser or Axis.Srgb or Axis.Hover => 1,
+                    Axis.Pointer => 2,
+                    Axis.Hdr => 0,
                     Axis.AspectRatio => viewport.Height > 0 ? viewport.Width / viewport.Height : 0,
                     Axis.Orientation => viewport.Width > viewport.Height ? 1 : 0,
                     _ => 0 // print
@@ -97,6 +100,53 @@ internal sealed class MediaQuery
             if (match != clause.Negate) return true;
         }
         return false;
+    }
+
+    private static bool AddFeature(ReadOnlySpan<char> text, List<Feature> features)
+    {
+        int op = text.IndexOfAny(":<>=");
+        if (op < 0)
+        {
+            Feature? flag = text switch
+            {
+                "prefers-reduced-motion" => new(Axis.ReducedMotion, Comparison.Equal, 1),
+                "forced-colors" => new(Axis.ForcedColors, Comparison.Equal, 1),
+                "hover" or "any-hover" => new(Axis.Hover, Comparison.Equal, 1),
+                "pointer" or "any-pointer" => new(Axis.Pointer, Comparison.Above, 0),
+                "width" => new(Axis.Width, Comparison.Above, 0),
+                "height" => new(Axis.Height, Comparison.Above, 0),
+                "resolution" or "device-pixel-ratio" => new(Axis.Dpr, Comparison.Above, 0),
+                "aspect-ratio" => new(Axis.AspectRatio, Comparison.Above, 0),
+                "prefers-color-scheme" or "display-mode" or "orientation" or "color-gamut" or
+                "dynamic-range" or "video-dynamic-range" => new(Axis.Browser, Comparison.Equal, 1),
+                _ => null
+            };
+            if (!flag.HasValue) return false;
+            features.Add(flag.Value);
+            return true;
+        }
+        if (op == 0) return false;
+        if (text[op] == ':' || char.IsAsciiLetter(text[0]))
+        {
+            if (!TryFeature(text, out var direct)) return false;
+            features.Add(direct);
+            return true;
+        }
+
+        // Reverse a value-first comparison, preserving the inclusive endpoint.
+        // A chain must point in one direction, e.g. 20em <= width < 50em.
+        char direction = text[op];
+        bool inclusive = direction != '=' && op + 1 < text.Length && text[op + 1] == '=';
+        var remainder = text[(op + (inclusive ? 2 : 1))..].TrimStart();
+        int second = remainder.IndexOfAny("<>=");
+        var axis = (second < 0 ? remainder : remainder[..second]).TrimEnd();
+        string reverse = direction switch { '<' => inclusive ? ">=" : ">", '>' => inclusive ? "<=" : "<", _ => "=" };
+        if (!TryFeature(string.Concat(axis, reverse, text[..op].TrimEnd()), out var first)) return false;
+        features.Add(first);
+        if (second < 0) return true;
+        if (direction == '=' || remainder[second] != direction || !TryFeature(remainder, out var last)) return false;
+        features.Add(last);
+        return true;
     }
 
     private static bool TryFeature(ReadOnlySpan<char> text, out Feature feature)
@@ -132,7 +182,14 @@ internal sealed class MediaQuery
                 feature = new(Axis.Browser, comparison, value is "browser" ? 1 : 0);
             else if (name is "color-gamut" && value is "srgb" or "p3" or "rec2020")
                 feature = new(Axis.Srgb, comparison, value is "srgb" ? 1 : 0);
-            if (feature.Axis is Axis.ReducedMotion or Axis.Dark or Axis.ForcedColors or Axis.Browser or Axis.Srgb) return true;
+            else if (name is "hover" or "any-hover" && value is "hover" or "none")
+                feature = new(Axis.Hover, comparison, value is "hover" ? 1 : 0);
+            else if (name is "pointer" or "any-pointer" && value is "none" or "coarse" or "fine")
+                feature = new(Axis.Pointer, comparison, value is "fine" ? 2 : value is "coarse" ? 1 : 0);
+            else if (name is "dynamic-range" or "video-dynamic-range" && value is "standard" or "high")
+                feature = new(Axis.Hdr, comparison, value is "high" ? 1 : 0);
+            if (feature.Axis is Axis.ReducedMotion or Axis.Dark or Axis.ForcedColors or Axis.Browser or Axis.Srgb or
+                Axis.Hover or Axis.Pointer or Axis.Hdr) return true;
         }
         if (name is "aspect-ratio")
         {

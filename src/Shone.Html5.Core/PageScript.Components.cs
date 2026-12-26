@@ -46,7 +46,9 @@ internal sealed partial class PageScript
             const entry=constructionStack[constructionStack.length-1];
             if(entry?.ctor===ctor&&!entry.used){entry.used=true;return entry.el}
             const el=node(host.element(definition.name));
-            prepareComponent(el,definition);return el;
+            prepareComponent(el,definition);
+            host.selectorState(idOf(el),'defined',true);
+            return el;
           }
           function upgradeElement(el){
             if(!definitions.size||!(el instanceof HTMLElement)||componentInfo.has(el))return;
@@ -59,6 +61,7 @@ internal sealed partial class PageScript
               if(new definition.ctor()!==el||!entry.used)throw new TypeError('Custom constructor must initialize its element');
             }catch(error){state.failed=true;host.report(error);return}
             finally{constructionStack.pop()}
+            host.selectorState(idOf(el),'defined',true);
             for(const [key,value] of initial)react(el,'attributeChangedCallback',key,null,value,null);
             componentConnection(el,el.isConnected);
           }
@@ -173,6 +176,7 @@ internal sealed partial class PageScript
               if(!valid&&!message)throw new TypeError('Validation message required');
               for(const key of keys)state.validity[key]=!!flags[key];
               state.validity.valid=valid;state.message=valid?'':String(message);
+              host.selectorState(idOf(formComponent(this)),'customError',!valid);
             }
             checkValidity(){
               if(!this.willValidate||this.validity.valid)return true;

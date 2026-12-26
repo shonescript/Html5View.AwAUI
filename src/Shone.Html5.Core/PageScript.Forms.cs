@@ -195,6 +195,8 @@ internal sealed partial class PageScript
             if(!allOptions.has(this))allOptions.set(this,liveQuery(()=>host.collect(idOf(this),'option',true)));
             return allOptions.get(this);
           }});
+          semanticProperty(HTMLInputElement,'indeterminate',id=>host.indeterminate(id),
+            (id,value)=>host.selectorState(id,'indeterminate',!!value));
           function inputReadOnly(el){
             return el.readOnly&&['text','search','url','tel','email','password','number','date','time','month','week','datetime-local'].includes(controlType(el));
           }
@@ -230,6 +232,7 @@ internal sealed partial class PageScript
               el.value=result;
               if(old===el.value)return;
             }
+            host.selectorState(idOf(el),'edited',true);
             fire('input');fire('change');
           }
           function ownerForm(el){
@@ -496,7 +499,11 @@ internal sealed partial class PageScript
               validity:{get(){return validity(this)}},
               validationMessage:{get(){return !this.willValidate||this.validity.valid?'':validationErrors.get(this)||'Invalid value'}}
             });
-            type.prototype.setCustomValidity=function(message){validationErrors.set(this,String(message))};
+            type.prototype.setCustomValidity=function(message){
+              const error=String(message);
+              validationErrors.set(this,error);
+              host.selectorState(idOf(this),'customError',!!error);
+            };
             type.prototype.checkValidity=function(){
               if(!this.willValidate||this.validity.valid)return true;
               this.dispatchEvent(new Event('invalid',{cancelable:true}));
@@ -577,9 +584,10 @@ internal sealed partial class PageScript
             elements:{get(){return formList(this)}},
             length:{get(){return formList(this).length}}
           });
-          function validateControls(form,report){
+          function validateControls(form,report,submitting=false){
             let valid=true,first=null;
             for(const el of formControls(form)){
+              if(submitting)host.selectorState(idOf(el),'edited',true);
               const custom=componentInfo.get(el);
               if(custom){if(custom.internals&&!custom.internals.checkValidity())valid=false}
               else if(el.willValidate&&!el.validity.valid){
@@ -602,7 +610,7 @@ internal sealed partial class PageScript
             if(submitting.has(this))return;
             submitting.add(this);
             try{
-              if(!this.noValidate&&!button?.hasAttribute('formnovalidate')&&!validateControls(this,true))return;
+              if(!this.noValidate&&!button?.hasAttribute('formnovalidate')&&!validateControls(this,true,true))return;
               const event=new SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:button});
               if(this.dispatchEvent(event))sendForm(this,button);
             }finally{submitting.delete(this)}
@@ -644,7 +652,9 @@ internal sealed partial class PageScript
               }
               if(el.localName==='input'&&['checkbox','radio'].includes(controlType(el))){
                 if(controlType(el)==='radio'&&el.checked)return true;
+                if(controlType(el)==='checkbox')el.indeterminate=false;
                 el.checked=!el.checked;
+                if(trustedActivation)host.selectorState(idOf(el),'edited',true);
                 el.dispatchEvent(new Event('input',{bubbles:true}));
                 el.dispatchEvent(new Event('change',{bubbles:true}));
               }else if(el.localName==='input'&&trustedActivation&&!inputReadOnly(el)&&

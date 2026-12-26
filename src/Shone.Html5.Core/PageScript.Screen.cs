@@ -50,6 +50,7 @@ internal sealed partial class PageScript
             }
             if(fullElement===this)return;
             restoreFullscreenStyle();fullElement=this;
+            host.selectorState(idOf(this),'fullscreen',true);
             if(this!==doc.documentElement){
               fullStyle=[];
               for(const [name,value] of Object.entries({position:'fixed',top:'0',left:'0',width:'100vw',height:'100vh',
@@ -63,6 +64,7 @@ internal sealed partial class PageScript
           Document.prototype.exitFullscreen=async function(){
             if(!this.fullscreenElement||!host.environment('display:exit'))throw new TypeError('Not fullscreen');
             const old=fullElement;display.orientation.unlock();restoreFullscreenStyle();fullElement=null;
+            host.selectorState(idOf(old),'fullscreen',false);
             fullscreenEvent(old,'fullscreenchange');
           };
           let displayPending=false;
@@ -116,6 +118,7 @@ internal sealed partial class PageScript
           function endVideoWindow(){
             const video=activeVideoWindow,oldWindow=videoWindow;
             activeVideoWindow=videoWindow=null;
+            if(video)host.selectorState(idOf(video),'picture-in-picture',false);
             if(video)video.dispatchEvent(new PictureInPictureEvent('leavepictureinpicture',{pictureInPictureWindow:oldWindow}));
           }
           Object.defineProperty(HTMLVideoElement.prototype,'disablePictureInPicture',{
@@ -131,6 +134,7 @@ internal sealed partial class PageScript
             const size=host.videoWindow(this._id,true);
             if(!size)throw new DOMException('Video window unavailable','NotSupportedError');
             activeVideoWindow=this;
+            host.selectorState(idOf(this),'picture-in-picture',true);
             videoWindow=Object.assign(new PictureInPictureWindow(),{width:size[0],height:size[1]});
             this.dispatchEvent(new PictureInPictureEvent('enterpictureinpicture',{pictureInPictureWindow:videoWindow}));
             return videoWindow;

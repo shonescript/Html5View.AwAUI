@@ -38,6 +38,7 @@ internal sealed partial class DomTree
         if (value.Length > MaxFormValueCharsPerDocument - (_formValueChars - previousLength))
             throw new InvalidOperationException("Document form value budget exceeded.");
         if (node.FormValue == value) return;
+        SetSelectorState(id, SelectorState.Autofill, false);
         _formValueChars += value.Length - previousLength;
         node.FormValue = value;
         if (node.Tag == "input") BumpInputRevision(id);
@@ -67,6 +68,7 @@ internal sealed partial class DomTree
     {
         string from = HtmlInputValue.Type(oldType), to = InputType(id);
         if (from == to) return;
+        SetSelectorState(id, SelectorState.Autofill, false);
         BumpInputRevision(id);
         if (At(id).FormValue is not { } value) return;
         _formValueChars -= value.Length;
@@ -169,7 +171,12 @@ internal sealed partial class DomTree
     {
         if (Tag(id) != "input" || Disabled(id)) return;
         string? type = Attribute(id,"type")?.ToLowerInvariant();
-        if (type == "checkbox") SetChecked(id,!Checked(id));
+        if (type == "checkbox")
+        {
+            SetSelectorState(id, SelectorState.Indeterminate, false);
+            SetChecked(id,!Checked(id));
+            SetSelectorState(id, SelectorState.Edited, true);
+        }
         if (type != "radio" || Checked(id)) return;
         if (Attribute(id,"name") is { Length: > 0 } name)
         {
@@ -182,6 +189,7 @@ internal sealed partial class DomTree
                     SetChecked(i,false);
         }
         SetChecked(id,true);
+        SetSelectorState(id, SelectorState.Edited, true);
     }
 
     internal IEnumerable<int> Options(int id)
@@ -248,8 +256,7 @@ internal sealed partial class DomTree
         if (enabled && states.Count >= 128 && !states.Contains(key)) throw new InvalidOperationException("Custom state limit exceeded.");
         if (!(enabled ? states.Add(key) : states.Remove(key))) return;
         if (states.Count == 0) _customStates.Remove(id);
-        _attributeRevision++;
-        Changed?.Invoke(id, DomChange.Attribute, ":state");
+        SelectorStateChanged?.Invoke(id, 0);
     }
 
     internal IEnumerable<int> FormControls(int form)
@@ -268,6 +275,7 @@ internal sealed partial class DomTree
     {
         foreach(int id in FormControls(form))
         {
+            SetSelectorState(id, SelectorState.Autofill | SelectorState.Edited, false);
             if(Tag(id)=="select")
             {
                 for(int option=FirstChild(id);option>=0;option=NextWithin(id,option))

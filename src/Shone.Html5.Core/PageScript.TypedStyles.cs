@@ -20,7 +20,7 @@ internal sealed partial class PageScript
         engine.SetFunction("__page_highlight", (ref JsCallContext c) =>
         {
             int range = c.GetInt32(0);
-            layout.CustomHighlight(c.GetString(1)!, range < 0 ? null : dom.RangeAt(range));
+            layout.CustomHighlight(c.GetString(1)!, range < 0 ? null : dom.RangeAt(range), range < 0 ? "" : c.GetString(2)!);
             _requestFrame?.Invoke();
             return default;
         });
@@ -134,11 +134,17 @@ internal sealed partial class PageScript
             const list=Array.from(customHighlights).sort((a,b)=>a[1].priority-b[1].priority);
             for(const [name,highlight] of list)for(const range of highlight){
               if(++count>256)throw new RangeError('Highlight range limit');
-              host.highlight(rangeId(range),name);
+              host.highlight(rangeId(range),name,highlight.type);
             }
           }
           class Highlight extends Set {
-            constructor(...ranges){super();this.type='highlight';this._priority=0;for(const range of ranges)this.add(range)}
+            constructor(...ranges){super();this._type='highlight';this._priority=0;for(const range of ranges)this.add(range)}
+            get type(){return this._type}
+            set type(v){
+              v=String(v);
+              if(!['highlight','spelling-error','grammar-error'].includes(v))return;
+              this._type=v;if(customHighlights.size)refreshHighlights();
+            }
             get priority(){return this._priority}
             set priority(v){this._priority=v|0;refreshHighlights()}
             add(range){

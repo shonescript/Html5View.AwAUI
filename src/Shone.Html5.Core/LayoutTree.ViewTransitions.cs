@@ -162,6 +162,18 @@ internal sealed partial class LayoutTree
         float fraction = view.Fraction;
         var area = Screen.Intersect(clip);
         if (area.IsEmpty) return true;
+        bool layer = false;
+        if (_html > 0 && _css.HasPseudo(CssCascade.PseudoTarget.ViewTransition))
+        {
+            var data = _css.ResolvePseudo(_html, CssCascade.PseudoTarget.ViewTransition, _boxes[_html].Style);
+            if (data.Style.Invisible || data.Style.Display == BoxDisplay.None || data.Style.Opacity == 0) return false;
+            if (data.Style.Opacity < 1 || data.Style.Filter != null)
+            {
+                dc.PushLayer(new LayerOptions(data.Style.Opacity, BlendMode.SrcOver, area, data.Style.Filter));
+                layer = true;
+            }
+            if (data.BackgroundSet) dc.FillRect(area, data.Style.Background);
+        }
         _paints++;
         dc.Save();
         try
@@ -188,7 +200,7 @@ internal sealed partial class LayoutTree
                     Composite(from.Commands, part.Commands, outgoing, incoming, coverage.Intersect(area));
                 }
         }
-        finally { dc.Restore(); }
+        finally { dc.Restore(); if (layer) dc.PopLayer(); }
         ObservePaint?.Invoke(old.HasContent || fraction > 0 && next?.HasContent == true);
         return true;
 

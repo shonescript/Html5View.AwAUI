@@ -113,9 +113,18 @@ internal sealed partial class CssCascade
     private static bool TextLength(ReadOnlySpan<char> text, float em, out float result)
     {
         result = 0;
-        if (!Length(text, Property.TextIndent, out var length) ||
-            length.Unit is not (Unit.Em or Unit.Px or Unit.Fraction)) return false;
-        result = length.Unit == Unit.Px ? length.Number : length.Number * em;
+        if (!Length(text, Property.TextIndent, out var length)) return false;
+        // Token-backed paint options are also parsed before a font face and
+        // line box exist. Keep their nominal metrics in this fallback path.
+        result = length.Number * (length.Unit switch
+        {
+            Unit.Px => 1,
+            Unit.Em or Unit.Fraction => em,
+            Unit.Lh => em * 1.25f,
+            Unit.Rlh => 20,
+            Unit.Cap => em * .7f,
+            _ => float.NaN
+        });
         return float.IsFinite(result);
     }
 

@@ -118,6 +118,7 @@ public sealed partial class HtmlDocument : IDisposable
         get
         {
             double? due = _script?.NextTaskDue;
+            if (_fontBlockDue is { } fontDue && (due == null || fontDue < due)) due = fontDue;
             foreach (var entry in _children.Values)
                 if (!entry.Invalid && entry.Child?.NextTaskDue is { } childDue && (due is null || childDue < due))
                     due = childDue;
@@ -187,6 +188,7 @@ public sealed partial class HtmlDocument : IDisposable
 
     private void RequestTask(double? due)
     {
+        if (_fontBlockDue is { } fontDue && (due == null || fontDue < due)) due = fontDue;
         foreach (var entry in _children.Values)
             if (!entry.Invalid && entry.Child?.NextTaskDue is { } childDue && (due is null || childDue < due))
                 due = childDue;
@@ -279,6 +281,8 @@ public sealed partial class HtmlDocument : IDisposable
             _dom.ImageDisconnected += DisconnectImage;
             _dom.Changed += OnChange;
             _dom.FormValueChanged += OnFormValueChanged;
+            _dom.SelectorStateChanged += OnSelectorStateChanged;
+            _dom.TargetChanged += OnTargetChanged;
             _dom.SelectionChanged += SelectionChanged;
             Tree.Scrolled += OnScroll;
             Tree.FocusChanged += OnFocusChanged;
@@ -301,6 +305,7 @@ public sealed partial class HtmlDocument : IDisposable
                     CancelHostRequest, RequestNavigation, Channels, BrowserEnvironment, MaximumTimers, RequestPicker, _inlineModules,
                     () => _webGlRequested = true, _dom.InlineImportMaps, writeHistory: WriteHistory, traverseHistory: TraverseHistory,
                     documentWindow: OpenPictureDocument);
+                BindScriptFonts(_script);
                 _script.OnError = (source, error) =>
                 {
                     ReportScriptError(source, error);
@@ -428,6 +433,13 @@ public sealed partial class HtmlDocument : IDisposable
         catch { /* Diagnostic callbacks cannot stop document parsing or task delivery. */ }
     }
 
+    private void OnSelectorStateChanged(int id, DomTree.SelectorState state)
+    {
+        if (_dom.ComposedConnected(id)) Request();
+    }
+
+    private void OnTargetChanged(int previous, int current) => Request();
+
     private void ResizeCanvas(int id)
     {
         int Read(string name, int fallback) => int.TryParse(_dom.Attribute(id, name), NumberStyles.None,
@@ -469,6 +481,20 @@ public sealed partial class HtmlDocument : IDisposable
         _refreshSheets = !Initialized;
     }
     public void SetAttribute(string elementId, string name, string? value) { Check(); _dom.SetAttribute(Find(elementId), name, value); }
+    /// <summary>Fills an editable text control using a value supplied by the host's autofill service.</summary>
+    public bool TryAutofill(string elementId, string value)
+    {
+        Check();
+        ArgumentNullException.ThrowIfNull(value);
+        int id = _dom.ById(elementId);
+        if (id <= 0 || !_dom.IsEditable(id) || value.Length > 1_048_576) return false;
+        string? preference = _dom.Attribute(id, "autocomplete") ?? _dom.Attribute(_dom.FormOwner(id), "autocomplete");
+        if (string.Equals(preference, "off", StringComparison.OrdinalIgnoreCase)) return false;
+        _dom.SetScriptValue(id, value);
+        _dom.SetSelectorState(id, DomTree.SelectorState.Autofill, _dom.FormValue(id).Length > 0);
+        Request();
+        return true;
+    }
     public Rect GetBoundingClientRect(string elementId) { Check(); return Tree.Geometry(Find(elementId)); }
     public void ScrollTo(float y)
     {
@@ -506,6 +532,7 @@ public sealed partial class HtmlDocument : IDisposable
             return;
         }
         UpdateTime(_clock?.Invoke() ?? PageTime);
+        _dom.SetKeyboardFocus(false);
         bool focusAllowed = !_cancelledMouseDown;
         _cancelledMouseDown = false;
         if (focusAllowed && !Tree.FocusLink(Tree.FocusCandidate(hit), reveal:false)) Tree.FocusLink(-1, reveal:false);
@@ -590,6 +617,7 @@ public sealed partial class HtmlDocument : IDisposable
         DeliverResourceHints();
         if (_parserNetworkArmed) ResumeParserScriptRequest();
         DrainHostCompletions();
+        if (_fontBlockDue <= PageTime) ReleaseFontBlocks();
         SendStyleRequests();
         SendFontRequests();
         SendImageRequests();
@@ -667,6 +695,8 @@ public sealed partial class HtmlDocument : IDisposable
         _dom.StyleLinkChanged -= ChangeStyleLink;
         _dom.ScopeSheetsChanged -= ChildSheetChanged;
         _dom.FormValueChanged -= OnFormValueChanged;
+        _dom.SelectorStateChanged -= OnSelectorStateChanged;
+        _dom.TargetChanged -= OnTargetChanged;
         _dom.SelectionChanged -= SelectionChanged;
         if (_layout != null)
         {

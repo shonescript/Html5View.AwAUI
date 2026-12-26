@@ -9,25 +9,85 @@ internal sealed partial class CssCascade
     {
         string source = c.GetString(0)!;
         Require(source.Length <= 2097152);
+        bool mixed = c.ArgumentCount > 1 && c.GetBoolean(1);
         ReadOnlySpan<char> rest = WithoutComments(source);
         List<JsValue> rules = [];
+        System.Text.StringBuilder? declarations = null;
         while (!(rest = rest.TrimStart()).IsEmpty)
         {
             int open = FindTopLevel(rest, "{;");
-            if (open == rest.Length) break;
-            if (rest[open] == ';') { rest = rest[(open + 1)..]; continue; }
+            if (open == rest.Length || rest[open] == ';')
+            {
+                var statement = rest[..open].Trim();
+                if (statement.StartsWith("@layer", StringComparison.OrdinalIgnoreCase) && statement.Length > 7 &&
+                    char.IsWhiteSpace(statement[6]))
+                {
+                    FlushDeclarations(ref c, declarations, rules);
+                    Require(rules.Count < 16384);
+                    string statementText = statement.ToString();
+                    rules.Add(c.CreateArray([statementText + ";", statementText, JsValue.Null]));
+                }
+                else if (mixed && !statement.IsEmpty && statement[0] != '@')
+                    (declarations ??= new()).Append(statement).Append(';');
+                if (open == rest.Length) break;
+                rest = rest[(open + 1)..];
+                continue;
+            }
             int length = MatchingBrace(rest[(open + 1)..]);
             if (length < 0) break;
             int end = open + length + 2;
             var header = rest[..open].Trim();
             if (!header.IsEmpty)
             {
+                FlushDeclarations(ref c, declarations, rules);
                 Require(rules.Count < 16384);
-                rules.Add(c.CreateArray([rest[..end].ToString(), header.ToString(), rest.Slice(open + 1, length).Trim().ToString()]));
+                var body = rest.Slice(open + 1, length).Trim();
+                if (!header.StartsWith("@property ", StringComparison.OrdinalIgnoreCase) ||
+                    ValidPropertyRule(header[10..].Trim().ToString(), body))
+                    rules.Add(c.CreateArray([rest[..end].ToString(), header.ToString(), body.ToString()]));
             }
             rest = rest[end..];
         }
+        FlushDeclarations(ref c, declarations, rules);
         return c.CreateArray(rules.ToArray());
+    }
+
+    private static void FlushDeclarations(ref JsCallContext context, System.Text.StringBuilder? declarations, List<JsValue> rules)
+    {
+        if (declarations is not { Length: > 0 }) return;
+        Require(rules.Count < 16384);
+        string css = declarations.ToString();
+        declarations.Clear();
+        rules.Add(context.CreateArray([css, "", css]));
+    }
+
+    private static bool ValidPropertyRule(string name, ReadOnlySpan<char> body)
+    {
+        if (body.Length > 2048) return false;
+        string css = body.ToString();
+        var syntax = GetProperty(css, "syntax")?.Trim();
+        return syntax is { Length: >= 2 } && syntax[0] is '\'' or '"' && syntax[^1] == syntax[0] &&
+            bool.TryParse(GetProperty(css, "inherits"), out _) &&
+            Registration.Valid(name, syntax[1..^1], GetProperty(css, "initial-value")?.Trim() ?? "");
+    }
+
+    internal static JsValue ScopeLimits(ref JsCallContext context)
+    {
+        ReadOnlySpan<char> value = context.GetString(0).AsSpan().Trim();
+        JsValue start = JsValue.Null, end = JsValue.Null;
+        if (value.StartsWith("("))
+        {
+            int close = FindTopLevel(value[1..], ")");
+            if (close >= value.Length - 1) return context.CreateArray([start, end]);
+            start = value.Slice(1, close).Trim().ToString();
+            value = value[(close + 2)..].Trim();
+        }
+        if (value.StartsWith("to", StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[2..].Trim();
+            if (value.StartsWith("(") && value.EndsWith(")")) end = value[1..^1].Trim().ToString();
+        }
+        return context.CreateArray([start, end]);
     }
 }
 
@@ -36,7 +96,9 @@ internal sealed partial class PageScript
     private void BindStyles(JsEngine engine, DomTree dom, LayoutTree layout)
     {
         BindTypedStyles(engine, dom, layout);
+        BindFontFaces(engine, layout);
         engine.SetFunction<int, string, int, string>("__page_computed", (id,key,pseudo) => layout.ViewFor(id).ComputedValue(id,key,pseudo));
+        engine.SetFunction<int, string, string, string>("__page_pseudoComputed", (id,key,pseudo) => layout.ViewFor(id).ComputedPseudoValue(id,key,pseudo));
         engine.SetFunction<int, int, int>("__page_offset", (id,key) => layout.ViewFor(id).OffsetMetric(id,key));
         LayoutTree? View(int root) => root == 0 ? layout : layout.FrameLayout?.Invoke(root);
         engine.SetFunction<int, float, float, int>("__page_hit", (root, x, y) =>
@@ -68,6 +130,7 @@ internal sealed partial class PageScript
         engine.SetFunction<string, bool>("__page_cssSupports", CssCascade.SupportedCondition);
         engine.SetFunction("__page_cssAnimations", layout.AnimationList);
         engine.SetFunction("__page_rules", CssCascade.SplitRules);
+        engine.SetFunction("__page_scopeLimits", CssCascade.ScopeLimits);
         engine.SetFunction("__page_publishScopes", (ref JsCallContext c) =>
         {
             if ((c.ArgumentCount & 1) != 0 || c.ArgumentCount > 8192) return false;
@@ -107,7 +170,7 @@ internal sealed partial class PageScript
           function propertyNames(target){
             const state=computedState.get(target);
             if(state.names)return state.names;
-            const custom=state.which<0?'':host.computed(state.id,'--',state.which);
+            const custom=typeof state.which==='string'?host.pseudoComputed(state.id,'--',state.which):host.computed(state.id,'--',state.which);
             return state.names=custom?computedNames.concat([...new Set(custom.split('\n').filter(k=>k.startsWith('--')))]):computedNames;
           }
           function computedIndex(target,key){
@@ -142,8 +205,9 @@ internal sealed partial class PageScript
           function computedStyle(element,pseudo){
             if(!(element instanceof Element))throw new TypeError('Expected an element');
             const id=idOf(element);
-            pseudo=String(pseudo??'').trim().toLowerCase();
-            const which=!pseudo?0:/^::?before$/.test(pseudo)?1:/^::?after$/.test(pseudo)?2:-1;
+            pseudo=String(pseudo??'').trim();
+            if(/^::(?:part|slotted)\(/i.test(pseudo))throw new TypeError('Expected a pseudo-element with a single originating element');
+            const which=!pseudo?0:/^::?before$/i.test(pseudo)?1:/^::?after$/i.test(pseudo)?2:pseudo;
             function read(key){
               key=cssName(key);
               if(!key.startsWith('--'))key=key.toLowerCase();
@@ -157,7 +221,7 @@ internal sealed partial class PageScript
                 const sides=['top','right','bottom','left'].map(side=>read('border-'+side));
                 return sides.every(side=>side===sides[0])?sides[0]:'';
               }
-              return which<0?'':host.computed(id,key,which);
+              return typeof which==='string'?host.pseudoComputed(id,key,which):host.computed(id,key,which);
             }
             const result=Object.create(CSSStyleDeclaration.prototype);
             computedState.set(result,{id,which,names:null});
@@ -269,5 +333,5 @@ internal sealed partial class PageScript
               return result;
             }
           };
-        """ + SheetBindings + TypedStyleBindings;
+        """ + SheetBindings + TypedStyleBindings + FontBindings;
 }

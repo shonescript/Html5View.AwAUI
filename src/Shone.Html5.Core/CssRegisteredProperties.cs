@@ -57,8 +57,6 @@ internal sealed partial class CssCascade
     }
 
     private Dictionary<string,Registration>? _registrations;
-    private readonly Dictionary<string,Color> _highlights = new(StringComparer.Ordinal);
-    internal Color HighlightColor(string name) => _highlights.GetValueOrDefault(name, Color.FromRgb(255,235,95));
 
     private bool ReadDescriptor(ReadOnlySpan<char> header, ReadOnlySpan<char> body)
     {
@@ -74,12 +72,7 @@ internal sealed partial class CssCascade
                 (_registrations ??= new(StringComparer.Ordinal))[name] = new(syntax, initial, inherits);
             return true;
         }
-        if (!header.StartsWith("::highlight(") || !header.EndsWith(")")) return false;
-        if (header.Length > 141 || body.Length > 2048 || _highlights.Count >= 64) return true;
-        var css = body.ToString();
-        var value = GetProperty(css, "background-color") ?? GetProperty(css, "background");
-        if (value != null && TryColor(value, out var color)) _highlights[header[12..^1].Trim().ToString()] = color;
-        return true;
+        return false;
     }
 
     private CssVariableEnvironment? _previousBase, _previousReset;

@@ -145,6 +145,12 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<string,bool>("__page_validEase",ResolveEase);
             engine.SetFunction<string,float,float>("__page_ease",(name,t)=>ResolveEase(name)?easing[name].Evaluate(t):t);
             engine.SetFunction<int>("__page_registerControl",dom.RegisterControl);
+            engine.SetFunction<int,bool>("__page_indeterminate",dom.Indeterminate);
+            engine.SetFunction("__page_selectorState",(ref JsCallContext c) =>
+            {
+                dom.SetSelectorState(c.GetInt32(0), c.GetString(1)!, c.GetBoolean(2));
+                return default;
+            });
             engine.SetFunction("__page_customState",(ref JsCallContext c) =>
             {
                 dom.SetCustomState(c.GetInt32(0), c.GetString(1)!, c.GetBoolean(2));
@@ -652,6 +658,7 @@ internal sealed partial class PageScript : IDisposable
         _frameEvents?.Clear();
         _loadingFrames?.Clear();
         _notifyMedia = null;
+        ReleaseFontFaces();
         ReleaseObservers();
         _window = default;
         _importInline = null;

@@ -23,6 +23,8 @@ internal sealed partial class LayoutTree
         if (_fixedPaint.Count < 2) return;
         _fixedPaint.Sort((a, b) =>
         {
+            int modal = _modals.IndexOf(a).CompareTo(_modals.IndexOf(b));
+            if (modal != 0) return modal;
             int topLayer = _dom.PopoverOrder(a).CompareTo(_dom.PopoverOrder(b));
             if (topLayer != 0) return topLayer;
             int order = Layer(_boxes[a].Style).CompareTo(Layer(_boxes[b].Style));
@@ -333,6 +335,8 @@ internal sealed partial class LayoutTree
         if (box.Style.Display == BoxDisplay.None || (!inside && box.Style.Clip)) return -1;
         if (box.Style.Display is BoxDisplay.Column or BoxDisplay.ColumnGroup) return -1;
         int result = inside && AcceptsPointer(id) ? (_dom.Tag(id) == "#text" ? _dom.FlatParent(id) : id) : -1;
+        if (result == id && box.Style.Resize != CssResize.None && hits == null &&
+            ResizeGrip(id, rect, box.Style) is { IsEmpty: false } grip && grip.Contains(p)) return id;
         if (box.Style.Clip)
         {
             var port = PaddingPort(rect, box.Style);
@@ -432,7 +436,11 @@ internal sealed partial class LayoutTree
             {
                 _paintedBottom = float.PositiveInfinity;
                 foreach (int id in _fixedPaint)
-                    if (FixedVisible(id)) PaintBox(dc, id, 0, 0, clip);
+                    if (FixedVisible(id))
+                    {
+                        PaintTopLayerBackdrop(dc, id, clip);
+                        PaintBox(dc, id, 0, 0, clip);
+                    }
             }
             Flush(dc);
         }
@@ -494,7 +502,7 @@ internal sealed partial class LayoutTree
     {
         ref var b = ref _boxes[id];
         ref readonly var style = ref b.Style;
-        if (_viewCapture != null || _customHighlights.Count != 0 || _dom.Selected is { Collapsed: false } || !_backdrop.IsOpaque || rect.Y < _paintedBottom || !style.Background.IsOpaque || style.Clip ||
+        if (_viewCapture != null || _customHighlights.Count != 0 || _textFragment != null || _dom.Selected is { Collapsed: false } || !_backdrop.IsOpaque || rect.Y < _paintedBottom || !style.Background.IsOpaque || style.Clip ||
             style.ClipPath != null || style.Radius.Unit != SizeUnit.Auto || style.Flow?.Edges != null ||
             _generatedBoxes.Count != 0 && (_generatedBoxes.ContainsKey((id,true)) || _generatedBoxes.ContainsKey((id,false))) ||
             id == CanvasBackground || style.Image != null || style.ImageStack != null || style.Backdrop!=null || style.Fixed || b.Inline || b.Flow is IndexedFlow || style.Decoration != 0 || rect.IsEmpty) return false;
@@ -708,7 +716,7 @@ internal sealed partial class LayoutTree
                 if (_dom.Tag(id) != "fieldset" || !PaintFieldsetBorder(dc, id, rect, s, edges))
                     PaintStyledBorder(dc, rect, s, edges);
             }
-            if (s.Marker != MarkerType.None && _dom.Tag(id) == "li") PaintMarker(dc, id, rect, s);
+            if (_dom.Tag(id) == "li") PaintMarker(dc, id, rect, s);
         }
         var outlineClip = clip;
         if (s.Clip)
@@ -725,6 +733,7 @@ internal sealed partial class LayoutTree
         if (!s.Invisible && _dom.Tag(id) == "details") PaintDisclosure(dc, id, new Point(x, y - s.LineHeight), s);
         if (box.Flow is { } flow)
         {
+            if (_detailsStyles != null && _dom.Tag(id) == "details") PaintDetailsContent(dc, id, rect, s, flow);
             x -= ScrollLeft(id);
             y += flow.ContentOffset - ScrollOffset(id);
             foreach (var (slot, offset) in flow.Visible(clip.Top - y, clip.Bottom - y))
@@ -759,6 +768,7 @@ internal sealed partial class LayoutTree
         PaintPseudoBox(dc, id, false, rect, clip);
         if (!s.Invisible && s.OverflowY >= OverflowMode.Auto && id != _html && id != _documentRoot)
             PaintVerticalScrollBar(dc, id, PaddingPort(rect, s), clip);
+        if (s.Resize != CssResize.None) PaintResizeGrip(dc, id, rect, s, clip);
         if (!s.Invisible && _focus == id && Focused == id) FocusRing(dc, rect);
         if (s.Clip) { Flush(dc); dc.Restore(); }
         if (!s.Invisible && s.OutlineWidth > 0) PaintOutline(dc, rect, s, outlineClip);
@@ -802,14 +812,34 @@ internal sealed partial class LayoutTree
         if (!_controlText.TryGetValue(id, out var control)) control = CreateControlText(id);
         _selection.Clear();
         var selected = _dom.FormSelection(id);
+        Color? selectionInk = null;
         if (selected.Start != selected.End)
         {
+            var highlight = HighlightStyle(id, CssCascade.PseudoTarget.Selection);
+            selectionInk = highlight.Ink;
             control.Layout.GetSelectionRects(new TextRange(selected.Start, selected.End), _selection);
-            foreach (var range in _selection) Fill(dc, range.Offset(inner.X, inner.Y), SelectionColor);
+            foreach (var range in _selection) Fill(dc, range.Offset(inner.X, inner.Y), highlight.Background);
         }
         Flush(dc);
         bool placeholder = _dom.FormValue(id).Length == 0;
-        control.Layout.Paint(dc, new Point(inner.X, inner.Y), new Paint(placeholder ? style.Foreground.WithAlpha(style.Foreground.A * .55f) : style.Foreground));
+        var ink = placeholder ? style.Foreground.WithAlpha(style.Foreground.A * .55f) : style.Foreground;
+        if (placeholder && CascadeAt(id).HasPseudo(CssCascade.PseudoTarget.Placeholder))
+        {
+            var data = CascadeAt(id).ResolvePseudo(id, CssCascade.PseudoTarget.Placeholder, style);
+            if (data.BackgroundSet) dc.FillRect(inner, data.Style.Background);
+            if (data.ColorSet) ink = data.Style.Foreground;
+            ink = ink.WithAlpha(data.Style.Invisible ? 0 : ink.A * data.Style.Opacity);
+        }
+        var origin = new Point(inner.X, inner.Y);
+        control.Layout.Paint(dc, origin, new Paint(ink));
+        if (selectionInk is { } selectedColor && dc.Depth < 62)
+            foreach (var range in _selection)
+            {
+                dc.Save();
+                dc.ClipRect(range.Offset(inner.X, inner.Y), false);
+                control.Layout.Paint(dc, origin, new Paint(selectedColor));
+                dc.Restore();
+            }
         if (selected.Start == selected.End && Focused == id && _dom.IsEditable(id))
         {
             var caret = control.Layout.GetCaretRect(new TextPosition(selected.End));
@@ -880,9 +910,13 @@ internal sealed partial class LayoutTree
                 outlines |= span.OutlineWidth > 0;
                 decorations |= span.Decoration;
             }
+            _highlightInk?.Clear();
+            PaintInitialBackground(dc, paragraph, origin);
+            if (_textFragment is { } fragment && _dom.Connected(fragment.Start.Node))
+                Highlight(dc, paragraph, x, y, fragment, CssCascade.PseudoTarget.TargetText);
             foreach (var mark in _customHighlights)
                 if (!mark.Range.Collapsed && _dom.Connected(mark.Range.Start.Node) && _dom.Connected(mark.Range.End.Node))
-                    Highlight(dc, paragraph, x, y, mark.Range, _css.HighlightColor(mark.Name));
+                    Highlight(dc, paragraph, x, y, mark.Range, mark.Target, mark.Name);
             if (_dom.Selected is { Collapsed: false } range) Highlight(dc, paragraph, x, y, range);
             if (_focus > 0 && Focused == _focus)
                 foreach (ref readonly var part in paragraph.Fragments.AsSpan())
@@ -938,6 +972,7 @@ internal sealed partial class LayoutTree
                     if (!color.Hidden && !color.Ink.IsTransparent && paragraph.Layout.Width > 0) _paintContent = true;
                     if (!color.Hidden) PaintTextRun(dc, paragraph, i, root, origin, color.Ink, clip);
                 }
+            PaintHighlightedText(dc, paragraph, origin, clip);
             if ((decorations & TextDecorationLine.LineThrough) != 0)
                 Decorate(dc, paragraph, root, x, y, TextDecorationLine.LineThrough, clip);
         }

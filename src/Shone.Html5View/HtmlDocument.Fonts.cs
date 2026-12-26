@@ -20,14 +20,15 @@ public sealed partial class HtmlDocument
         public override IReadOnlyList<string> FamilyNames => fallback.FamilyNames;
 
         public override FontFace? Match(in FontQuery query) =>
-            Find(query, -1) ?? fallback.Match(query);
+            Find(query, -1, null) ?? fallback.Match(query);
 
         public override FontFace? Fallback(int codePoint, in FontQuery baseQuery, string? locale) =>
-            Find(baseQuery, codePoint) ?? fallback.Fallback(codePoint, baseQuery, locale);
+            Find(baseQuery, codePoint, locale) ?? fallback.Fallback(codePoint, baseQuery, locale);
 
-        private FontFace? Find(in FontQuery query, int codePoint)
+        private FontFace? Find(in FontQuery query, int codePoint, string? locale)
         {
-            if (document._layout?.ActiveFonts is not { Count: > 0 } rules || document._disposed) return null;
+            if (document._disposed || document._layout?.ActiveFonts is not { } rules ||
+                rules.Count == 0 && document._scriptFonts.Count == 0) return null;
             foreach (var name in query.Families)
             {
                 CssWebFont? best = null;
@@ -40,22 +41,49 @@ public sealed partial class HtmlDocument
                     best = rule;
                     score = distance;
                 }
+                foreach (var rule in document._scriptFonts.Values)
+                {
+                    if (!name.Equals(rule.Family, StringComparison.OrdinalIgnoreCase) || codePoint >= 0 && !rule.Covers(codePoint)) continue;
+                    int distance = (query.Style == rule.Style ? 0 : 2000) + Math.Abs(query.Weight.Value - rule.Weight);
+                    if (distance > score) continue;
+                    best = rule;
+                    score = distance;
+                }
                 if (best == null) continue;
                 var face = document.FontFor(best);
                 if (face != null && (codePoint < 0 || face.TryGetGlyph(codePoint, out _))) return face;
+                if (face == null && document._fontBlocks.TryGetValue(best, out var block))
+                {
+                    // Shape with the actual fallback metrics while suppressing
+                    // its ink only during this particular face's block period.
+                    var substitute = codePoint < 0 ? fallback.Match(query) ??
+                        fallback.Match(new FontQuery(document._embeddedText!.DefaultFontFamilies,
+                            query.Weight, query.Style, query.Stretch)) : fallback.Fallback(codePoint, query, locale);
+                    if (substitute == null) continue;
+                    if (!block.Faces.TryGetValue(substitute, out var invisible))
+                    {
+                        if (block.Faces.Count >= 16) block.Faces.Clear();
+                        block.Faces.Add(substitute, invisible = new RangeFace(substitute, best, hidden: true));
+                    }
+                    return invisible;
+                }
             }
             return null;
         }
     }
 
-    private sealed class RangeFace(FontFace original, CssWebFont rule) : FontFace
+    private sealed class RangeFace(FontFace original, CssWebFont rule, bool hidden = false) : FontFace
     {
         public override FontDescriptor Descriptor => new(rule.Family, new FontWeight(rule.Weight), rule.Style);
         public override FontMetrics Metrics => original.Metrics;
         public override int GlyphCount => original.GlyphCount;
         public override OutlineFormat OutlineFormat => original.OutlineFormat;
         public override IReadOnlyList<VariationAxis> Axes => original.Axes;
-        public override ReadOnlyMemory<byte> GetTable(uint tag) => original.GetTable(tag);
+        public override ReadOnlyMemory<byte> GetTable(uint tag)
+        {
+            const uint colr = 0x434f4c52, cpal = 0x4350414c, cbdt = 0x43424454, sbix = 0x73626978, svg = 0x53564720;
+            return hidden && tag is colr or cpal or cbdt or sbix or svg ? default : original.GetTable(tag);
+        }
         public override bool TryGetGlyph(int codePoint, out ushort glyph)
         {
             glyph = 0;
@@ -65,17 +93,104 @@ public sealed partial class HtmlDocument
         public override int GetKerning(ushort left, ushort right) => original.GetKerning(left, right);
         public override bool TryGetGlyphBounds(ushort glyph, out Rect bounds) => original.TryGetGlyphBounds(glyph, out bounds);
         public override bool GetOutline(ushort glyph, in FontVariation variation, PathBuilder sink, in Matrix3x2 transform) =>
-            original.GetOutline(glyph, variation, sink, transform);
-        public override GlyphImage? GetColorGlyph(ushort glyph, float size) => original.GetColorGlyph(glyph, size);
+            hidden || original.GetOutline(glyph, variation, sink, transform);
+        public override GlyphImage? GetColorGlyph(ushort glyph, float size) => hidden ? null : original.GetColorGlyph(glyph, size);
     }
 
     private readonly Dictionary<string, FontFace?> _fontAssets = new(StringComparer.Ordinal);
     private readonly Dictionary<CssWebFont, FontFace> _fontFaces = new(ReferenceEqualityComparer.Instance);
-    private sealed class FontTransfer { internal HtmlHostRequestToken? Token; }
+    private sealed class FontTransfer(double started)
+    {
+        internal readonly double Started = started;
+        internal HtmlHostRequestToken? Token;
+        internal bool Explicit;
+    }
     private readonly Dictionary<string, FontTransfer> _fontLoads = new(StringComparer.Ordinal);
+    private sealed class FontBlock(string source, double until)
+    {
+        internal readonly string Source = source;
+        internal readonly double Until = until;
+        internal readonly Dictionary<FontFace, FontFace> Faces = new(ReferenceEqualityComparer.Instance);
+    }
+    private readonly Dictionary<CssWebFont, FontBlock> _fontBlocks = new(ReferenceEqualityComparer.Instance);
+    private double? _fontBlockDue;
+    private readonly Dictionary<string, double> _fontDurations = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, CssWebFont> _scriptFonts = [];
     private int _fontBytes, _fontRequests;
     private bool _scheduleFonts;
     private TextEngine? _documentText;
+
+    private void BindScriptFonts(PageScript runtime)
+    {
+        runtime.FontStatus = (rule, start) =>
+        {
+            if (_fontFaces.ContainsKey(rule)) return 2;
+            if (start && FontFor(rule, explicitLoad: true) != null) return 2;
+            string key = rule.Source;
+            if (!key.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && !StyleAddress(key, out key))
+                return start ? 3 : 0;
+            if (_fontLoads.TryGetValue(key, out var transfer))
+            {
+                if (start) transfer.Explicit = true;
+                return 1;
+            }
+            return _fontAssets.TryGetValue(key, out var face) ? face == null ? 3 : 2 : start ? 3 : 0;
+        };
+        runtime.FontSelection = (id, rule) =>
+        {
+            HashSet<string> changed = new(StringComparer.OrdinalIgnoreCase);
+            if (_scriptFonts.Remove(id, out var previous))
+            {
+                _fontFaces.Remove(previous);
+                if (_fontBlocks.Remove(previous)) ScheduleFontBlocks();
+                changed.Add(previous.Family);
+            }
+            if (rule != null)
+            {
+                _scriptFonts[id] = rule;
+                changed.Add(rule.Family);
+            }
+            _documentText?.ClearCaches();
+            Tree.FontsAvailable(changed);
+            Request();
+        };
+    }
+
+    private void ScheduleFontBlocks()
+    {
+        double? next = null;
+        foreach (var block in _fontBlocks.Values)
+            if (next == null || block.Until < next) next = block.Until;
+        if (next == _fontBlockDue) return;
+        _fontBlockDue = next;
+        RequestTask(_script?.NextTaskDue);
+    }
+
+    private static bool CanSwap(CssWebFont rule, double duration) =>
+        rule.Display switch { "optional" => duration <= 100, "fallback" => duration <= 3100, _ => true };
+
+    private void ReleaseFontBlocks(string? source = null, double? duration = null)
+    {
+        if (_fontBlocks.Count == 0 && duration == null) return;
+        HashSet<string>? changed = null;
+        foreach (var (rule, block) in _fontBlocks)
+        {
+            if (source != null ? block.Source != source : block.Until > PageTime) continue;
+            _fontBlocks.Remove(rule);
+            (changed ??= new(StringComparer.OrdinalIgnoreCase)).Add(rule.Family);
+        }
+        ScheduleFontBlocks();
+        if (duration is { } elapsed)
+        {
+            foreach (var rule in Tree.ActiveFonts.Concat(_scriptFonts.Values))
+                if (CanSwap(rule, elapsed) && StyleAddress(rule.Source, out string address) && address == source)
+                    (changed ??= new(StringComparer.OrdinalIgnoreCase)).Add(rule.Family);
+        }
+        if (changed == null) return;
+        _documentText?.ClearCaches();
+        Tree.FontsAvailable(changed);
+        Request();
+    }
 
     private bool FontPolicyAllows(string source)
     {
@@ -102,9 +217,15 @@ public sealed partial class HtmlDocument
         return true;
     }
 
-    private FontFace? FontFor(CssWebFont rule)
+    private FontFace? FontFor(CssWebFont rule, bool explicitLoad = false)
     {
         if (_fontFaces.TryGetValue(rule, out var cached)) return cached;
+        if (rule.LocalFamily is { Length: > 0 } local && _embeddedText?.Fonts.Match(
+            new FontQuery(local, new FontWeight(rule.Weight), rule.Style)) is { } localFace)
+        {
+            if (_fontFaces.Count >= 128) _fontFaces.Clear();
+            return _fontFaces[rule] = new RangeFace(localFace, rule);
+        }
         bool data = rule.Source.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
         string key = rule.Source;
         if (!data && !StyleAddress(rule.Source, out key)) return null;
@@ -115,19 +236,39 @@ public sealed partial class HtmlDocument
             if (!FontPolicyAllows(key)) return null;
             if (!data)
             {
-                _fontLoads.Add(key, new());
+                _fontLoads.Add(key, new(PageTime) { Explicit = explicitLoad });
                 _scheduleFonts = true;
-                return null;
+                _script?.NotifyFontFaces();
             }
-            int comma = key.IndexOf(',');
-            if (comma < 0 || key[..comma].ToLowerInvariant() is not ("data:font/ttf;base64" or "data:font/otf;base64" or
-                "data:font/woff;base64" or "data:application/x-font-ttf;base64" or "data:application/font-sfnt;base64" or
-                "data:application/font-woff;base64")) return null;
-            if (key.Length - comma - 1 > 1_398_104) return null;
-            try { face = _fontAssets[key] = DecodeFont(Convert.FromBase64String(key[(comma + 1)..])); }
-            catch (FormatException) { return null; }
+            else
+            {
+                int comma = key.IndexOf(',');
+                if (comma < 0 || key[..comma].ToLowerInvariant() is not ("data:font/ttf;base64" or "data:font/otf;base64" or
+                    "data:font/woff;base64" or "data:application/x-font-ttf;base64" or "data:application/font-sfnt;base64" or
+                    "data:application/font-woff;base64")) return null;
+                if (key.Length - comma - 1 > 1_398_104) return null;
+                try { face = _fontAssets[key] = DecodeFont(Convert.FromBase64String(key[(comma + 1)..])); }
+                catch (FormatException) { return null; }
+            }
         }
-        if (face == null) return null;
+        if (face == null)
+        {
+            if (!explicitLoad && rule.Display is "block" or "fallback" or "optional" &&
+                !_fontBlocks.ContainsKey(rule) && _fontLoads.TryGetValue(key, out var load))
+            {
+                double until = load.Started + (rule.Display == "block" ? 3000 : 100);
+                if (PageTime < until)
+                {
+                    _fontBlocks.Add(rule, new(key, until));
+                    ScheduleFontBlocks();
+                }
+            }
+            return null;
+        }
+        // A late optional/fallback face remains available to FontFace.load(),
+        // but must not replace text after its swap period has expired.
+        if (_fontDurations.TryGetValue(key, out double elapsed) && !CanSwap(rule, elapsed))
+            return explicitLoad ? face : null;
         if (_fontFaces.Count >= 128) _fontFaces.Clear();
         return _fontFaces[rule] = rule.Ranges.Length == 0 ? face : new RangeFace(face, rule);
     }
@@ -267,10 +408,19 @@ public sealed partial class HtmlDocument
     {
         _documentText?.ClearCaches();
         _fontFaces.Clear();
+        if (_fontBlocks.Count > 0)
+        {
+            foreach (var rule in _fontBlocks.Keys)
+                if (!Tree.ActiveFonts.Contains(rule, ReferenceEqualityComparer.Instance) &&
+                    !_scriptFonts.ContainsValue(rule)) _fontBlocks.Remove(rule);
+            ScheduleFontBlocks();
+        }
+        _script?.NotifyFontFaces();
         if (_fontLoads.Count == 0) return;
         foreach (var (key, transfer) in _fontLoads.ToArray())
         {
-            if (Tree.ActiveFonts.Any(rule => StyleAddress(rule.Source, out string active) && active == key)) continue;
+            if (transfer.Explicit || Tree.ActiveFonts.Concat(_scriptFonts.Values).Any(rule =>
+                StyleAddress(rule.Source, out string active) && active == key)) continue;
             _fontLoads.Remove(key);
             _fontAssets.Remove(key);
             if (transfer.Token != null) CancelHostRequest(transfer.Token);
@@ -279,8 +429,16 @@ public sealed partial class HtmlDocument
 
     private void SuspendFonts()
     {
-        if (_disposed) _fontLoads.Clear();
-        else foreach (string key in _fontLoads.Keys) _fontLoads[key] = new();
+        if (_disposed)
+        {
+            _fontLoads.Clear();
+            _fontBlocks.Clear();
+            _fontBlockDue = null;
+            _scriptFonts.Clear();
+            _fontDurations.Clear();
+        }
+        else foreach (var (key, load) in _fontLoads)
+            _fontLoads[key] = new(load.Started) { Explicit = load.Explicit };
         _scheduleFonts = _fontLoads.Count != 0;
     }
 
@@ -294,6 +452,8 @@ public sealed partial class HtmlDocument
             if (_fontRequests >= 128 || _fontBytes >= 4_000_000 || !FontPolicyAllows(key))
             {
                 _fontLoads.Remove(key);
+                ReleaseFontBlocks(key);
+                _script?.NotifyFontFaces();
                 continue;
             }
             try
@@ -310,25 +470,27 @@ public sealed partial class HtmlDocument
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                if (_fontLoads.GetValueOrDefault(key) == transfer) _fontLoads.Remove(key);
+                if (_fontLoads.GetValueOrDefault(key) == transfer)
+                {
+                    _fontLoads.Remove(key);
+                    ReleaseFontBlocks(key);
+                    _script?.NotifyFontFaces();
+                }
             }
         }
     }
 
     private void CompleteFont(string key, HtmlHostResponse? response)
     {
-        if (!_fontLoads.Remove(key) || _disposed || response == null) return;
-        if (response.StatusCode is < 200 or >= 300 || !FontPolicyAllows(response.FinalUrl?.AbsoluteUri ?? key))
+        if (!_fontLoads.Remove(key, out var transfer) || _disposed) return;
+        _script?.NotifyFontFaces();
+        if (response == null || response.StatusCode is < 200 or >= 300 || !FontPolicyAllows(response.FinalUrl?.AbsoluteUri ?? key))
         {
-            _fontBytes += response.Body.Length;
+            _fontBytes += response?.Body.Length ?? 0;
+            ReleaseFontBlocks(key);
             return;
         }
-        if ((_fontAssets[key] = DecodeFont(response.Body)) == null) return;
-        _documentText?.ClearCaches();
-        HashSet<string> refreshed = new(StringComparer.OrdinalIgnoreCase);
-        foreach (var rule in Tree.ActiveFonts)
-            if (StyleAddress(rule.Source, out string address) && address == key && refreshed.Add(rule.Family))
-                Tree.FontAvailable(rule.Family);
-        Request();
+        if ((_fontAssets[key] = DecodeFont(response.Body)) == null) ReleaseFontBlocks(key);
+        else ReleaseFontBlocks(key, _fontDurations[key] = Math.Max(0, PageTime - transfer.Started));
     }
 }

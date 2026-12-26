@@ -184,6 +184,7 @@ internal sealed partial class LayoutTree
         if (!style.WidthSpecified && Dimension(id, "width") is { } attrWidth) return attrWidth;
         var size = Natural(id);
         float? height = style.HeightSize.Resolve(_boxes[id].AvailableHeight) ?? (style.HeightSpecified ? null : Dimension(id, "height"));
+        if (height.HasValue && style.AspectRatio > 0) return Math.Min(16_777_216, height.Value * style.AspectRatio);
         var ratio = NaturalRatio(id);
         if (height is > 0 && ratio is { Width: > 0, Height: > 0 }) return height.Value * ratio.Width / ratio.Height;
         return size.Width;

@@ -222,14 +222,20 @@ public sealed partial class HtmlDocument
     }
 
     private bool _selecting, _dragged;
+    private LayoutTree.ResizeDrag? _resizeDrag;
     private Point _down;
     internal bool PointerDown(Point local, bool shift = false)
     {
         Check();
         _selecting = _dragged = false;
+        _resizeDrag = null;
         if (!Initialized) return false;
+        _dom.SetKeyboardFocus(false);
         _down = local;
-        if (Tree.TextHit(local) is not { } hit)
+        int target = Tree.HitTest(local);
+        _resizeDrag = Tree.PickResizeGrip(target, local);
+        if (_resizeDrag.HasValue) return true;
+        if (Tree.TextHit(local, target) is not { } hit)
         {
             if (_dom.Selected != null) _dom.SelectRange(null);
             return false;
@@ -241,6 +247,15 @@ public sealed partial class HtmlDocument
     internal void PointerMove(Point local)
     {
         Check();
+        if (_resizeDrag is { } resize)
+        {
+            if ((_dragged || _down != local) && Tree.DragResizeGrip(resize, _down, local))
+            {
+                _dragged = true;
+                Request();
+            }
+            return;
+        }
         if (!_selecting || _dom.Selected == null) return;
         if (!_dragged && Math.Abs(_down.X - local.X) + Math.Abs(_down.Y - local.Y) < 3) return;
         _dragged = true;
@@ -251,13 +266,19 @@ public sealed partial class HtmlDocument
     {
         PointerMove(local);
         _selecting = false;
+        _resizeDrag = null;
         return _dragged;
     }
 
-    internal void CancelSelectionDrag() => _selecting = _dragged = false;
+    internal void CancelSelectionDrag()
+    {
+        _resizeDrag = null;
+        _selecting = _dragged = false;
+    }
 
     private void ChoiceChanged(int id)
     {
+        _dom.SetSelectorState(id, DomTree.SelectorState.Edited, true);
         _script?.DispatchInput("input", id);
         _script?.DispatchInput("change", id);
         Request();
@@ -285,6 +306,7 @@ public sealed partial class HtmlDocument
     {
         Check();
         if (!Initialized) return false;
+        if (!control && key is not ("Alt" or "Meta" or "Control" or "Shift")) _dom.SetKeyboardFocus(true);
         UpdateTime(_clock?.Invoke() ?? PageTime);
         Tree.Ensure(true);
         int active = Tree.Focused;

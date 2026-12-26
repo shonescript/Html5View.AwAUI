@@ -215,7 +215,11 @@ internal sealed partial class CssCascade
     }
 
     private string? MatchIndex(RuleIndex index, int id, string tag, Span<Declaration> winners,
-        ref VariableWork work, int budget, bool starting)
+        ref VariableWork work, int budget, bool starting) =>
+        MatchIndex(index, id, tag, winners, ref work, budget, starting, out _);
+
+    private string? MatchIndex(RuleIndex index, int id, string tag, Span<Declaration> winners,
+        ref VariableWork work, int budget, bool starting, out bool contentSet)
     {
         MatchState state = new()
         {
@@ -224,7 +228,7 @@ internal sealed partial class CssCascade
         if (index.Universal.Count != 0) Match(index.Universal, winners, ref work, ref state);
         if (index.Tags.TryGetValue(tag, out var rules)) Match(rules, winners, ref work, ref state);
         int attributes = _dom.AttributeCount(id);
-        if (attributes == 0) return state.Content;
+        if (attributes == 0) { contentSet = state.WinningRank != 0; return state.Content; }
         if (index.Ids.Count != 0 && _dom.Attribute(id, "id") is { } key && index.Ids.TryGetValue(key, out rules))
             Match(rules, winners, ref work, ref state);
         if (index.Classes.Count != 0 && _dom.Attribute(id, "class") is { Length: > 0 } names)
@@ -242,6 +246,7 @@ internal sealed partial class CssCascade
             for (int i = 0; i < attributes && state.Budget > 0; i++)
                 if (index.Attributes.TryGetValue(_dom.AttributeName(id, i), out rules))
                     Match(rules, winners, ref work, ref state);
+        contentSet = state.WinningRank != 0;
         return state.Content;
     }
 
@@ -263,19 +268,21 @@ internal sealed partial class CssCascade
         foreach (var rule in candidates)
         {
             if (--state.Budget < 0) break;
-            if (winners.IsEmpty && rule.ContentRank <= state.WinningRank) continue;
+            if (winners.IsEmpty && rule.ContentRank == 0) continue;
             if (!state.Starting && rule.Starting) continue;
             if (!filter && rule.Required != default && !MaskFor(ref state).Includes(rule.Required)) continue;
-            if (rule.Guard != null && !ConditionsMatch(rule.Guard, state.Id)) continue;
-            if (!SubjectMatches(rule, ref state)) continue;
+            if (!RuleContext(rule.Guard, state.Id, ref state.Budget, out int scope, out int proximity)) continue;
+            if (scope == 0 ? !SubjectMatches(rule, ref state) :
+                !Matches(_dom, rule.Parts, state.Id, ref state.Budget, host: _host, scope: scope)) continue;
+            ulong rank = RulePriority(rule.Rank, rule.Guard, proximity);
             if (!winners.IsEmpty)
             {
-                Apply(rule.Values, rule.Rank, winners);
-                if (rule.Variables != null) work.Add(rule.Variables, rule.Rank);
+                Apply(rule.Values, rank, winners);
+                if (rule.Variables != null) work.Add(rule.Variables, rank);
             }
-            if (rule.ContentRank > state.WinningRank)
+            if (rule.ContentRank != 0 && Priority(rule.ContentRank, rank) > state.WinningRank)
             {
-                state.WinningRank = rule.ContentRank;
+                state.WinningRank = Priority(rule.ContentRank, rank);
                 state.Content = rule.Content;
             }
         }
