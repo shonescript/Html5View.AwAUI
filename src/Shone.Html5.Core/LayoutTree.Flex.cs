@@ -121,26 +121,16 @@ internal sealed partial class LayoutTree
             float usedHeight = column ? extent : breadth;
             if (scratch.Positioned.Count > 0)
             {
-                foreach (var overlay in scratch.Positioned) PlaceFlexOverlay(id, overlay.Id, width, usedHeight);
+                foreach (var overlay in scratch.Positioned) PlaceIndexedOverlay(id, overlay.Id, width, usedHeight);
                 scratch.Items.AddRange(scratch.Positioned);
                 items = CollectionsMarshal.AsSpan(scratch.Items);
                 items.Sort(CompareOrder);
             }
-            OrderLayers(items);
+            if (CollectIndexedOverlays(id, scratch.Items, width, usedHeight))
+                items = CollectionsMarshal.AsSpan(scratch.Items);
             var flow = box.Flow as FlexFlow ?? new FlexFlow();
             box.Flow = flow;
-            flow.Begin(items.Length);
-            float bottom = 0;
-            foreach (ref readonly var item in items)
-            {
-                ref var child = ref _boxes[item.Id];
-                child.Owner = id;
-                child.Inline = false;
-                child.Slot = flow.Rows.Count;
-                var range = FlexRange(child, usedHeight);
-                flow.AddItem(item.Id, range.Top, range.Bottom);
-                bottom = Math.Max(bottom, range.Bottom);
-            }
+            float bottom = IndexLayers(id, flow, items, usedHeight);
             flow.Complete(usedHeight, bottom);
             return usedHeight;
         }
@@ -281,6 +271,8 @@ internal sealed partial class LayoutTree
         };
         if (declared.HasValue && !s.BorderBox) declared += m.Padding;
         if (basis.Unit == GridUnit.Auto && !flex.Content) declared = preferred;
+        var calculation = column ? s.HeightSize : s.WidthSize;
+        bool applyCalculation = basis.Unit == GridUnit.Auto && !flex.Content && calculation.Calculated;
         bool automatic = !minimum.HasValue && !s.Clip && !(column ? item.Style.ZeroMinHeight : item.Style.ZeroMinWidth);
         float minContent = m.Padding, maxContent = m.Padding;
         if (column)
@@ -293,7 +285,13 @@ internal sealed partial class LayoutTree
                 if (!intrinsic) GridIntrinsic(ref item, s);
                 cross = IntrinsicWidth(s.WidthSize.Unit, item.MinContent, item.MaxContent, width) - margins;
             }
-            item.Width = FlexClampCross(s, true, cross ?? width - margins, width);
+            float crossSize = cross ?? width - margins;
+            if (s.WidthSize.Calculated)
+            {
+                float extra = s.BorderBox ? 0 : px;
+                crossSize = s.WidthSize.FromIntrinsic(Math.Max(0, crossSize - extra)) + extra;
+            }
+            item.Width = FlexClampCross(s, true, crossSize, width);
             m.Cross = item.Width;
             if ((automatic || !declared.HasValue) && (item.Anonymous || _dom.FlatFirst(item.Id) >= 0 || _dom.Tag(item.Id) is "canvas" or "img" or "svg" or "iframe" or "video"))
             {
@@ -304,6 +302,9 @@ internal sealed partial class LayoutTree
                 // box for normal geometry, so peel that clamp back off here.
                 ref readonly var naturalBox = ref _boxes[item.Id];
                 float naturalHeight = naturalBox.Flow?.Total + naturalBox.Style.PaddingTop + naturalBox.Style.PaddingBottom ?? naturalBox.Local.Height;
+                // A replaced or empty box has already resolved its calculated
+                // height. Flow.Total still carries the unmodified contribution.
+                if (naturalBox.Flow == null) applyCalculation = false;
                 minContent = maxContent = naturalHeight;
             }
         }
@@ -314,6 +315,11 @@ internal sealed partial class LayoutTree
             maxContent = item.MaxContent - m.Margin;
             if (basis.Unit == GridUnit.Auto && !flex.Content && s.WidthSize.Unit is SizeUnit.MinContent or SizeUnit.MaxContent or SizeUnit.FitContent)
                 declared = IntrinsicWidth(s.WidthSize.Unit, minContent, maxContent, width - m.Margin);
+        }
+        if (applyCalculation)
+        {
+            float extra = s.BorderBox ? 0 : m.Padding;
+            preferred = declared = calculation.FromIntrinsic(Math.Max(0, (declared ?? maxContent) - extra)) + extra;
         }
         m.Basis = declared ?? (basis.Unit == GridUnit.MinContent ? minContent : maxContent);
         float autoMin = automatic ? Math.Min(minContent, preferred ?? float.PositiveInfinity) : 0;
@@ -482,14 +488,4 @@ internal sealed partial class LayoutTree
         }
     }
 
-    private void PlaceFlexOverlay(int id, int child, float width, float height)
-    {
-        ref readonly var parent = ref _boxes[id].Style;
-        ref var box = ref _boxes[child];
-        box.Owner = id;
-        var origin = MeasurePositioned(child, width + parent.PaddingLeft + parent.PaddingRight,
-            height + parent.PaddingTop + parent.PaddingBottom, parent.PaddingLeft, parent.PaddingTop);
-        box.Local = new Rect(origin.X - parent.PaddingLeft + box.Style.MarginLeft,
-            origin.Y - parent.PaddingTop + box.Style.MarginTop, box.Local.Width, box.Local.Height);
-    }
 }

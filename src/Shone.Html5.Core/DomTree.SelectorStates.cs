@@ -30,6 +30,8 @@ internal sealed partial class DomTree
 
     internal void SetTargetFragment(string fragment)
     {
+        int directive = fragment.IndexOf(":~:", StringComparison.Ordinal);
+        if (directive >= 0) fragment = fragment[..directive];
         if (_targetFragment == fragment) return;
         if (_targetFragment.Length == 0) Changed += UpdateTarget;
         if (fragment.Length == 0) Changed -= UpdateTarget;

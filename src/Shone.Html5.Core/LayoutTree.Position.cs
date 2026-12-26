@@ -208,6 +208,17 @@ internal sealed partial class LayoutTree
         }
     }
 
+    private static Point StaticPosition(in BoxStyle style, FlowIndex? flow, int inlineSlot, float cursor)
+    {
+        if (style.Flow?.InlineStaticPosition == true && flow != null && (uint)inlineSlot < flow.Rows.Count &&
+            flow.Rows[inlineSlot].Inline is { Layout.LineCount: > 0 } paragraph)
+        {
+            var line = paragraph.Layout.GetLine(paragraph.Layout.LineCount - 1);
+            return new(flow.Left(inlineSlot) + line.Left + line.Width, flow.Top(inlineSlot) + line.Top - paragraph.TrimTop);
+        }
+        return new(0, cursor);
+    }
+
     private void CollectAbsolute(int owner, int parent, FragmentFlow target, float x, float y, bool onlyFixed = false)
     {
         ref var wrapper = ref _boxes[parent];
@@ -216,6 +227,7 @@ internal sealed partial class LayoutTree
         y += wrapper.Local.Y + wrapper.Style.PaddingTop;
         var source = wrapper.Flow;
         float cursor = 0;
+        int inlineSlot = -1;
         for (int n = _dom.FlatFirst(parent); n >= 0; n = _dom.FlatNext(n))
         {
             ChargeFlow();
@@ -228,16 +240,91 @@ internal sealed partial class LayoutTree
                 b.Owner = owner;
                 b.Slot = target.Rows.Count;
                 b.Inline = false;
-                target.Add(new() { Node = n }, x, y + cursor, Layer(b.Style));
+                var origin = StaticPosition(b.Style, source, inlineSlot, cursor);
+                target.Add(new() { Node = n }, x + origin.X, y + origin.Y, Layer(b.Style));
             }
-            else if (!b.Style.Fixed && source != null && b.Slot < source.Rows.Count)
+            else if (!b.Style.Fixed && source != null && (uint)b.Slot < source.Rows.Count)
             {
                 float top = source.Top(b.Slot);
                 if (b.AbsolutePath && !FixedContainer(b.Style))
                     CollectAbsolute(owner, n, target, x + source.Left(b.Slot), y + top, onlyFixed);
-                if (!Floating(b.Style)) cursor = top + source.Rows[b.Slot].Height;
+                if (!Floating(b.Style))
+                {
+                    var row = source.Rows[b.Slot];
+                    if (row.Inline == null && row.Node != n) continue;
+                    cursor = top + row.Height;
+                    inlineSlot = row.Inline != null ? b.Slot : -1;
+                }
             }
         }
+    }
+
+    private FragmentFlow? _absoluteScratch;
+
+    // A positioned flex/grid container can be the containing block of an
+    // absolute descendant inside a static item. Its static position depends
+    // on that item's final position, but it never contributes to track sizing.
+    private bool CollectIndexedOverlays(int owner, List<GridItem> items, float width, float height)
+    {
+        ref readonly var container = ref _boxes[owner];
+        if (!container.AbsolutePath || !PositionedContainer(container.Style)) return false;
+        FragmentFlow? target = null;
+        foreach (ref readonly var item in CollectionsMarshal.AsSpan(items))
+        {
+            ref readonly var child = ref _boxes[item.Id];
+            if (!child.AbsolutePath || FixedContainer(child.Style)) continue;
+            if (target == null)
+            {
+                target = _absoluteScratch ?? new FragmentFlow();
+                _absoluteScratch = null;
+                target.Start();
+            }
+            CollectAbsolute(owner, item.Id, target, 0, 0);
+        }
+        if (target == null) return false;
+        int count = target.Rows.Count;
+        for (int i = 0; i < count; i++)
+        {
+            int id = target.Rows[i].Node;
+            var origin = target.Offsets[i];
+            PlaceIndexedOverlay(owner, id, width, height, origin.X, origin.Y);
+            items.Add(new() { Id = id, Sequence = items.Count, Style = _boxes[id].Style.Grid ?? GridStyle.Default });
+        }
+        if (target.Rows.Capacity <= 4096)
+        {
+            target.Start();
+            _absoluteScratch = target;
+        }
+        return count != 0;
+    }
+
+    private void PlaceIndexedOverlay(int id, int child, float width, float height, float staticX = 0, float staticY = 0)
+    {
+        ref readonly var parent = ref _boxes[id].Style;
+        ref var box = ref _boxes[child];
+        box.Owner = id;
+        var origin = MeasurePositioned(child, width + parent.PaddingLeft + parent.PaddingRight,
+            height + parent.PaddingTop + parent.PaddingBottom, staticX + parent.PaddingLeft, staticY + parent.PaddingTop);
+        box.Local = new Rect(origin.X - parent.PaddingLeft + box.Style.MarginLeft,
+            origin.Y - parent.PaddingTop + box.Style.MarginTop, box.Local.Width, box.Local.Height);
+    }
+
+    private float IndexLayers(int owner, IndexedFlow flow, Span<GridItem> items, float height)
+    {
+        OrderLayers(items);
+        flow.Begin(items.Length);
+        float bottom = 0;
+        foreach (ref readonly var item in items)
+        {
+            ref var child = ref _boxes[item.Id];
+            child.Owner = owner;
+            child.Inline = false;
+            child.Slot = flow.Rows.Count;
+            var range = FlexRange(child, height);
+            flow.AddItem(item.Id, range.Top, range.Bottom);
+            bottom = Math.Max(bottom, range.Bottom);
+        }
+        return bottom;
     }
 
     private void PlacePositioned(int owner, FragmentFlow flow, float width, float height, bool definite)

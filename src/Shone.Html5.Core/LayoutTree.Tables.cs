@@ -324,7 +324,7 @@ internal sealed partial class LayoutTree
             b.DeferredExtent = 0;
             int first = _dom.FlatFirst(id);
             if (b.Flow is TableFlow or IndexedFlow) b.Flow = null;
-            if (first < 0) b.Flow = null;
+            if (first < 0 && b.GeneratedText == 0) b.Flow = null;
             else if (text == null) BuildRows(id, inner, availableHeight);
             else
             {

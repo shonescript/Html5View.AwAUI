@@ -11,6 +11,9 @@ internal abstract class PageSvg
     // SVG images can have a fallback intrinsic size while retaining an aspect ratio
     // supplied by viewBox. Layout uses this separately for auto sizing and object-fit.
     internal virtual Size AspectRatioSize => IntrinsicSize;
+    // An SVG whose only sizing hint is a viewBox has a natural ratio but
+    // no natural dimensions. Its CSS background uses the positioning area.
+    internal virtual bool HasIntrinsicDimensions => true;
     internal virtual int MissingReferences => 0;
     internal abstract bool Draw(DrawingContext dc, Rect bounds, Color currentColor);
 }

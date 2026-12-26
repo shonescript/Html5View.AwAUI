@@ -113,10 +113,10 @@ internal sealed partial class LayoutTree
     }
 
     private void InlineAroundFloats(int owner, int first, int end, FragmentFlow flow, Exclusions floats,
-        ref float y, float height, bool columns, float dx = 0, float dy = 0, float? contentWidth = null)
+        ref float y, float height, bool columns, byte ownerText, float dx = 0, float dy = 0, float? contentWidth = null)
     {
         ref readonly var style = ref _boxes[owner].Style;
-        bool plain = _dom.FlatNext(first) == end && _dom.Tag(first) == "#text";
+        bool plain = ownerText == 0 && _dom.FlatNext(first) == end && _dom.Tag(first) == "#text";
         string? text = plain ? _dom.TextContent(first) : null;
         if (text != null && OnlyCollapsible(text, style.WhiteSpace)) return;
         float width = contentWidth ?? floats.Width;
@@ -129,14 +129,14 @@ internal sealed partial class LayoutTree
             float available = Math.Max(0, Math.Min(width, band.Right - dx) - left);
             if (text == null)
             {
-                var paragraph = BuildInline(owner, first, end, available, height, flow.Rows.Count);
+                var paragraph = BuildInline(owner, first, end, available, height, flow.Rows.Count, ownerText);
                 if (paragraph == null) return;
                 if (float.IsFinite(band.Next) && paragraph.Layout.LineCount > 0 && paragraph.Layout.GetLine(0).Width > available)
                 {
                     cursor = band.Next;
                     continue;
                 }
-                flow.Add(new() { Node = first, Inline = paragraph, Height = paragraph.Height }, left, cursor - dy, 2);
+                flow.Add(new() { Node = first < 0 ? owner : first, Inline = paragraph, Height = paragraph.Height }, left, cursor - dy, 2);
                 cursor += paragraph.Height;
                 break;
             }

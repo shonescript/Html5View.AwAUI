@@ -22,6 +22,7 @@ internal sealed partial class PageScript
     private readonly Dictionary<int, Exception> _inlineModuleCompileErrors = [];
     private readonly Dictionary<string, string> _insertedModuleBases = new(StringComparer.Ordinal);
     private Uri? _importMapBase;
+    private int _processedImportMaps;
 
     internal sealed record ExternalModuleSource(string Id, byte[] Bytes, string Source);
     internal static string ModuleCacheKey(string id, string? type) => id + "\0" + (type ?? "");
@@ -128,6 +129,7 @@ internal sealed partial class PageScript
         private static bool TryExternalModuleId(string specifier, string? referrerId, out string id)
         {
             id = "";
+            if (TryBlobAddress(specifier, out var blob)) { id = blob.AbsoluteUri; return true; }
             Uri? basis = Uri.TryCreate(referrerId, UriKind.Absolute, out var referrer) &&
                 referrer.Scheme is "http" or "https" ? referrer : null;
             bool absolute = Uri.TryCreate(specifier, UriKind.Absolute, out var requested);
@@ -143,15 +145,18 @@ internal sealed partial class PageScript
         }
     }
 
-    private void InitializeImportMaps(IReadOnlyList<string>? maps)
+    internal void InitializeImportMaps(IReadOnlyList<string>? maps)
     {
-        if (maps is null || maps.Count == 0) return;
+        if (maps is null || maps.Count <= _processedImportMaps) return;
         string baseText = _environment?.Invoke("base") ?? "";
         if (!Uri.TryCreate(baseText, UriKind.Absolute, out Uri? mapBase) ||
             mapBase.Scheme is not ("http" or "https")) _importMapBase = null;
         else _importMapBase = mapBase;
-        foreach (string source in maps)
+        // The parser can resume several times between creating the realm and
+        // reaching an import map. Install each map once, with its current base.
+        while (_processedImportMaps < maps.Count)
         {
+            string source = maps[_processedImportMaps++];
             if (source.Length > 262_144) continue;
             try
             {
@@ -167,7 +172,11 @@ internal sealed partial class PageScript
                         if (scope.Value.ValueKind != JsonValueKind.Object || scope.Name.Length == 0 || scope.Name.Length > 4096) continue;
                         string? key = ResolveMapUrl(scope.Name);
                         if (key == null) continue;
-                        if (!_importMapScopes.TryGetValue(key, out var table)) _importMapScopes[key] = table = new(StringComparer.Ordinal);
+                        if (!_importMapScopes.TryGetValue(key, out var table))
+                        {
+                            if (_importMapScopes.Count >= 2048) break;
+                            _importMapScopes[key] = table = new(StringComparer.Ordinal);
+                        }
                         ReadImportMapEntries(scope.Value, table);
                     }
                 }
@@ -190,16 +199,23 @@ internal sealed partial class PageScript
                 _ => ""
             };
             if (target is { Length: 0 or > 4096 } || target?.Any(char.IsControl) == true || target?.Contains('\\') == true) continue;
-            if (target != null && ResolveMapUrl(target) == null) continue;
-            destination[key] = target;
             if (destination.Count >= 2048) break;
+            if (target != null)
+            {
+                target = ResolveMapUrl(target);
+                if (target == null || key.EndsWith('/') && !target.EndsWith('/')) continue;
+            }
+            destination.TryAdd(key, target);
         }
     }
 
     private string? ResolveMapUrl(string raw)
     {
-        if (_importMapBase == null || raw.Length == 0 || raw.Contains('\\') || HasControlCharacter(raw)) return null;
-        if (!Uri.TryCreate(_importMapBase, raw, out Uri? result) || result.Scheme is not ("http" or "https") ||
+        if (raw.Length == 0 || raw.Contains('\\') || HasControlCharacter(raw)) return null;
+        if (TryBlobAddress(raw, out var blob)) return blob.AbsoluteUri;
+        bool parsed = _importMapBase == null ? Uri.TryCreate(raw, UriKind.Absolute, out var result) :
+            Uri.TryCreate(_importMapBase, raw, out result);
+        if (!parsed || result == null || result.Scheme is not ("http" or "https") ||
             result.Host.Length == 0 || result.UserInfo.Length != 0 || result.AbsoluteUri.Length > 4096) return null;
         return result.GetLeftPart(UriPartial.Query);
     }
@@ -223,9 +239,7 @@ internal sealed partial class PageScript
             return false;
         if (target == null) { blocked = true; return true; }
         if (target.Length == 0) { blocked = true; return true; }
-        string? resolved = ResolveMapUrl(target);
-        if (resolved == null) return false;
-        mapped = resolved;
+        mapped = target;
         return true;
     }
 
@@ -239,7 +253,14 @@ internal sealed partial class PageScript
             if (key.EndsWith('/') && specifier.StartsWith(key, StringComparison.Ordinal) && (best == null || key.Length > best.Length)) best = key;
         if (best == null) return false;
         target = table[best];
-        if (target != null && target.EndsWith('/')) target += specifier[best.Length..];
+        if (target != null)
+        {
+            var prefix = target;
+            if (!Uri.TryCreate(new Uri(prefix), specifier[best.Length..], out var expanded) ||
+                !expanded.AbsoluteUri.StartsWith(prefix, StringComparison.Ordinal) || expanded.AbsoluteUri.Length > 4096)
+                target = null;
+            else target = expanded.AbsoluteUri;
+        }
         return true;
     }
 
@@ -343,12 +364,16 @@ internal sealed partial class PageScript
             if (blocked || mapped is null) return false;
             specifier = mapped;
         }
+        if (TryBlobAddress(specifier, out address)) return true;
+        // Blob URLs are opaque. An absolute URL or import map can supply a
+        // dependency, but a relative path cannot be based on the parent page.
         Uri? basis = Uri.TryCreate(referrerId, UriKind.Absolute, out Uri? referrer) &&
             referrer.Scheme is "http" or "https" ? referrer : null;
         if (basis == null && _environment?.Invoke("base") is { } baseAddress &&
             Uri.TryCreate(baseAddress, UriKind.Absolute, out var parsedBase) && parsedBase.Scheme is "http" or "https")
             basis = parsedBase;
         bool absolute = Uri.TryCreate(specifier, UriKind.Absolute, out Uri? requested) && requested.Scheme is "http" or "https";
+        if (!absolute && referrerId?.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) == true) return false;
         bool supported = absolute ||
             specifier.StartsWith("./", StringComparison.Ordinal) || specifier.StartsWith("../", StringComparison.Ordinal) ||
             specifier.StartsWith('/', StringComparison.Ordinal) || specifier.StartsWith("//", StringComparison.Ordinal);
@@ -370,9 +395,45 @@ internal sealed partial class PageScript
         return false;
     }
 
+    internal static bool TryBlobAddress(string raw, out Uri address)
+    {
+        address = null!;
+        if (!raw.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) || raw.Length > 4096) return false;
+        int fragment = raw.IndexOf('#');
+        if (!Uri.TryCreate(fragment < 0 ? raw : raw[..fragment], UriKind.Absolute, out var parsed) || parsed.Scheme != "blob")
+            return false;
+        address = parsed;
+        return true;
+    }
+
+    // TryBlobAddress already strips the fragment. Keep the opaque object URL
+    // intact so the resolver, module graphs and object registry use one key.
+    internal static string ModuleAddressId(Uri address) =>
+        address.Scheme == "blob" ? address.AbsoluteUri : address.GetLeftPart(UriPartial.Query);
+
+    // Object URLs never reach an HTTP handler. Resolve only in this page's
+    // registry, using the same snapshot and module budgets as external code.
+    internal ReadOnlyMemory<byte>? BlobScriptSource(string url, bool module, string? moduleType = null)
+    {
+        if (!TryReadBlobUrl(url, out var bytes, out var type) || bytes.Length > MaxDynamicModuleBytesPerGraph) return null;
+        int end = type.IndexOf(';');
+        string mime = (end < 0 ? type : type[..end]).Trim().ToLowerInvariant();
+        bool supported = moduleType switch
+        {
+            "json" => mime is "application/json" or "text/json" || mime.EndsWith("+json", StringComparison.Ordinal),
+            "text" or "bytes" => true,
+            null => DomTree.JavaScriptMime(mime) || !module && (mime is "" or "text/plain"),
+            _ => false
+        };
+        return supported ? bytes : null;
+    }
+
+    internal HtmlHostResponse? ReadBlobScript(string url, bool module, string? moduleType = null) =>
+        BlobScriptSource(url, module, moduleType) is { } source ? new HtmlHostResponse(200, null, source) : null;
+
     private void EnqueueDynamicModule(DynamicModuleGraph graph, Uri address, Uri referrer, string? type, bool root = false)
     {
-        string id = address.GetLeftPart(UriPartial.Query);
+        string id = ModuleAddressId(address);
         string key = ModuleCacheKey(id, type);
         if (!graph.Discovered.Add(key)) return;
         if (++graph.ModuleCount > MaxDynamicModulesPerGraph)
@@ -387,7 +448,7 @@ internal sealed partial class PageScript
         {
             while (graph.Pending.TryDequeue(out var node))
             {
-                string requestedId = node.Address.GetLeftPart(UriPartial.Query);
+                string requestedId = ModuleAddressId(node.Address);
                 string requestedKey = ModuleCacheKey(requestedId, node.Type);
                 if (_externalModules.TryGetValue(requestedKey, out var cached))
                 {
@@ -415,6 +476,14 @@ internal sealed partial class PageScript
     {
         graph.CurrentNode = node;
         long generation = Interlocked.Increment(ref graph.Generation);
+        if (node.Address.Scheme == "blob")
+        {
+            var response = ReadBlobScript(node.Address.AbsoluteUri, true, node.Type);
+            _dynamicModuleCompletions.Enqueue((graph, generation, response,
+                response == null ? new IOException("Unknown, revoked or incompatible object URL.") : null));
+            _requestFrame?.Invoke();
+            return;
+        }
         string target = node.Address.GetLeftPart(UriPartial.Query);
         var headers = new[] { new HtmlHostHeader("Accept", DynamicModuleAccept(node.Type)) };
         Uri referrer = node.Referrer;
@@ -433,6 +502,20 @@ internal sealed partial class PageScript
 
     private void DeliverDynamicModuleCompletions(JsEngine engine)
     {
+        if (_dynamicModuleCancellations.IsEmpty && _dynamicModuleCompletions.IsEmpty) return;
+        // Completing a resolver can evaluate the linked module synchronously.
+        // Give it a bounded engine execution, then drain import() reactions
+        // before the document can go idle waiting for unrelated page work.
+        using (var execution = engine.BeginExecution())
+        {
+            DeliverModuleBatch();
+            execution.Complete();
+        }
+        Checkpoint(engine);
+    }
+
+    private void DeliverModuleBatch()
+    {
         while (_dynamicModuleCancellations.TryDequeue(out var cancelled))
         {
             if (cancelled.IsCompleted) continue;
@@ -444,7 +527,6 @@ internal sealed partial class PageScript
             }
             CompleteDynamicModuleGraph(cancelled, null,
                 new OperationCanceledException("Dynamic module import was cancelled."));
-            Checkpoint(engine);
         }
 
         int count = Math.Min(64, _dynamicModuleCompletions.Count);
@@ -456,14 +538,12 @@ internal sealed partial class PageScript
             if (item.Error != null || item.Response is not { StatusCode: >= 200 and < 300 } response)
             {
                 CompleteDynamicModuleGraph(graph, null, item.Error ?? new IOException("Dynamic module request failed."));
-                Checkpoint(engine);
                 continue;
             }
             if (response.Body.Length > MaxDynamicModuleBytesPerGraph - graph.Bytes)
             {
                 CompleteDynamicModuleGraph(graph, null,
                     new InvalidOperationException("Dynamic module graph byte limit exceeded."));
-                Checkpoint(engine);
                 continue;
             }
             graph.Bytes += response.Body.Length;
@@ -474,8 +554,8 @@ internal sealed partial class PageScript
                 graph.CurrentNode = null;
                 Uri finalAddress = response.FinalUrl ?? node.Address;
                 string source = DecodeDynamicModuleSource(response.Body.Span);
-                string finalId = finalAddress.GetLeftPart(UriPartial.Query);
-                string requestedId = node.Address.GetLeftPart(UriPartial.Query);
+                string finalId = ModuleAddressId(finalAddress);
+                string requestedId = ModuleAddressId(node.Address);
                 ReserveDynamicModuleCache(finalId, requestedId, node.Type, response.Body.Length);
                 IReadOnlyList<JsModuleRequest> dependencies = RegisterExternalModule(finalId, response.Body, source,
                     node.Type, requestedId);
@@ -487,7 +567,6 @@ internal sealed partial class PageScript
             {
                 CompleteDynamicModuleGraph(graph, null, error);
             }
-            Checkpoint(engine);
             if (Stopwatch.GetElapsedTime(_start) >= TaskSlice) break;
         }
     }
@@ -517,9 +596,7 @@ internal sealed partial class PageScript
         if (node.Root) graph.RootSource = source;
         if (graph.Phase == JsDynamicImportPhase.Source || type != null) return;
         var dependencies = knownDependencies ?? source.Module.RequestedModuleRequests;
-        Uri referrer = Uri.TryCreate(source.Id, UriKind.Absolute, out var address) && address.Scheme is "http" or "https"
-            ? new Uri(address.GetLeftPart(UriPartial.Query))
-            : node.Address;
+        Uri referrer = DynamicModuleReferrer(source.Id, node.Referrer);
         foreach (JsModuleRequest request in dependencies)
         {
             if (!TryResolveDynamicModuleAddress(request.Specifier, source.Id, out Uri child))

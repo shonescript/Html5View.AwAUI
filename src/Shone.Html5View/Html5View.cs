@@ -166,8 +166,9 @@ public sealed partial class Html5View : Component
         },
         OnPointerLeave = e =>
         {
-            if (_page is { Initialized: true } page && LocalPoint(e.Position, out var local))
-                page.RoutePointer("pointerleave", PointerData(e, local));
+            if (_page is not { Initialized: true } page) return;
+            LocalPoint(e.Position, out var local);
+            page.RoutePointer("pointerleave", PointerData(e, local));
         },
         OnPointerUp = e =>
         {

@@ -119,6 +119,7 @@ internal sealed partial class LayoutTree
             style = data.Style with { Marker = style.Marker };
             if (data.ColorSet) ink = style.Foreground;
         }
+        if (style.Marker == MarkerType.None && text == null) return;
         int number = style.Marker <= MarkerType.Square ? 0 : box.Ordinal;
         var key = new MarkerKey(style.Marker, number, style.FontSize, style.LineHeight,
             style.FontWeight, style.FontStyle, style.Family, style.FontList, style.LetterSpacing, style.WordSpacing, text);

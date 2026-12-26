@@ -377,6 +377,8 @@ public sealed partial class HtmlDocument : IDisposable
             _styleBaseRevision = -1;
             if (_allowStyleResources) Tree.BackgroundsChanged = true;
         }
+        if (_hintTarget > 0 && (name is "href" or "title" || change == DomChange.Children && _linkHint.Length != 0))
+            UpdateLinkHint(_dom.ComposedConnected(_hintTarget) ? _hintTarget : -1, refresh: true);
         if (_pickerRequest is { } picker && (change == DomChange.Children || id == picker.Control || name == "disabled") &&
             !IsInputPickerCurrent(picker)) ReleaseInputPicker(true);
         ChildChanged(id,change,name);
@@ -526,6 +528,13 @@ public sealed partial class HtmlDocument : IDisposable
         if (!Initialized) return;
         int hit = Tree.HitTest(local);
         if (hit > 0 && _dom.CanDisable(hit) && _dom.Disabled(hit)) return;
+        if (_children.TryGetValue(hit, out var frame) && !frame.Invalid &&
+            frame.Child is { Initialized: true, _frameRoot: 0 } child && Tree.TryFramePoint(hit, local, out var framePoint))
+        {
+            _cancelledMouseDown = false;
+            child.Click(framePoint, pointer with { X = framePoint.X, Y = framePoint.Y });
+            return;
+        }
         if (_frameParent?._pictureDocument == this && hit > 0 && _dom.DocumentOwner(hit) == _frameRoot)
         {
             _frameParent._script?.DispatchPointer("click", hit, pointer);
@@ -705,6 +714,8 @@ public sealed partial class HtmlDocument : IDisposable
             _layout.FocusChanged -= OnFocusChanged;
         }
         LinkRequested = null;
+        LinkHintChanged = null;
+        ScriptError = null;
         NavigationRequested = null;
         HostRequestCompleted = null;
         HostRequestFailed = null;

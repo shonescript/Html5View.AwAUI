@@ -44,6 +44,7 @@ internal sealed record FlowStyle
     internal FloatSide Float { get; init; }
     internal FloatSide Clear { get; init; }
     internal BoxPosition Position { get; init; }
+    internal bool InlineStaticPosition { get; init; }
     internal int FixedOwner { get; init; } = -1;
     internal BoxSize Left { get; init; }
     internal BoxSize Top { get; init; }
@@ -153,6 +154,7 @@ internal readonly record struct BoxStyle
     internal float OutlineWidth { get; init; }
     internal float OutlineOffset { get; init; }
     internal OutlineStroke OutlineStyle { get; init; }
+    internal bool AuthorOutline { get; init; }
     internal float OutlineExtent => OutlineWidth <= 0 ? 0 : Math.Max(0, OutlineOffset + OutlineWidth);
     internal bool WidthSpecified { get; init; }
     internal bool HeightSpecified { get; init; }

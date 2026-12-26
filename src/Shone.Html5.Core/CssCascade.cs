@@ -96,11 +96,11 @@ internal sealed partial class CssCascade
                 ParseConditional(header, body, block, ref order, depth, scope, parent);
                 continue;
             }
-            if (!scope.IsEmpty) group ??= CompileGroup(scope, parent, 0);
+            if (!scope.IsEmpty) group ??= CompileGroup(scope, parent ?? ScopeParent, 0);
             if (group is { Alternatives.Length: 0 }) continue;
             if (group != null) header = RelativeSelectors(header);
             if (HasTopLevelBrace(body)) ParseRules(body, block, ref order, depth + 1, header, group);
-            else Emit(header, body, block, ref order, group);
+            else Emit(header, body, block, ref order, group ?? ScopeParent);
         }
         if (!scope.IsEmpty && !css.Trim().IsEmpty) Emit(scope, css, block, ref order, parent);
     }
@@ -163,6 +163,7 @@ internal sealed partial class CssCascade
     private void Emit(ReadOnlySpan<char> selectors, ReadOnlySpan<char> declarations,
         Span<Declaration> buffer, ref int order, Group? parent)
     {
+        parent ??= ScopeParent;
         int count = Prepare(declarations, buffer, out var variables);
         ReadContent(declarations, out bool hasContent, out string? content, out bool contentImportant);
         if (count == 0 && variables == null && !hasContent) return;
@@ -254,7 +255,36 @@ internal sealed partial class CssCascade
 
     private Dictionary<string, int>? _svgPaintValues;
     private List<string>? _svgPaints;
-    internal readonly record struct SvgPaint(string? Fill, string? Stroke, string? Width);
+    private Dictionary<int, SvgPaint>? _htmlSvgPaint;
+    internal readonly record struct SvgPaint(string? Fill, string? Stroke, string? Width, string? DashArray,
+        string? DashOffset, string? Cap, string? Join, string? FillRule, string? FillOpacity, string? StrokeOpacity)
+    {
+        internal string? Value(string name) => name switch
+        {
+            "fill" => Fill, "stroke" => Stroke, "stroke-width" => Width, "stroke-dasharray" => DashArray,
+            "stroke-dashoffset" => DashOffset, "stroke-linecap" => Cap, "stroke-linejoin" => Join,
+            "fill-rule" => FillRule, "fill-opacity" => FillOpacity, "stroke-opacity" => StrokeOpacity,
+            _ => null
+        };
+
+        internal SvgPaint Inherit(in SvgPaint basis) => new(Fill ?? basis.Fill, Stroke ?? basis.Stroke, Width ?? basis.Width,
+            DashArray ?? basis.DashArray, DashOffset ?? basis.DashOffset, Cap ?? basis.Cap, Join ?? basis.Join,
+            FillRule ?? basis.FillRule, FillOpacity ?? basis.FillOpacity, StrokeOpacity ?? basis.StrokeOpacity);
+    }
+
+    // HTML ancestors can supply inherited presentation properties to an
+    // inline SVG. Keep only their explicit declarations, outside BoxStyle.
+    internal SvgPaint InheritedVectorPaint(int root)
+    {
+        SvgPaint inherited = default;
+        if (_htmlSvgPaint is not { Count: > 0 }) return inherited;
+        for (int n = _dom.FlatParent(root); n > 0; n = _dom.FlatParent(n))
+            if (_htmlSvgPaint.TryGetValue(n, out var paint)) inherited = inherited.Inherit(paint);
+        return inherited;
+    }
+
+    internal string? VectorAttribute(int id, string value) =>
+        HasVariable(value) ? Expand(value, EnvironmentAt(id)) : value;
     internal SvgPaint VectorPaint(int id)
     {
         Compute(id, default, out _, out var paint);
@@ -332,11 +362,28 @@ internal sealed partial class CssCascade
         else if (_registrations != null || _environments != null || work.Defines || work.Deferred != null)
             variablesChanged = ResolveVariables(id, ref work, winners);
         if (tag is "table" or "td" or "th" or "tr" or "col" or "colgroup" or "thead" or "tbody" or "tfoot") TableHints(id, tag, winners);
-        if (_svgPaints != null && _dom.IsSvg(id))
+        if (_svgPaints != null && !starting)
         {
             string? Read(Declaration value) => value.Number > 0 ? _svgPaints[(int)value.Number - 1] : null;
-            paint = new(Read(winners[(int)Property.SvgFill]), Read(winners[(int)Property.SvgStroke]),
-                Read(winners[(int)Property.SvgStrokeWidth]));
+            for (var p = Property.SvgFill; p <= Property.SvgStrokeOpacity; p++)
+            {
+                if (winners[(int)p].Rank == 0) continue;
+                paint = new(Read(winners[(int)Property.SvgFill]), Read(winners[(int)Property.SvgStroke]),
+                    Read(winners[(int)Property.SvgStrokeWidth]), Read(winners[(int)Property.SvgDashArray]),
+                    Read(winners[(int)Property.SvgDashOffset]), Read(winners[(int)Property.SvgCap]),
+                    Read(winners[(int)Property.SvgJoin]), Read(winners[(int)Property.SvgFillRule]),
+                    Read(winners[(int)Property.SvgFillOpacity]), Read(winners[(int)Property.SvgStrokeOpacity]));
+                break;
+            }
+            if (!_dom.IsSvg(id))
+            {
+                if (paint == default) variablesChanged |= _htmlSvgPaint?.Remove(id) == true;
+                else if (_htmlSvgPaint == null || !_htmlSvgPaint.TryGetValue(id, out var prior) || prior != paint)
+                {
+                    (_htmlSvgPaint ??= [])[id] = paint;
+                    variablesChanged = true;
+                }
+            }
         }
         _element = id;
         var hiddenAttribute = _dom.Attribute(id, "hidden");
@@ -692,6 +739,7 @@ internal sealed partial class CssCascade
             id = cls = attribute = null;
             int start = selector.Length;
             string? tag = null;
+            if (supports && selector[0] is not ('*' or '#' or '.' or '[' or ':' or '&') && !SelectorIdentifierStart(selector)) return null;
             if (!Take(ref selector, '*') && Identifier(ref selector) is { } type)
             {
                 tag = type;
@@ -711,6 +759,7 @@ internal sealed partial class CssCascade
                     continue;
                 }
                 if (kind == '[') selector = selector.TrimStart();
+                if (supports && !SelectorIdentifierStart(selector)) return null;
                 if (Identifier(ref selector) is not { } name) return null;
                 if (kind == ':') name = name.ToLowerInvariant();
                 if (kind == ':' && name is "is" or "where" or "not" or "has" && Take(ref selector, '('))

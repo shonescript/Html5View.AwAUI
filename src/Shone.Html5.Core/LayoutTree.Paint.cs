@@ -155,6 +155,29 @@ internal sealed partial class LayoutTree
         return visual.IsFinite ? visual : default;
     }
 
+    // A transform scales the finished frame at paint time. Its child viewport
+    // is the CSS content box before that transform, excluding border and padding.
+    internal Rect FrameContentBounds(int id)
+    {
+        Ensure(true);
+        RealizeAncestors(id);
+        var rect = Bounds(id);
+        if (rect.IsEmpty) return default;
+        ref readonly var s = ref _boxes[id].Style;
+        return new Rect(rect.X + s.PaddingLeft, rect.Y + s.PaddingTop,
+            Math.Max(0, rect.Width - s.PaddingLeft - s.PaddingRight),
+            Math.Max(0, rect.Height - s.PaddingTop - s.PaddingBottom));
+    }
+
+    internal bool TryFramePoint(int id, Point point, out Point local)
+    {
+        var content = FrameContentBounds(id);
+        local = default;
+        if (content.IsEmpty || !InversePoint(VisualMatrix(id), ref point) || !content.Contains(point)) return false;
+        local = new Point(point.X - content.X, point.Y - content.Y);
+        return true;
+    }
+
     private static bool InversePoint(in Matrix3x2 matrix, ref Point p)
     {
         if (matrix.IsIdentity) return true;
@@ -347,8 +370,10 @@ internal sealed partial class LayoutTree
                 return result;
             }
         }
-        bool hitAfter = _generatedBoxes.Count != 0 && ContainsPseudo(id, false, rect, p);
-        if (hitAfter || _generatedBoxes.Count != 0 && ContainsPseudo(id, true, rect, p)) result = id;
+        var (firstPseudo, lastPseudo) = PseudoLayers(id);
+        bool hitLast = lastPseudo.Box != null && ContainsPseudo(id, lastPseudo.Box, rect, p);
+        bool hitFirst = !hitLast && firstPseudo.Box != null && ContainsPseudo(id, firstPseudo.Box, rect, p);
+        if (hitLast || hitFirst) result = id;
         if (result > 0) hits?.Add(result);
         if (box.Flow is not { } flow) return result;
         float local = p.Y - rect.Y - box.Style.PaddingTop - flow.ContentOffset + ScrollOffset(id);
@@ -359,7 +384,7 @@ internal sealed partial class LayoutTree
             {
                 if (local >= top && local < top + row.Height)
                 {
-                    if (flow is FragmentFlow && text.Columns == null && text.TextIds.Length == 1 && text.Fragments.Length == 0)
+                    if (flow is FragmentFlow && text.Columns == null && text.Generated == null && text.TextIds.Length == 1 && text.Fragments.Length == 0)
                     {
                         // A text node can own several line bands or columns; test this
                         // fragment, not the box of the final shaped segment.
@@ -388,7 +413,7 @@ internal sealed partial class LayoutTree
                             }
                     }
                     else foreach (int leaf in text.TextIds)
-                        if (AcceptsPointer(leaf) && Bounds(leaf).Contains(p))
+                        if (leaf != id && AcceptsPointer(leaf) && Bounds(leaf).Contains(p))
                         {
                             result = _dom.FlatParent(leaf);
                             hits?.Add(result);
@@ -407,7 +432,11 @@ internal sealed partial class LayoutTree
                 if (h >= 0 && !(h == row.Node && _boxes[h].Style.Display == BoxDisplay.Row && result != id && result >= 0)) result = h;
             }
         }
-        if (hitAfter && result != id) { hits?.Add(id); return id; }
+        if (result != id && (hitLast && lastPseudo.Order > 0 || hitFirst && firstPseudo.Order > 0))
+        {
+            hits?.Add(id);
+            return id;
+        }
         return result;
     }
 
@@ -508,7 +537,7 @@ internal sealed partial class LayoutTree
             id == CanvasBackground || style.Image != null || style.ImageStack != null || style.Backdrop!=null || style.Fixed || b.Inline || b.Flow is IndexedFlow || style.Decoration != 0 || rect.IsEmpty) return false;
         int leaf = _dom.FlatFirst(id);
         if (leaf < 0 || _dom.FlatNext(leaf) >= 0 || _dom.Tag(leaf) != "#text" ||
-            b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { } paragraph ||
+            b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { Generated: null } paragraph ||
             style.TextShadow.Enabled || style.OutlineWidth > 0 || !style.Foreground.IsOpaque || style.Shadow.Enabled || !System.Text.Ascii.IsValid(_dom.TextContent(leaf))) return false;
         Fill(dc, rect, Color.Lerp(_backdrop, style.Background, style.Opacity));
         Flush(dc);
@@ -728,7 +757,9 @@ internal sealed partial class LayoutTree
             if (s.Radius.Unit == SizeUnit.Auto) dc.ClipRect(port);
             else dc.ClipRoundRect(CssMotion.RoundBox(port, s.Radius));
         }
-        PaintPseudoBox(dc, id, true, rect, clip);
+        var (firstPseudo, lastPseudo) = PseudoLayers(id);
+        if (firstPseudo.Order < 0) PaintPseudoBox(dc, id, firstPseudo.Box!, rect, clip);
+        if (lastPseudo.Order < 0) PaintPseudoBox(dc, id, lastPseudo.Box!, rect, clip);
         float x = rect.X + s.PaddingLeft, y = rect.Y + s.PaddingTop;
         if (!s.Invisible && _dom.Tag(id) == "details") PaintDisclosure(dc, id, new Point(x, y - s.LineHeight), s);
         if (box.Flow is { } flow)
@@ -765,11 +796,12 @@ internal sealed partial class LayoutTree
             if (!s.Invisible && !inner.IsEmpty && (SvgPainted > 0 || _images.ContainsKey(id) ||
                 _imageVectors.ContainsKey(id) || _videoSizes.ContainsKey(id))) _paintContent = true;
         }
-        PaintPseudoBox(dc, id, false, rect, clip);
+        if (firstPseudo.Order > 0) PaintPseudoBox(dc, id, firstPseudo.Box!, rect, clip);
+        if (lastPseudo.Order > 0) PaintPseudoBox(dc, id, lastPseudo.Box!, rect, clip);
         if (!s.Invisible && s.OverflowY >= OverflowMode.Auto && id != _html && id != _documentRoot)
             PaintVerticalScrollBar(dc, id, PaddingPort(rect, s), clip);
         if (s.Resize != CssResize.None) PaintResizeGrip(dc, id, rect, s, clip);
-        if (!s.Invisible && _focus == id && Focused == id) FocusRing(dc, rect);
+        if (!s.Invisible && !s.AuthorOutline && _focus == id && Focused == id) FocusRing(dc, rect);
         if (s.Clip) { Flush(dc); dc.Restore(); }
         if (!s.Invisible && s.OutlineWidth > 0) PaintOutline(dc, rect, s, outlineClip);
         if (layer)
@@ -920,7 +952,7 @@ internal sealed partial class LayoutTree
             if (_dom.Selected is { Collapsed: false } range) Highlight(dc, paragraph, x, y, range);
             if (_focus > 0 && Focused == _focus)
                 foreach (ref readonly var part in paragraph.Fragments.AsSpan())
-                    if (part.Node == _focus) FocusRing(dc, part.Bounds.Offset(x, y));
+                    if (part.Node == _focus && !_boxes[part.Node].Style.AuthorOutline) FocusRing(dc, part.Bounds.Offset(x, y));
             Flush(dc);
             (Color Ink, bool Hidden) RunColor(int index)
             {

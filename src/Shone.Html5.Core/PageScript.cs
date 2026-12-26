@@ -108,6 +108,7 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction("__page_moduleDone", ModuleDone);
             engine.SetFunction<JsValue>("__page_importHook", callback => _importInline = JsFunction.FromValue(engine, callback));
             engine.SetFunction<string>("__page_blobRealm", () => Guid.NewGuid().ToString("N"));
+            BindBlobUrls(engine);
             BindBinary(engine);
             engine.SetFunction("__page_random", (ref JsCallContext c) =>
             {
@@ -196,6 +197,7 @@ internal sealed partial class PageScript : IDisposable
                 for (int i = 0; i < pairs.Length; i++) pairs[i] = c.CreateArray([_responseHeaders[i].Name, _responseHeaders[i].Value]);
                 return c.CreateArray(pairs);
             });
+            engine.SetFunction("__page_beacon", SendBeacon);
             engine.SetFunction("__page_fetch", (ref JsCallContext c) =>
             {
                 if (c.ArgumentCount != 10 || !c[4].IsFunction || !c[5].IsFunction)
@@ -358,19 +360,37 @@ internal sealed partial class PageScript : IDisposable
         return (float)c.Call(number, default, [value]).AsNumber();
     }
 
-    internal void Evaluate(string source, string? origin = null)
+    internal void Evaluate(string source, string? origin = null, int scriptElement = -1)
     {
         ArgumentNullException.ThrowIfNull(source);
         var engine = Enter();
         try
         {
             // A repeated host driver (for example advance()) need not be parsed every frame.
-            if (_lastSource != source)
+            if (_lastSource != source || _lastScript?.SourceName != (origin ?? CompileOptions.SourceName))
             {
-                _lastScript = JsCompiler.CompileScript(source, CompileOptions);
+                _lastScript = JsCompiler.CompileScript(source, origin == null ? CompileOptions : new JsCompileOptions
+                {
+                    SourceName = origin, Timeout = CompileOptions.Timeout, MaxSourceLength = CompileOptions.MaxSourceLength,
+                    MaxNodes = CompileOptions.MaxNodes, MaxNestingDepth = CompileOptions.MaxNestingDepth
+                });
                 _lastSource = source;
             }
-            try { engine.Evaluate(_lastScript!); }
+            try
+            {
+                if (scriptElement < 0) engine.Evaluate(_lastScript!);
+                else
+                {
+                    // document.currentScript must be null while a parser fetch is
+                    // pending and again when promise jobs run after evaluation.
+                    using var execution = engine.BeginExecution();
+                    int previous = _imageDom.CurrentScript;
+                    _imageDom.SetCurrentScript(scriptElement);
+                    try { execution.Evaluate(_lastScript!); }
+                    finally { _imageDom.SetCurrentScript(previous); }
+                    execution.Complete();
+                }
+            }
             catch (JsException error)
             {
                 if (!TryDescribeNonCallable(source, error, out var description)) throw;
@@ -451,7 +471,8 @@ internal sealed partial class PageScript : IDisposable
 
     internal bool HasFrameWork => _focusEvents.Count != 0 || _channels?.Pending == true || _mediaLoads.Count != 0 || _pending.Count != 0 || _lifecyclePending && _openModules.Count == 0 || ImagesReady || _scrollPending || _hashChanges.Count != 0 ||
         _pictureWindowClosed > 0 || _fragmentTarget > 0 || _elementScroll is { Count: > 0 } || _toggles is { Count: > 0 } || MutationsPending || _intersectionTask != null ||
-        _fetchCompletions.Count != 0 || _paintPending || _pickerControl != null || _insertedScripts != null;
+        _fetchCompletions.Count != 0 || !_dynamicModuleCompletions.IsEmpty || !_dynamicModuleCancellations.IsEmpty ||
+        _paintPending || _pickerControl != null || _insertedScripts != null || _connectivity.HasValue;
     internal double? NextTaskDue => _tasks.NextDue;
     internal void SetTime(double now) => _now = now;
 
@@ -514,6 +535,11 @@ internal sealed partial class PageScript : IDisposable
             }
             DeliverElementScroll(engine);
             DeliverHashChange(engine);
+            if (_connectivity is { } online)
+            {
+                _connectivity = null;
+                DispatchEvent(engine, online ? "online" : "offline", -1);
+            }
             if (_scrollPending)
             {
                 _scrollPending = false;
@@ -636,6 +662,9 @@ internal sealed partial class PageScript : IDisposable
             foreach (var state in requests) _cancelFetch?.Invoke(state.Token);
         }
         _fetchCompletions.Clear();
+        _objectUrls.Clear();
+        _objectUrlData.Clear();
+        _objectUrlBytes = 0;
         _pickerControl = null;
         _pickerResult = null;
         _tasks.Clear();
@@ -644,6 +673,7 @@ internal sealed partial class PageScript : IDisposable
         _elementScroll?.Clear();
         _deliveringScroll?.Clear();
         _lifecyclePending = _scrollPending = false;
+        _connectivity = null;
         _hashChanges.Clear();
         _hashOld = _hashNew = "";
         _requestTask?.Invoke(null);
@@ -903,7 +933,9 @@ internal sealed partial class PageScript : IDisposable
                 }
                 const targetPhase=index===0||boundaries&&current===state.target;
                 if(!capture&&!bubbles&&!targetPhase)continue;
-                if (current === globalThis) { if (type === 'load' && doc.body?.getAttribute('onload') != null) syncInlineHandler(doc.body, 'load'); }
+                if (current === globalThis) {
+                  if ((type === 'load' || type === 'online' || type === 'offline') && doc.body?.getAttribute('on'+type) != null) syncInlineHandler(doc.body, type);
+                }
                 else if (current.nodeType === 1 && (type === 'wheel' || current.getAttribute('on' + type) !== null)) syncInlineHandler(current, type);
                 const list = listeners.get(current);
                 if (!list?.length) continue;
@@ -1132,6 +1164,7 @@ internal sealed partial class PageScript : IDisposable
             'hyphens','textDecorationThickness','textUnderlineOffset','textDecorationSkipInk','textEmphasis','textEmphasisStyle',
             'WebkitTextStroke','fontVariationSettings','fontOpticalSizing','fontVariantNumeric','fontFeatureSettings','fontSynthesis',
             'fontSizeAdjust','fontPalette','tabSize','imageRendering','paintOrder','colorInterpolationFilters',
+            'fill','fillRule','fillOpacity','stroke','strokeWidth','strokeOpacity','strokeLinecap','strokeLinejoin','strokeDasharray','strokeDashoffset',
             'textDecorationLine','textDecorationStyle','listStyleType','overflow','overflowY','position','top','left','boxSizing',
             'textDecorationColor','outlineWidth','outlineStyle','outlineColor','borderTopColor','borderBottomColor','borderLeftColor','borderRightColor',
             'tableLayout','borderSpacing','borderCollapse','verticalAlign','textAlign','captionSide',

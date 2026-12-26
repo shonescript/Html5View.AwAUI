@@ -354,6 +354,8 @@ internal sealed partial class CssCascade
             DecorationColor = EffectColor(values[(int)Property.DecorationColor], parent.DecorationColor),
             OutlineColor = EffectColor(values[(int)Property.OutlineColor], parent.OutlineColor),
             OutlineStyle = (OutlineStroke)Scalar(values, Property.OutlineStyle, 0, (int)parent.OutlineStyle),
+            AuthorOutline = values[(int)Property.OutlineStyle].Rank != 0 ||
+                values[(int)Property.OutlineWidth] is { Rank: > 0, Number: 0 },
             OutlineOffset = Scalar(values, Property.OutlineOffset, 0, parent.OutlineOffset, em: font),
             OutlineWidth = Flag(values, Property.OutlineStyle, parent.OutlineWidth > 0)
                 ? SnapBorder(Scalar(values, Property.OutlineWidth, 3, parent.OutlineWidth, 3, font)) : 0,

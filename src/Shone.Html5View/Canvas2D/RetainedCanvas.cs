@@ -39,6 +39,9 @@ internal sealed partial class RetainedCanvas : PageCanvas
         internal readonly Dictionary<Bitmap, long> PendingImages = [], CommittedImages = [];
         internal int HistoryCommands, OpenCommands, CopyDepth, PathCost;
         internal bool Dirty, Replace, PendingClear, Isolate;
+        internal Rect Cleared;
+        internal bool HasContent => OpenCommands != 0 || Pending.CommandCount != 0 || Sealed.Count != 0 ||
+            !Replace && Segments.Count != 0;
         internal bool Flat => !Context.HasClip && Context.GetTransform().IsIdentity;
         internal bool Simple => Flat && !Context.HasEffects && Context.GlobalCompositeOperation == CanvasCompositeOperation.SourceOver;
 
@@ -53,6 +56,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
                 throw new InvalidOperationException($"Canvas {Id}: pending command budget {Canvas2DCommandBuffer.MaxCommands} exceeded. Commit first.");
             if ((Replace ? 0 : Segments.Count) + Sealed.Count >= MaxSegments || HistoryCommands + next > MaxHistoryCommands)
                 throw new InvalidOperationException($"Canvas {Id}: history budget exceeded ({MaxSegments} segments, {MaxHistoryCommands} commands). Full clear or resize required.");
+            Cleared = default;
         }
 
         internal void ReplaceContent(bool resize)
@@ -67,6 +71,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
             PendingImages.Clear();
             Sealed.Clear();
             PendingClear = false;
+            Cleared = default;
             EncodedFill = null;
             OpenCommands = HistoryCommands = CopyDepth = 0;
             Replace = true;
@@ -189,6 +194,9 @@ internal sealed partial class RetainedCanvas : PageCanvas
     internal override void ClearRect(int id, float x, float y, float width, float height)
     {
         var surface = Get(id);
+        // A transparent canvas may be cleared every frame even when its HUD is
+        // disabled. A no-op clear must not consume a retained segment or a frame.
+        if (!surface.HasContent) return;
         var rect = Canvas2DContext.NormalizeRect(x, y, width, height);
         if (rect.IsEmpty || surface.Size.Width == 0 || surface.Size.Height == 0) return;
         if (!surface.Flat)
@@ -208,8 +216,16 @@ internal sealed partial class RetainedCanvas : PageCanvas
         }
         else
         {
+            // Only whole pixels enclosed by the preceding untransformed clear
+            // are known transparent. A draw invalidates this region at Reserve.
+            var clipped = rect.Intersect(new Rect(0, 0, surface.Size.Width, surface.Size.Height));
+            if (!surface.Cleared.IsEmpty && clipped.Left >= surface.Cleared.Left && clipped.Top >= surface.Cleared.Top &&
+                clipped.Right <= surface.Cleared.Right && clipped.Bottom <= surface.Cleared.Bottom) return;
             surface.Reserve(1);
             surface.Pending.ClearRect(x, y, width, height);
+            float left = MathF.Ceiling(clipped.Left), top = MathF.Ceiling(clipped.Top);
+            surface.Cleared = new Rect(left, top, MathF.Max(0, MathF.Floor(clipped.Right) - left),
+                MathF.Max(0, MathF.Floor(clipped.Bottom) - top));
             surface.PendingClear = true;
         }
         Changed(surface);

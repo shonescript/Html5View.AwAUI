@@ -2,9 +2,9 @@ namespace Shone.Html5;
 
 internal sealed partial class PageScript
 {
-    // Pure-realm, bounded data helpers only. These constructors never delegate to the host.
+    // URL handles refer only to this page's bounded Blob registry.
     private const string URLBlobBindings = """
-          const capabilityBudget = { bytes: 0, blobs: 0, formEntries: 0, objectUrls: 0, nextUrl: 0 };
+          const capabilityBudget = { bytes: 0, blobs: 0, formEntries: 0, objectUrls: 0 };
           const MAX_PART_BYTES = 1024 * 1024, MAX_REALM_BYTES = 16 * 1024 * 1024;
           function byteLength(value) {
             let bytes = 0;
@@ -22,7 +22,7 @@ internal sealed partial class PageScript
             if (capabilityBudget.bytes + bytes > MAX_REALM_BYTES) throw new RangeError('Page capability byte budget exceeded');
             capabilityBudget.bytes += bytes;
           }
-          const blobData = new WeakMap(), blobUrls = new Map(), blobPrefix = 'blob:shone-html5/'+host.blobRealm()+'/';
+          const blobData = new WeakMap(), blobPrefix = host.blobPrefix(), blobOrigin = host.environment('origin') || 'null';
           function asBlob(value) {
             const data = blobData.get(value);
             if (!data) throw new TypeError('Expected a Blob from this page realm');
@@ -51,8 +51,7 @@ internal sealed partial class PageScript
               if (type.length > 128) throw new RangeError('Blob type limit exceeded');
               type = /^[\x20-\x7e]*$/.test(type) ? type.toLowerCase() : '';
               reserveBytes(size);
-              blobData.set(this, { bytes:joinBytes(chunks), size, type });
-              capabilityBudget.blobs++;
+              blobData.set(this, { bytes:joinBytes(chunks), size, type, key:++capabilityBudget.blobs });
             }
             get size() { return asBlob(this).size; }
             get type() { return asBlob(this).type; }
@@ -193,6 +192,16 @@ internal sealed partial class PageScript
               const baseText=base===undefined?undefined:semanticString(base).trim();
               if (raw.length > 8192) throw new RangeError('URL input exceeds 8192 characters');
               let value = raw;
+              if (value.startsWith('#') && baseText?.startsWith(blobPrefix)) value=baseText.split('#')[0]+value;
+              if (value.startsWith(blobPrefix)) {
+                const parts=value.match(/^blob:([^?#]*)(\?[^#]*)?(#.*)?$/);
+                if (!parts) throw new TypeError('Invalid blob URL');
+                this.protocol='blob:';
+                this.username=this.password=this.host=this.hostname=this.port='';
+                this.pathname=parts[1];this.search=parts[2]||'';this.hash=parts[3]||'';
+                this.origin=blobOrigin;
+                return;
+              }
               if (base !== undefined && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) {
                 const b = baseText;
                 if (b.length > 8192 || !/^https?:\/\//i.test(b)) throw new TypeError('Only HTTP(S) URL bases are supported');
@@ -231,7 +240,7 @@ internal sealed partial class PageScript
               this.search=match[4]||'';this.hash=match[5]||'';
               this.origin = this.protocol + '//' + this.host;
             }
-            get href() { return this.origin + this.pathname + this.search + this.hash; }
+            get href() { return (this.protocol==='blob:'?'blob:':this.origin) + this.pathname + this.search + this.hash; }
             set href(value) {
               const next=new URL(value);
               Object.assign(this,next);
@@ -256,12 +265,13 @@ internal sealed partial class PageScript
             static createObjectURL(value) {
               const data = asBlob(value);
               if (capabilityBudget.objectUrls >= 256) throw new RangeError('Blob URL limit exceeded');
-              const id = ++capabilityBudget.nextUrl;
-              const url = blobPrefix + id;
-              blobUrls.set(url, data); capabilityBudget.objectUrls++; return url;
+              const chunks=host.hasObjectUrl(data.key)?null:binaryChunks(data.bytes);
+              const url=host.createObjectUrl(data.key,data.type,chunks);
+              capabilityBudget.objectUrls++;
+              return url;
             }
             static revokeObjectURL(value) {
-              if(blobUrls.delete(semanticString(value).split('#')[0]))capabilityBudget.objectUrls--;
+              if(host.revokeObjectUrl(semanticString(value).split('#')[0]))capabilityBudget.objectUrls--;
             }
           }
           class FormData {

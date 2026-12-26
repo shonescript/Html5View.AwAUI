@@ -424,9 +424,17 @@ internal sealed partial class CssCascade
                 ParseAnimation(key, value, rank, buffer);
                 continue;
             }
-            if (key is "fill" or "stroke" or "stroke-width")
+            if (key is "fill" or "stroke" or "stroke-width" or "stroke-dasharray" or "stroke-dashoffset" or
+                "stroke-linecap" or "stroke-linejoin" or "fill-rule" or "fill-opacity" or "stroke-opacity")
             {
-                var property = key switch { "fill" => Property.SvgFill, "stroke" => Property.SvgStroke, _ => Property.SvgStrokeWidth };
+                var property = key switch
+                {
+                    "fill" => Property.SvgFill, "stroke" => Property.SvgStroke, "stroke-width" => Property.SvgStrokeWidth,
+                    "stroke-dasharray" => Property.SvgDashArray, "stroke-dashoffset" => Property.SvgDashOffset,
+                    "stroke-linecap" => Property.SvgCap, "stroke-linejoin" => Property.SvgJoin,
+                    "fill-rule" => Property.SvgFillRule, "fill-opacity" => Property.SvgFillOpacity,
+                    _ => Property.SvgStrokeOpacity
+                };
                 _svgPaintValues ??= new(StringComparer.Ordinal);
                 string paint = value.ToString();
                 if (!_svgPaintValues.TryGetValue(paint, out int index))

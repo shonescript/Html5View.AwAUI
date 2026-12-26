@@ -55,6 +55,7 @@ internal sealed partial class PageScript
         });
         engine.SetFunction<int, double>("__page_version", dom.ChildVersion);
         engine.SetFunction<double>("__page_queryRevision", () => dom.QueryRevision);
+        engine.SetFunction("__page_collectElements", dom.CollectElements);
         engine.SetFunction<int>("__page_prepareCanvas", dom.PrepareCanvas);
         engine.SetFunction<int,int>("__page_formOwner",dom.FormOwner);
         engine.SetFunction("__page_formControls", (ref JsCallContext c) =>

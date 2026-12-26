@@ -9,6 +9,45 @@ public sealed partial class HtmlDocument
 {
     /// <summary>Notification only. The document never fetches or opens the address.</summary>
     public event Action<string>? LinkRequested;
+    /// <summary>Resolved link and optional title under the primary pointer. An empty string clears the hint.</summary>
+    public event Action<string>? LinkHintChanged;
+    private int _hintTarget = -1;
+    private string _linkHint = "";
+
+    private void UpdateLinkHint(int hit, bool refresh = false)
+    {
+        if (LinkHintChanged == null || !refresh && hit == _hintTarget) return;
+        _hintTarget = hit;
+        string hint = "";
+        for (int id = hit; id > 0; id = _dom.FlatParent(id))
+        {
+            if (_dom.Tag(id) is "button" or "input" or "select" or "textarea") break;
+            if (_dom.Tag(id) is not ("a" or "area") || _dom.Attribute(id, "href") is not { } raw) continue;
+            string href = raw.Trim();
+            if (href.Length <= 8192 && !ContainsControl(href))
+            {
+                if (TryLinkAddress(href, out var address)) hint = address.AbsoluteUri;
+                else if (href.StartsWith('#') || href.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ||
+                    href.StartsWith("tel:", StringComparison.OrdinalIgnoreCase)) hint = href;
+            }
+            if (_dom.Attribute(id, "title")?.Trim() is { Length: > 0 } title)
+            {
+                if (title.Length > 256) title = title[..256] + "…";
+                hint = hint.Length == 0 ? title : hint + "  ·  " + title;
+            }
+            break;
+        }
+        if (_linkHint == hint) return;
+        _linkHint = hint;
+        try { LinkHintChanged.Invoke(hint); }
+        catch { /* The host status display must not interrupt pointer dispatch. */ }
+    }
+
+    private bool TryLinkAddress(string href, out Uri address)
+    {
+        if (StyleBase() is { } basis && Uri.TryCreate(basis, href, out var resolved)) href = resolved.AbsoluteUri;
+        return TryNavigationAddress(href, out address);
+    }
     /// <summary>Host opt-in for absolute HTTP(S) navigation. The host owns policy and transport.
     /// Return approved HTML using CompleteNavigation on the document thread. The two-argument
     /// completion keeps the response inert. Use CompleteTrustedNavigation only after the host
@@ -74,6 +113,7 @@ public sealed partial class HtmlDocument
         next._allowExternalFrames = _allowExternalFrames;
         next._sandboxForms = _sandboxForms;
         next.Address = pending.Address;
+        next.IsOnline = IsOnline;
         next.UserAgent = UserAgent;
         next.AvailableScreen = AvailableScreen;
         next.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
@@ -133,12 +173,12 @@ public sealed partial class HtmlDocument
         if (!_dom.Connected(link)) return;
         var href = _dom.Attribute(link, "href")!.Trim();
         if (href.Length is 0 or > 8192 || href.Any(char.IsControl)) return;
-        if (href[0] == '#')
+        if (href[0] == '#' && StyleBase() == null)
         {
             NavigateFragment(href);
             return;
         }
-        if (!TryNavigationAddress(href, out var address)) return;
+        if (!TryLinkAddress(href, out var address)) return;
         if (address.Fragment.Length != 0 && _address == address) NavigateFragment(address.Fragment);
         else if (!_allowNavigation) return;
         else if (NavigationRequested != null) RequestNavigation(address.AbsoluteUri, "GET", "", false);
@@ -157,9 +197,10 @@ public sealed partial class HtmlDocument
         if (!Initialized) return false;
         if (type == "pointerdown" && pointer.Primary) _cancelledMouseDown = false;
         bool listening = _script?.HasPointerListeners == true;
-        if (!listening && !Tree.TracksPointer && _dom.HoverTarget < 0 && _dom.PressedTarget < 0) return true;
+        if (!listening && !Tree.TracksPointer && LinkHintChanged == null && _dom.HoverTarget < 0 && _dom.PressedTarget < 0) return true;
         int previous = _dom.HoverTarget;
         int hit = type is "pointerleave" or "pointercancel" ? -1 : Tree.HitTest(new Point(pointer.X, pointer.Y));
+        if (pointer.Primary && pointer.Kind != "touch") UpdateLinkHint(hit);
         int captured = _script?.PointerTarget(pointer.Id) ?? -1;
         if (captured > 0 && _dom.ComposedConnected(captured)) hit = captured;
         if (hit == 0) hit = _dom.DocumentElement;

@@ -29,7 +29,7 @@ internal sealed partial class LayoutTree
             if (paragraph.TrimTop > 0)
             {
                 foreach (int id in paragraph.TextIds)
-                    _boxes[id].Local = _boxes[id].Local.Offset(0, -paragraph.TrimTop);
+                    if (_dom.Tag(id) == "#text") _boxes[id].Local = _boxes[id].Local.Offset(0, -paragraph.TrimTop);
                 HashSet<int>? shifted = null;
                 foreach (ref readonly var part in paragraph.Fragments.AsSpan())
                     if ((shifted ??= []).Add(part.Node))

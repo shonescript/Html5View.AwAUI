@@ -163,7 +163,10 @@ internal sealed partial class LayoutTree
                     : PositionGridItem(id, ref item, style, x, y, flow, stackRows, stackColumns, naturalHeight);
                 bottom = Math.Max(bottom, end);
             }
-            flow.Complete(stackRows ? naturalHeight : y.Extent, bottom);
+            float extent = stackRows ? naturalHeight : y.Extent;
+            if (CollectIndexedOverlays(id, scratch.Items, width, height ?? naturalHeight))
+                bottom = IndexLayers(id, flow, CollectionsMarshal.AsSpan(scratch.Items), extent);
+            flow.Complete(extent, bottom);
             if (_dom.Scripting) flow.CaptureTracks(x, placement.Columns, y, placement.Rows);
             return naturalHeight;
         }
@@ -426,7 +429,7 @@ internal sealed partial class LayoutTree
         }
         float min = 0, max = 0;
         int leaf = item.Anonymous ? n : _dom.FlatFirst(n);
-        if (leaf >= 0 && (item.Anonymous || _dom.Tag(leaf) == "#text" && _dom.FlatNext(leaf) < 0 && s.Display == BoxDisplay.Block))
+        if (leaf >= 0 && (item.Anonymous || _boxes[n].GeneratedText == 0 && _dom.Tag(leaf) == "#text" && _dom.FlatNext(leaf) < 0 && s.Display == BoxDisplay.Block))
         {
             ref var b = ref _boxes[n];
             if (!_all && !b.Dirty && !item.Anonymous && b.Flow is { Rows.Count: 1 } flow && flow.Rows[0].Inline is { } text)
@@ -442,7 +445,7 @@ internal sealed partial class LayoutTree
             }
             if (item.Text != null) { min = item.Text.MinIntrinsicWidth; max = item.Text.MaxIntrinsicWidth; }
         }
-        else if (leaf >= 0) (min, max) = IntrinsicChildren(n);
+        else if (leaf >= 0 || _boxes[n].GeneratedText != 0) (min, max) = IntrinsicChildren(n);
         if (s.WidthSize.Unit == SizeUnit.MinContent) max = min;
         if (s.WidthSize.Unit == SizeUnit.MaxContent) min = max;
         float inset = s.BorderBox ? s.PaddingLeft + s.PaddingRight : 0;

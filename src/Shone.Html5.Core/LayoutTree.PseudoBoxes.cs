@@ -28,7 +28,8 @@ internal sealed partial class LayoutTree
         if (owner.Display != BoxDisplay.None && css.HasPseudoRules && css.PseudoContent(id, before) is { } content)
         {
             if (content.Length == 0) style = css.PseudoStyle(id, before, owner, out _, out _);
-            else if (owner.Display < BoxDisplay.Block) _boxes[id].GeneratedText |= (byte)(before ? 1 : 2);
+            else if (owner.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.Cell)
+                _boxes[id].GeneratedText |= (byte)(before ? 1 : 2);
         }
         if (pseudo?.Playback is { Done: false }) _activePseudos--;
         bool inFlow = owner.Display is BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.InlineBlock &&
@@ -62,6 +63,16 @@ internal sealed partial class LayoutTree
         if (!_all && (pseudo.InFlow != inFlow || inFlow && GeometryKey(pseudo.Style) != GeometryKey(style)))
             Invalidate(id);
         UpdatePseudoStyle(id, pseudo, style, inFlow);
+    }
+
+    private string? GeneratedRun(int node, bool before, out BoxStyle style)
+    {
+        style = CascadeAt(node).PseudoStyle(node, before, _boxes[node].Style, out var value, out _);
+        if (style.Display == BoxDisplay.None || string.IsNullOrEmpty(value)) return null;
+        if (value.Length > MaxPseudoTextPerLayout - _pseudoTextWork)
+            throw new InvalidOperationException("Generated pseudo-text layout budget exceeded.");
+        _pseudoTextWork += value.Length;
+        return value;
     }
 
     private bool UpdatePseudoStyle(int id, PseudoBox box, in BoxStyle next, bool inFlow)
@@ -132,9 +143,8 @@ internal sealed partial class LayoutTree
             container.Y + y + style.TranslateY + style.TranslateYFraction * height, width, height);
     }
 
-    private bool ContainsPseudo(int id, bool before, Rect reference, Point point)
+    private bool ContainsPseudo(int id, PseudoBox pseudo, Rect reference, Point point)
     {
-        if (!_generatedBoxes.TryGetValue((id, before), out var pseudo)) return false;
         ref readonly var s = ref pseudo.Style;
         if (s.IgnorePointer || s.Invisible) return false;
         reference = reference.Offset(-ScrollLeft(id), -ScrollOffset(id));
@@ -171,9 +181,27 @@ internal sealed partial class LayoutTree
         return true;
     }
 
-    private void PaintPseudoBox(DrawingContext dc, int id, bool before, Rect reference, Rect clip)
+    private readonly record struct PseudoLayer(PseudoBox? Box, long Order);
+
+    // At stack level zero the two generated children bracket the contents.
+    // A positioned negative ::after can serve as a background beneath text.
+    private (PseudoLayer First, PseudoLayer Last) PseudoLayers(int id)
     {
-        if (_generatedBoxes.Count == 0 || !_generatedBoxes.TryGetValue((id,before), out var pseudo)) return;
+        if (_generatedBoxes.Count == 0) return default;
+        var first = LayerFor(true);
+        var last = LayerFor(false);
+        return first.Order <= last.Order ? (first, last) : (last, first);
+
+        PseudoLayer LayerFor(bool before)
+        {
+            if (!_generatedBoxes.TryGetValue((id, before), out var box)) return default;
+            int z = Position(box.Style) == BoxPosition.Static ? 0 : box.Style.Grid?.ZIndex ?? 0;
+            return new(box, z * 2L + (before ? -1 : 1));
+        }
+    }
+
+    private void PaintPseudoBox(DrawingContext dc, int id, PseudoBox pseudo, Rect reference, Rect clip)
+    {
         ref readonly var s = ref pseudo.Style;
         if (s.Opacity <= 0 || s.Invisible) return;
         if (!TryPseudoInk(id, pseudo, reference, out var rect, out var matrix, out var bounds, out var ink) ||

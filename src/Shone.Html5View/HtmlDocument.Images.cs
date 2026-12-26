@@ -201,6 +201,28 @@ public sealed partial class HtmlDocument
 
     private void LoadImageSource(int id,string source)
     {
+        if (source.StartsWith("blob:", StringComparison.OrdinalIgnoreCase))
+        {
+            // Keep object URLs local. A downloaded photo can be reused as a
+            // detached Image, canvas source or CSS background without a GET.
+            if (_script != null && _script.TryReadBlobUrl(source, out var body, out var type) &&
+                body.Length is > 0 and <= MaxBytes)
+            {
+                string mime = type.Split(';', 2)[0].Trim().ToLowerInvariant();
+                if (mime == "image/svg+xml" && body.Length <= 131072)
+                {
+                    try { FinishImage(id, null, new System.Text.UTF8Encoding(false, true).GetString(body.Span)); return; }
+                    catch (System.Text.DecoderFallbackException) { }
+                }
+                else if (mime is "" or "application/octet-stream" || MatchesMedia(body.Span, mime))
+                {
+                    FinishImage(id, body.ToArray());
+                    return;
+                }
+            }
+            FinishImage(id, null);
+            return;
+        }
         if (_loader != null && source.Length is > 6 and <= 128 && source.StartsWith("asset:", StringComparison.Ordinal) &&
             !source.AsSpan(6).ContainsAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") && _requests.Count < MaxRequests)
         {

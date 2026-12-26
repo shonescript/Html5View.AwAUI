@@ -60,6 +60,7 @@ internal sealed partial class CssCascade
                     if (mode is "auto" or "block" or "swap" or "fallback" or "optional") display = mode;
                     break;
                 case "src":
+                    source = local = null;
                     while (!value.IsEmpty)
                     {
                         int comma = FindTopLevel(value, ",");
@@ -76,11 +77,7 @@ internal sealed partial class CssCascade
                         if (close == part.Length || close > 1_500_000) continue;
                         var raw = UnquoteFace(part[..close].Trim());
                         if (raw.IsEmpty || raw.StartsWith("#")) continue;
-                        var format = part[(close + 1)..].Trim();
-                        if (!format.IsEmpty && (format.Contains("woff2", StringComparison.OrdinalIgnoreCase) ||
-                            !format.Contains("truetype", StringComparison.OrdinalIgnoreCase) &&
-                            !format.Contains("opentype", StringComparison.OrdinalIgnoreCase) &&
-                            !format.Contains("woff", StringComparison.OrdinalIgnoreCase))) continue;
+                        if (!SupportedFontSource(raw, part[(close + 1)..].Trim())) continue;
                         source = raw.ToString();
                         break;
                     }
@@ -122,6 +119,25 @@ internal sealed partial class CssCascade
 
         static ReadOnlySpan<char> UnquoteFace(ReadOnlySpan<char> token) =>
             token.Length > 1 && token[0] is '"' or '\'' && token[^1] == token[0] ? token[1..^1].Trim() : token;
+
+        static bool SupportedFontSource(ReadOnlySpan<char> url, ReadOnlySpan<char> hint)
+        {
+            // The font provider accepts sfnt and WOFF 1. Match whole format
+            // identifiers so legacy embedded-opentype cannot mask a later WOFF.
+            if (!hint.IsEmpty)
+            {
+                if (!hint.StartsWith("format(", StringComparison.OrdinalIgnoreCase) || hint[^1] != ')') return false;
+                var name = UnquoteFace(hint[7..^1].Trim());
+                return name.Equals("truetype", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("opentype", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("woff", StringComparison.OrdinalIgnoreCase);
+            }
+            int suffix = url.IndexOfAny('?', '#');
+            var path = suffix < 0 ? url : url[..suffix];
+            return !path.EndsWith(".eot", StringComparison.OrdinalIgnoreCase) &&
+                !path.EndsWith(".woff2", StringComparison.OrdinalIgnoreCase) &&
+                !path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private void RefreshFonts()

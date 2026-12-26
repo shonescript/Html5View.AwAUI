@@ -11,11 +11,12 @@ internal sealed partial class CssCascade
         selector = selector.Trim();
         if (selector.IsEmpty || selector.Length > 4096 || FindTopLevel(selector, ",") < selector.Length) return false;
         ulong rank = 0;
-        try { return ParseSelector(selector, ref rank, out _, out _, out _, SupportParent, supports: true) != null; }
+        try { return ParseSelector(selector, ref rank, out _, out _, out _, ScopeParent, supports: true) != null; }
         catch (CssComplexityLimitException) { return false; }
     }
 
-    private static readonly Group SupportParent = new([[new Part(null, [], true, false, false)]], 0);
+    // Outside a nested style rule, & refers to the current scoping root.
+    private static readonly Group ScopeParent = new([[new Part(null, [new("scope", ':', "")], true, false, false)]], 1UL << 32);
 
     private static bool ValidRelativeList(ReadOnlySpan<char> list)
     {

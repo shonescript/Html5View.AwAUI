@@ -258,6 +258,7 @@ internal sealed partial class PageScript
               value === 'plaintext-only' ? 'plaintext-only' : 'inherit';
           }, (id, value) => host.setAttr(id, 'contenteditable', semanticString(value)));
           semanticBooleanAttribute(HTMLElement, 'inert');
+          semanticStringAttribute(HTMLElement, 'nonce');
           semanticStringAttribute(HTMLElement, 'enterKeyHint', 'enterkeyhint');
           semanticBooleanKeyword(HTMLElement, 'draggable', 'draggable', false);
           semanticBooleanKeyword(HTMLElement, 'spellcheck', 'spellcheck', true);
@@ -357,7 +358,9 @@ internal sealed partial class PageScript
             (id,value)=>host.setScriptAsync(id,!!value));
           semanticBooleanAttribute(HTMLScriptElement, 'defer');
           semanticBooleanAttribute(HTMLScriptElement, 'noModule', 'nomodule');
-          for(const prop of ['type','integrity'])semanticStringAttribute(HTMLScriptElement,prop);
+          for(const prop of ['type','integrity','charset'])semanticStringAttribute(HTMLScriptElement,prop);
+          for(const type of [HTMLScriptElement,HTMLLinkElement])
+            semanticKeywordAttribute(type,'fetchPriority','fetchpriority',['high','low','auto'],'auto');
           semanticProperty(HTMLScriptElement,'crossOrigin',id=>{
             const value=host.attr(id,'crossorigin');
             return value===null?null:value.toLowerCase()==='use-credentials'?'use-credentials':'anonymous';
@@ -370,7 +373,11 @@ internal sealed partial class PageScript
           },(id,value)=>host.setAttr(id,'src',semanticString(value)));
           semanticProperty(HTMLScriptElement,'text',id=>host.text(id),
             (id,value)=>host.setText(id,semanticString(value)));
-          for(const prop of ['rel','media','type','hreflang','as'])semanticStringAttribute(HTMLLinkElement,prop);
+          for(const prop of ['rel','media','type','hreflang','as','integrity'])semanticStringAttribute(HTMLLinkElement,prop);
+          semanticProperty(HTMLLinkElement,'crossOrigin',id=>{
+            const value=host.attr(id,'crossorigin');
+            return value===null?null:value.toLowerCase()==='use-credentials'?'use-credentials':'anonymous';
+          },(id,value)=>host.setAttr(id,'crossorigin',value==null?null:semanticString(value)));
           semanticProperty(HTMLLinkElement,'href',id=>{
             const raw=host.attr(id,'href');
             if(raw===null)return '';
@@ -386,6 +393,9 @@ internal sealed partial class PageScript
           semanticBooleanAttribute(HTMLInputElement, 'autofocus');
           semanticBooleanAttribute(HTMLInputElement, 'webkitdirectory');
           semanticKeywordAttribute(HTMLIFrameElement, 'loading', 'loading', ['eager', 'lazy'], 'eager');
+          semanticKeywordAttribute(HTMLIFrameElement,'referrerPolicy','referrerpolicy',referrerPolicies,'');
+          semanticStringAttribute(HTMLIFrameElement,'frameBorder','frameborder');
+          semanticBooleanAttribute(HTMLIFrameElement,'allowFullscreen','allowfullscreen');
           semanticStringAttribute(HTMLIFrameElement, 'allow');
           const iframeSandboxLists = new WeakMap();
           Object.defineProperty(HTMLIFrameElement.prototype, 'sandbox', {
@@ -394,7 +404,8 @@ internal sealed partial class PageScript
               semanticReceiver(this, HTMLIFrameElement);
               if (!iframeSandboxLists.has(this)) iframeSandboxLists.set(this, tokenList(this, 'sandbox'));
               return iframeSandboxLists.get(this);
-            }
+            },
+            set(value) { this.sandbox.value = semanticString(value); }
           });
           semanticProperty(HTMLOptionElement, 'value', id => host.attr(id, 'value') ?? node(id).text,
             (id, value) => host.setAttr(id, 'value', semanticString(value)));

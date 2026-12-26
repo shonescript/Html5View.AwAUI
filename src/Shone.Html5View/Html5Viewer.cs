@@ -68,8 +68,12 @@ public class Html5Viewer : Component
         if (View != null) View = null;
         _document?.Dispose();
         _document = document;
+        OnDocumentReplaced(document);
         if (IsMounted) Invalidate();
     }
+
+    /// <summary>Called before the replacement document's first layout and script execution.</summary>
+    protected virtual void OnDocumentReplaced(HtmlDocument document) { }
 
     protected override void OnUnmount()
     {

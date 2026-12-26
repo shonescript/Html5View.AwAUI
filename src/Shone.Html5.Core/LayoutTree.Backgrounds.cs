@@ -44,7 +44,16 @@ internal sealed partial class LayoutTree
         Size intrinsic=paintSlot != 0 ? PaintTileSize(id) : source.Image is {} bmp ? new(bmp.Width/density,bmp.Height/density) :
             new(source.Art!.IntrinsicSize.Width/density,source.Art.IntrinsicSize.Height/density);
         var size=style.Size;
-        if(paintSlot==0 && size.Fit==ObjectFit.None)
+        var fit=size.Fit;
+        if(source.Art is { HasIntrinsicDimensions: false } art)
+        {
+            // A viewBox-only SVG is fitted to the positioning area for auto
+            // sizing. The HTML <img> fallback of 300x150 would crop small icons.
+            intrinsic=art.AspectRatioSize;
+            if(fit==ObjectFit.Fill || fit==ObjectFit.None && size.Width<0 && size.Height<0)
+                fit=ObjectFit.Contain;
+        }
+        if(paintSlot==0 && fit==ObjectFit.None)
         {
             float w=size.RelativeX?size.Width*bounds.Width/100:size.Width;
             float h=size.RelativeY?size.Height*bounds.Height/100:size.Height;
@@ -53,7 +62,7 @@ internal sealed partial class LayoutTree
             intrinsic=new(w,h);
         }
         if(intrinsic.IsEmpty)return;
-        var dst=style.Position.Fit(bounds,intrinsic,size.Fit==ObjectFit.Fill?ObjectFit.None:size.Fit);
+        var dst=style.Position.Fit(bounds,intrinsic,fit==ObjectFit.Fill?ObjectFit.None:fit);
         var area=bounds.Intersect(clip);
         if(!dst.IsFinite||dst.IsEmpty||area.IsEmpty)return;
         bool repeatX=(style.Repeat&BackgroundRepeat.StopX)==0,repeatY=(style.Repeat&BackgroundRepeat.StopY)==0;

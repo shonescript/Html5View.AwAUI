@@ -68,8 +68,11 @@ internal sealed partial class PageScript
             'prev','search','stylesheet']);
           const supportedAnchorRel=new Set(['alternate','author','bookmark','external','help','license','next',
             'nofollow','noopener','noreferrer','opener','prev','search','tag']);
+          const supportedSandbox=new Set(['allow-scripts','allow-forms','allow-same-origin',
+            'allow-top-navigation','allow-top-navigation-by-user-activation']);
           DOMTokenList.prototype.supports=function(token){
             const source=tokenSources.get(this);
+            if(source?.key==='sandbox')return supportedSandbox.has(semanticString(token).toLowerCase());
             if(!source||source.key!=='rel')throw new TypeError('This token list has no supported tokens');
             const value=semanticString(token).toLowerCase();
             return source.el.localName==='link'?supportedLinkRel.has(value):

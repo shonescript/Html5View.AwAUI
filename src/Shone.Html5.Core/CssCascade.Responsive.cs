@@ -132,6 +132,14 @@ internal sealed partial class CssCascade
         return Supports(WithoutComments(expression).AsSpan().Trim(), false);
     }
 
+    internal static bool SupportedProperty(string property, string value)
+    {
+        if (property.Length is 0 or > 256 || value.Length is 0 or > 4096 ||
+            property.AsSpan().ContainsAny(":;{}()/*")) return false;
+        try { return SupportsDeclaration(property + ":" + WithoutComments(value)) == true; }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or CssComplexityLimitException) { return false; }
+    }
+
     private static bool Supports(ReadOnlySpan<char> expression, bool nested)
     {
         try { return SupportCondition(expression.Trim(), nested, 0) == true; }

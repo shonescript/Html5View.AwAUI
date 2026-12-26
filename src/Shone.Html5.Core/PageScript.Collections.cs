@@ -1,4 +1,65 @@
+using System.Runtime.InteropServices;
+using Jaunt;
+
 namespace Shone.Html5;
+
+internal sealed partial class DomTree
+{
+    // Keep tree traversal and matching in the DOM. Returning every descendant
+    // to the VM made even a single-class lookup pay for thousands of callbacks.
+    internal JsValue CollectElements(ref JsCallContext context)
+    {
+        int root = context.GetInt32(0);
+        string kind = context.GetString(1)!;
+        string name = context.GetString(2)!;
+        string? ns = context.GetString(3);
+        string lower = kind == "tag" ? name.ToLowerInvariant() : name;
+        const string spaces = " \t\r\n\f";
+        Dictionary<string, int>? classes = null;
+        if (kind == "class")
+        {
+            if (name.Length > 65536) throw context.TypeError("Class query limit exceeded");
+            classes = new(StringComparer.Ordinal);
+            foreach (var range in name.AsSpan().SplitAny(spaces))
+                if (range.Start.Value < range.End.Value) classes.TryAdd(name[range], -1);
+            if (classes.Count == 0) return context.CreateArray([]);
+        }
+        List<JsValue> result = [];
+        for (int id = FirstChild(root); id >= 0; id = NextWithin(root, id))
+        {
+            if (!IsElement(id)) continue;
+            bool matches = kind switch
+            {
+                "tag" => name == "*" || (ExactCase(id) ? QualifiedTag(id) == name : Tag(id) == lower),
+                "ns" => (ns == "*" || NamespaceOf(id) == ns) && (name == "*" ||
+                    (_qualified.TryGetValue(id, out var item)
+                        ? item.Name.AsSpan(item.Name.IndexOf(':') + 1).SequenceEqual(name) : Tag(id) == name)),
+                "class" => HasClasses(id, classes!),
+                "name" => NamespaceOf(id) == "http://www.w3.org/1999/xhtml" && Attribute(id, "name") == name,
+                "links" => Tag(id) is "a" or "area" && !IsSvg(id) && Attribute(id, "href") != null,
+                "anchors" => Tag(id) == "a" && !IsSvg(id) && Attribute(id, "name") != null,
+                _ => false
+            };
+            if (matches) result.Add(id);
+        }
+        return context.CreateArray(CollectionsMarshal.AsSpan(result));
+
+        bool HasClasses(int id, Dictionary<string, int> wanted)
+        {
+            if (Attribute(id, "class") is not { Length: > 0 } value) return false;
+            int remaining = wanted.Count;
+            var lookup = wanted.GetAlternateLookup<ReadOnlySpan<char>>();
+            foreach (var range in value.AsSpan().SplitAny(spaces))
+            {
+                var word = value.AsSpan(range);
+                if (!lookup.TryGetValue(word, out var seen) || seen == id) continue;
+                lookup[word] = id;
+                if (--remaining == 0) return true;
+            }
+            return false;
+        }
+    }
+}
 
 internal sealed partial class PageScript
 {
@@ -144,35 +205,31 @@ internal sealed partial class PageScript
             const root=idOf(parent);
             return liveQuery(()=>host.collect(root,'*',true).filter(matches),nodesOnly);
           }
+          function elementList(parent,kind,name='',ns=null){
+            const root=idOf(parent);
+            return liveQuery(()=>host.collectElements(root,kind,name,ns),kind==='name');
+          }
           for(const type of [Document,Element])Object.assign(type.prototype,{
             getElementsByTagName(value){
-              const name=semanticString(value),lower=name.toLowerCase();
-              return descendants(this,id=>name==='*'||(host.exactCase(id)?host.qualifiedName(id)===name:host.tag(id)===lower));
+              return elementList(this,'tag',semanticString(value));
             },
             getElementsByTagNameNS(ns,value){
-              const name=semanticString(value);
-              return descendants(this,id=>(name==='*'||node(id).localName===name)&&
-                (ns==='*'||(ns||null)===host.namespaceOf(id)));
+              return elementList(this,'ns',semanticString(value),ns==null?null:semanticString(ns)||null);
             },
             getElementsByClassName(value){
-              const words=semanticString(value).split(/[ \r\n\t\f]+/).filter(Boolean);
-              return descendants(this,id=>{
-                if(!words.length)return false;
-                const list=(host.attr(id,'class')??'').split(/[ \r\n\t\f]+/);
-                return words.every(word=>list.includes(word));
-              });
+              return elementList(this,'class',semanticString(value));
             }
           });
           Document.prototype.getElementsByName=function(name){
-            name=semanticString(name);
-            return descendants(this,id=>!host.svg(id)&&host.attr(id,'name')===name,true);
+            return elementList(this,'name',semanticString(name));
           };
-          for(const [prop,tag] of [['forms','form'],['images','img'],['scripts','script']]){
+          for(const [prop,tag] of [['forms','form'],['images','img'],['scripts','script'],['embeds','embed'],['links'],['anchors']]){
             const cache=new WeakMap();
             Object.defineProperty(Document.prototype,prop,{get(){
-              if(!cache.has(this))cache.set(this,this.getElementsByTagName(tag));
+              if(!cache.has(this))cache.set(this,tag?elementList(this,'tag',tag):elementList(this,prop));
               return cache.get(this);
             }});
           }
+          Object.defineProperty(Document.prototype,'plugins',{get(){return this.embeds}});
         """;
 }

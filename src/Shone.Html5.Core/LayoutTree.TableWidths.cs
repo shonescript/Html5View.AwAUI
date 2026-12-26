@@ -94,6 +94,7 @@ internal sealed partial class LayoutTree
     private (float Min, float Max) CellIntrinsic(ref TableCell cell)
     {
         int id = cell.Id, child = _dom.FlatFirst(id);
+        if (_boxes[id].GeneratedText != 0) return IntrinsicChildren(id);
         if (child < 0) return default;
         if (_dom.Tag(child) != "#text" || _dom.FlatNext(child) >= 0) return IntrinsicChildren(id);
         ref var box = ref _boxes[id];
@@ -121,6 +122,10 @@ internal sealed partial class LayoutTree
         if (IsFlex(_boxes[parent].Style.Display)) return FlexIntrinsicRange(parent);
         if (IsGrid(_boxes[parent].Style.Display)) return GridIntrinsicRange(parent);
         float min = 0, max = 0, run = 0;
+        int pendingSpace = -1, measuredSpace = -1;
+        float advance = 0;
+        byte generated = _boxes[parent].GeneratedText;
+        if ((generated & 1) != 0) IncludeGenerated(true);
         for (int n = _dom.FlatFirst(parent); n >= 0; n = _dom.FlatNext(n))
         {
             ref readonly var s = ref _boxes[n].Style;
@@ -129,7 +134,11 @@ internal sealed partial class LayoutTree
             if (_dom.Tag(n) == "#text")
             {
                 string value = _dom.TextContent(n);
+                bool collapse = s.WhiteSpace is WhiteSpace.Normal or WhiteSpace.NoWrap or WhiteSpace.PreLine;
+                if (collapse && run > 0 && value.Length != 0 && Space(value[0], s.WhiteSpace)) pendingSpace = n;
                 if (OnlyCollapsible(value, s.WhiteSpace)) continue;
+                if (pendingSpace >= 0) IncludeSpace();
+                if (collapse && Space(value[^1], s.WhiteSpace)) pendingSpace = n;
                 _paragraphs++;
                 var layout = LayoutText(value, s, float.PositiveInfinity);
                 lo = layout.MinIntrinsicWidth;
@@ -137,6 +146,8 @@ internal sealed partial class LayoutTree
             }
             else
             {
+                if (s.Display >= BoxDisplay.Block && !Floating(s)) pendingSpace = -1;
+                else if (pendingSpace >= 0) IncludeSpace();
                 if (s.Width.HasValue) lo = hi = s.Width.Value;
                 else if (_dom.Tag(n) is "img" or "canvas" or "svg" or "iframe" or "video") lo = hi = ReplacedWidth(n);
                 else if (_dom.Tag(n) is "input" or "textarea" or "select" or "progress" or "meter")
@@ -167,6 +178,39 @@ internal sealed partial class LayoutTree
             }
             else run += hi;
         }
-        return (min, Math.Max(max, run));
+        if ((generated & 2) != 0) IncludeGenerated(false);
+        return (min, Math.Max(min, Math.Max(max, run)));
+
+        static bool Space(char c, WhiteSpace mode) => c is ' ' or '\t' || mode != WhiteSpace.PreLine && c is '\n' or '\r' or '\f';
+
+        // A text node shaped alone discards its leading collapsible space.
+        // Count it once between inline siblings, using the font at that space.
+        void IncludeSpace()
+        {
+            ref readonly var style = ref _boxes[pendingSpace].Style;
+            if (measuredSpace < 0 || !SameFont(_boxes[measuredSpace].Style, style))
+            {
+                measuredSpace = pendingSpace;
+                if (style.FontSize == 0 && style.WordSpacing == 0 && style.LetterSpacing == 0) advance = 0;
+                else
+                {
+                    _paragraphs++;
+                    advance = LayoutText(" ", style with { WhiteSpace = WhiteSpace.Pre, TextIndent = default },
+                        float.PositiveInfinity).MaxIntrinsicWidth;
+                }
+            }
+            run += advance;
+            pendingSpace = -1;
+        }
+
+        void IncludeGenerated(bool before)
+        {
+            if (GeneratedRun(parent, before, out var style) is not { } value || OnlyCollapsible(value, style.WhiteSpace)) return;
+            if (pendingSpace >= 0) IncludeSpace();
+            _paragraphs++;
+            var layout = LayoutText(value, style, float.PositiveInfinity);
+            min = Math.Max(min, layout.MinIntrinsicWidth);
+            run += layout.MaxIntrinsicWidth;
+        }
     }
 }

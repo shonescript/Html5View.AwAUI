@@ -17,12 +17,14 @@ internal sealed partial class SvgImage : PageSvg
     private readonly SvgDocument drawing;
     private readonly Size intrinsicSize;
     private readonly Size aspectRatioSize;
+    private readonly bool hasIntrinsicDimensions;
 
-    private SvgImage(SvgDocument drawing, Size? intrinsicSize = null, Size? aspectRatioSize = null)
+    private SvgImage(SvgDocument drawing, Size? intrinsicSize = null, Size? aspectRatioSize = null, bool hasIntrinsicDimensions = true)
     {
         this.drawing = drawing;
         this.intrinsicSize = intrinsicSize ?? drawing.IntrinsicSize;
         this.aspectRatioSize = aspectRatioSize ?? drawing.IntrinsicSize;
+        this.hasIntrinsicDimensions = hasIntrinsicDimensions;
     }
 
     internal static PageSvg? LoadImage(string xml,TextEngine text)
@@ -37,7 +39,7 @@ internal sealed partial class SvgImage : PageSvg
             art.Diagnostics.Any(d=>d.Code!=SvgDiagnosticCode.UnsupportedFeature)) return null;
         var root = ReadRootSizing(xml);
         var intrinsic = root.HasExplicitDimension ? art.IntrinsicSize : new Size(300, 150);
-        return new SvgImage(art, intrinsic, root.AspectRatio ?? art.IntrinsicSize);
+        return new SvgImage(art, intrinsic, root.AspectRatio ?? art.IntrinsicSize, root.HasExplicitDimension);
     }
 
     private static (bool HasExplicitDimension, Size? AspectRatio) ReadRootSizing(string xml)
@@ -55,7 +57,7 @@ internal sealed partial class SvgImage : PageSvg
                 if (reader.NodeType == XmlNodeType.Element)
                 {
                     if (reader.LocalName != "svg") return default;
-                    bool explicitDimension = reader.GetAttribute("width") != null || reader.GetAttribute("height") != null;
+                    bool explicitDimension = Absolute(reader.GetAttribute("width")) || Absolute(reader.GetAttribute("height"));
                     var viewBox = reader.GetAttribute("viewBox");
                     if (viewBox == null) return (explicitDimension, null);
                     var parts = viewBox.Split([' ', '\t', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries);
@@ -69,6 +71,12 @@ internal sealed partial class SvgImage : PageSvg
         }
         catch (XmlException) { }
         return default;
+
+        static bool Absolute(string? text)
+        {
+            var value = text.AsSpan().Trim();
+            return !value.IsEmpty && !value.EndsWith("%") && !value.Equals("auto", StringComparison.OrdinalIgnoreCase);
+        }
     }
     private static SvgParseOptions Options(TextEngine text) => new()
     {
@@ -80,6 +88,7 @@ internal sealed partial class SvgImage : PageSvg
     [
         "id", "width", "height", "viewBox", "preserveAspectRatio", "transform", "opacity", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
+        "stroke-dasharray", "stroke-dashoffset",
         "x", "y", "rx", "ry", "cx", "cy", "r", "x1", "x2", "y1", "y2", "points", "d",
         "href", "xlink:href", "offset", "stop-color", "stop-opacity", "gradientUnits", "gradientTransform",
         "spreadMethod", "fx", "fy", "filter", "stdDeviation", "dx", "dy", "flood-color", "flood-opacity",
@@ -95,6 +104,7 @@ internal sealed partial class SvgImage : PageSvg
     private (SvgDocument? Art, Filter? Effect, DisplayList? Content)[]? _layers;
     internal override Size IntrinsicSize => intrinsicSize;
     internal override Size AspectRatioSize => aspectRatioSize;
+    internal override bool HasIntrinsicDimensions => hasIntrinsicDimensions;
     private int _missing;
     internal override int MissingReferences => _missing;
     private DisplayList? _recording;
@@ -148,6 +158,7 @@ internal sealed partial class SvgImage : PageSvg
         var definitions = new StringBuilder();
         var references = new HashSet<int>();
         var imports = new Queue<int>();
+        var inheritedPaint = css.InheritedVectorPaint(root);
         if (dom.OuterHtml(root).Length > MaxChars) return null;
         if (!Write(root, 1) || !SvgDocument.TryParse(xml.ToString(), out var drawing, out _, limits) ||
             drawing!.Diagnostics.Any(d => d.Code is not (SvgDiagnosticCode.MissingReference or SvgDiagnosticCode.UnsupportedFeature)) ||
@@ -238,11 +249,13 @@ internal sealed partial class SvgImage : PageSvg
             var paint = css.VectorPaint(id);
             foreach (string name in Attributes)
             {
-                string? cssValue = name switch
-                {
-                    "fill" => paint.Fill, "stroke" => paint.Stroke, "stroke-width" => paint.Width, _ => null
-                };
-                if ((animated?.GetValueOrDefault((id,name)) ?? cssValue ?? dom.Attribute(id, name)) is not { } value) continue;
+                var attribute = animated?.GetValueOrDefault((id,name)) ?? paint.Value(name) ?? dom.Attribute(id, name);
+                if (id == root && attribute is null or "inherit" or "unset") attribute = inheritedPaint.Value(name);
+                if (attribute == null) continue;
+                if (name is "fill" or "stroke" or "stroke-width" or "stroke-dasharray" or "stroke-dashoffset" or
+                    "stroke-linecap" or "stroke-linejoin" or "fill-rule" or "fill-opacity" or "stroke-opacity")
+                    attribute = css.VectorAttribute(id, attribute);
+                if (attribute is not { } value) continue;
                 if (value.Length > MaxChars - xml.Length || value.AsSpan().ContainsAny("\"<&\\")) return false;
                 if (name is "href" or "xlink:href")
                 {

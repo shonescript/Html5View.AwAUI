@@ -35,6 +35,9 @@ public sealed partial class HtmlDocument
         SendBackgroundRequests();
     }
 
+    private static bool LocalImageSource(string source) => source.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ||
+        source.StartsWith("asset:", StringComparison.Ordinal) || source.StartsWith("blob:", StringComparison.OrdinalIgnoreCase);
+
     private void ReconcileBackgroundOwners()
     {
         foreach(var resource in _backgrounds.Values)resource.Owners.Clear();
@@ -46,7 +49,7 @@ public sealed partial class HtmlDocument
         {
             if(Tree.BackgroundSource(id) is not { Paint: null } candidate){Clear(id);continue;}
             string source=candidate.Source;
-            if(!source.StartsWith("data:",StringComparison.OrdinalIgnoreCase)&&!source.StartsWith("asset:",StringComparison.Ordinal))
+            if(!LocalImageSource(source))
             {
                 if(!_allowStyleResources || !StyleAddress(source,out string url)){Clear(id);continue;}
                 source=url;
@@ -103,7 +106,7 @@ public sealed partial class HtmlDocument
         {
             if(asset.Started || !_backgroundIds.ContainsKey(asset.Id))continue;
             string source=asset.Source;
-            if(source.StartsWith("data:",StringComparison.OrdinalIgnoreCase)||source.StartsWith("asset:",StringComparison.Ordinal))
+            if(LocalImageSource(source))
             {
                 asset.Started=true;
                 LoadImageSource(asset.Id,source);

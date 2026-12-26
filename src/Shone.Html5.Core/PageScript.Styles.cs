@@ -128,6 +128,7 @@ internal sealed partial class PageScript
             return c.CreateArray(values);
         });
         engine.SetFunction<string, bool>("__page_cssSupports", CssCascade.SupportedCondition);
+        engine.SetFunction<string, string, bool>("__page_cssSupportsProperty", CssCascade.SupportedProperty);
         engine.SetFunction("__page_cssAnimations", layout.AnimationList);
         engine.SetFunction("__page_rules", CssCascade.SplitRules);
         engine.SetFunction("__page_scopeLimits", CssCascade.ScopeLimits);
@@ -316,7 +317,7 @@ internal sealed partial class PageScript
           globalThis.CSS={
             supports(condition,value){
               condition=String(condition).trim();
-              if(arguments.length>1)condition='('+condition+':'+String(value)+')';
+              if(arguments.length>1)return host.cssSupportsProperty(condition,String(value));
               return host.cssSupports(condition);
             },
             escape(value){

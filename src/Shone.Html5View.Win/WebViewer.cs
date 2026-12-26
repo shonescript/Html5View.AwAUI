@@ -17,6 +17,8 @@ public class WebViewer : Html5Viewer
     private string _lastAddress;
     private string? _html;
     private readonly State<string> _status = new("Ready");
+    private readonly State<string> _linkHint = new("");
+    private HtmlDocument? _statusDocument;
 
     public WebViewer(bool hasToolBars = true) : this(null, hasToolBars) { }
     public WebViewer(string? startUrl, bool hasToolBars = true) : base(startUrl)
@@ -34,6 +36,42 @@ public class WebViewer : Html5Viewer
     public string Address => _address.Value;
     public event Action<string>? AddressSubmitted;
 
+    protected override void OnDocumentReplaced(HtmlDocument document)
+    {
+        base.OnDocumentReplaced(document);
+        _statusDocument = document;
+        _linkHint.Value = "";
+        document.LinkHintChanged += hint =>
+        {
+            if (!_systemEngine.Peek() && ReferenceEquals(document, _statusDocument))
+                _linkHint.Value = StatusText(hint, 2048);
+        };
+        document.ScriptError += (source, error) =>
+        {
+            if (_systemEngine.Peek() || !ReferenceEquals(document, _statusDocument)) return;
+            string origin = Uri.TryCreate(source, UriKind.Absolute, out var url) && url.Scheme is "http" or "https"
+                ? url.GetLeftPart(UriPartial.Path) : source;
+            string diagnostic = error is Jaunt.JsCompileException syntax
+                ? $"JS {syntax.Code}  {StatusText(origin, 240)} ({syntax.Line},{syntax.Column})  {StatusText(syntax.Description, 512)}"
+                : $"JS  {StatusText(origin, 240)}  {StatusText(error.Message, 512)}";
+            if (_status.Peek() == diagnostic) return;
+            _status.Value = diagnostic;
+        };
+    }
+
+    private static string StatusText(string value, int limit)
+    {
+        if (value.Length > limit) value = value[..limit] + "…";
+        return value.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+    }
+
+    private void BeginNavigation()
+    {
+        _statusDocument = null;
+        _linkHint.Value = "";
+        OnNavigationStarting();
+    }
+
     public void SwitchRenderingEngine()
     {
         if (_html == null && !IsValidAddress(_lastAddress))
@@ -41,7 +79,7 @@ public class WebViewer : Html5Viewer
             _status.Value = "Invalid address. Use HTTP(S) without credentials.";
             return;
         }
-        OnNavigationStarting();
+        BeginNavigation();
         bool system = !_systemEngine.Peek();
         _address.Value = _lastAddress;
         _systemEngine.Value = system;
@@ -56,12 +94,17 @@ public class WebViewer : Html5Viewer
         {
             Navigate(_address.Peek());
         }
+        else
+        {
+            _statusDocument = Document;
+            _status.Value = _lastAddress;
+        }
     }
 
     /// <summary>Shows a local trusted fixture using the custom HTML engine.</summary>
     protected void ShowPage(string html, string address)
     {
-        OnNavigationStarting();
+        BeginNavigation();
         _html = html;
         _lastAddress = address;
         _address.Value = address;
@@ -81,7 +124,7 @@ public class WebViewer : Html5Viewer
             _status.Value = "Invalid address. Use HTTP(S) without credentials.";
             return false;
         }
-        OnNavigationStarting();
+        BeginNavigation();
         _sitesOpen.Value = false;
         _lastAddress = address;
         _address.Value = address;
@@ -168,10 +211,10 @@ public class WebViewer : Html5Viewer
             Style = "flex:1;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;",
             Children = [content]
         });
-        children.Add(new Text(_status.Value)
+        children.Add(new Text(_linkHint.Value is { Length: > 0 } hint ? hint : _status.Value)
         {
             Id = "browser-status",
-            Style = "flex-shrink:0;padding:3px 8px;font-size:12px;background:#f3f5f7;"
+            Style = "flex-shrink:0;width:100%;height:24px;padding:3px 8px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#f3f5f7;"
         });
         return new Div
         {
@@ -287,6 +330,7 @@ public class WebViewer : Html5Viewer
 
     protected override void OnUnmount()
     {
+        _statusDocument = null;
         _controller.Dispose();
         base.OnUnmount();
     }

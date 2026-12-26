@@ -11,10 +11,53 @@ internal sealed partial class PageScript
     private readonly Func<string, string, ReadOnlyMemory<byte>, HtmlHostHeader[], HtmlFetchOptions, Action<HtmlHostResponse?, Exception?>, HtmlHostRequestToken?>? _startFetch;
     private readonly Func<HtmlHostRequestToken, bool>? _cancelFetch;
     private HtmlHostHeader[] _responseHeaders = [];
+    private int _pendingBeaconBytes;
 
-    private static ReadOnlyMemory<byte> ReadRequestBytes(ref JsCallContext context)
+    // Beacons share the host's request queue, permission checks and cancellation
+    // on detach. The caller only learns whether the request was queued.
+    private JsValue SendBeacon(ref JsCallContext context)
     {
-        const int limit = 2_000_000;
+        const int limit = 64 * 1024;
+        if (_startFetch == null) return false;
+        string target = context.GetString(0)!;
+        string type = context.GetString(1)!;
+        var body = ReadRequestBytes(ref context, limit);
+        int reserved = body.Length;
+        if (reserved > limit - _pendingBeaconBytes) return false;
+        HtmlHostHeader[] headers = type.Length == 0 ? [] : [new("Content-Type", type)];
+        bool cors = type.Length > 0 && !SimpleContentType(type);
+        var options = new HtmlFetchOptions(false, false, "", "include", CorsMode: cors);
+        _pendingBeaconBytes += reserved;
+        HtmlHostRequestToken? token = null;
+        try
+        {
+            token = _startFetch("POST", target, body, headers, options, (_, _) => Release());
+            return token != null;
+        }
+        finally
+        {
+            if (token == null) Release();
+        }
+
+        void Release()
+        {
+            _pendingBeaconBytes -= reserved;
+            reserved = 0;
+        }
+
+        static bool SimpleContentType(string value)
+        {
+            if (value.Length > 128 || value.AsSpan().ContainsAny("\"():<>?@[\\]{}")) return false;
+            int separator = value.IndexOf(';');
+            var mime = (separator < 0 ? value.AsSpan() : value.AsSpan(0, separator)).Trim();
+            return mime.Equals("text/plain", StringComparison.OrdinalIgnoreCase) ||
+                mime.Equals("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) ||
+                mime.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private static ReadOnlyMemory<byte> ReadRequestBytes(ref JsCallContext context, int limit = 2_000_000)
+    {
         var chunks = context[2];
         var count = context.GetOwnDataProperty(chunks, "length");
         if (!count.IsNumber || !double.IsInteger(count.AsNumber()) ||
@@ -22,17 +65,25 @@ internal sealed partial class PageScript
             throw context.TypeError("Invalid request body.");
         int length = (int)count.AsNumber();
         if (length == 0) return default;
-        using var buffer = new MemoryStream();
+        // binaryChunks emits full blocks except the last one. Size from the
+        // tail so large Blobs and request bodies need one exact allocation.
+        var last = context.GetOwnDataProperty(chunks, (length - 1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (!last.IsString || last.AsString().Length > ChunkSize * 4 / 3 ||
+            !System.Buffers.Text.Base64.IsValid(last.AsString(), out int finalSize))
+            throw context.TypeError("Invalid request chunk.");
+        int size = (length - 1) * ChunkSize + finalSize;
+        if (size > limit) throw context.TypeError("Request body limit exceeded.");
+        var buffer = new byte[size];
         for (int i = 0; i < length; i++)
         {
-            var chunk = context.GetOwnDataProperty(chunks, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            if (!chunk.IsString || chunk.AsString().Length > ChunkSize * 4 / 3)
+            var chunk = i == length - 1 ? last :
+                context.GetOwnDataProperty(chunks, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (!chunk.IsString || chunk.AsString().Length > ChunkSize * 4 / 3 ||
+                !Convert.TryFromBase64String(chunk.AsString(), buffer.AsSpan(i * ChunkSize), out int written) ||
+                written != (i == length - 1 ? finalSize : ChunkSize))
                 throw context.TypeError("Invalid request chunk.");
-            var bytes = Convert.FromBase64String(chunk.AsString());
-            if (bytes.Length > limit - buffer.Length) throw context.TypeError("Request body limit exceeded.");
-            buffer.Write(bytes);
         }
-        return buffer.GetBuffer().AsMemory(0, (int)buffer.Length);
+        return buffer;
     }
 
     private long QueueFetchRequest(string method, string target, ReadOnlyMemory<byte> body, HtmlHostHeader[] headers,
@@ -422,6 +473,23 @@ internal sealed partial class PageScript
             if(value.startsWith(blobPrefix))return value;
             return new URL(value,host.environment('base')).href;
           }
+          Object.defineProperty(navigator,'sendBeacon',{configurable:true,enumerable:true,writable:true,
+            value:function sendBeacon(url,data=null){
+              if(!arguments.length)throw new TypeError('Missing beacon URL');
+              const target=requestUrl(semanticString(url)).split('#')[0];
+              if(!/^https?:\/\//i.test(target))throw new TypeError('Expected an HTTP(S) beacon URL');
+              if(data instanceof ReadableStream)throw new TypeError('Beacon bodies cannot stream');
+              if(data!=null&&!blobData.has(data)&&!(data instanceof FormData)&&!(data instanceof URLSearchParams)&&
+                !(data instanceof ArrayBuffer)&&!ArrayBuffer.isView(data))data=semanticString(data);
+              if(typeof data==='string'&&data.length>65536)return false;
+              let request;
+              try{request=new Request(target,{method:'POST',body:data,credentials:'include'})}
+              catch(error){if(error instanceof RangeError)return false;throw error}
+              const body=bodyContent(request,true);
+              if(body?.length>65536)return false;
+              try{return host.beacon(target,request.headers.get('content-type')??'',body?binaryChunks(body):[])}
+              catch{return false}
+            }});
           function fetch(input,init={}){
             return new Promise((resolve,reject)=>{
               if(!arguments.length)throw new TypeError('Missing request URL');
@@ -430,9 +498,10 @@ internal sealed partial class PageScript
               const url=request.url.split('#')[0],method=request.method;
               const headers=requestHeaders(request.headers);
               if(url.startsWith(blobPrefix)){
-                const blob=blobUrls.get(url);
-                if(!blob||method!=='GET')throw new TypeError('Blob URL unavailable');
-                const response=new Response(blob.bytes,{headers:{'content-type':blob.type,'content-length':String(blob.size)}});
+                const blob=method==='GET'&&host.readObjectUrl(url);
+                if(!blob)throw new TypeError('Blob URL unavailable');
+                const [size,type,base64]=blob;
+                const response=new Response({size,base64},{headers:{'content-type':type,'content-length':String(size)}},networkResponse);
                 bodyState(response).signal=s;
                 frozenHeaders.add(response.headers);
                 Object.assign(responseStates.get(response),{url,type:'basic'});

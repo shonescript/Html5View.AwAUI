@@ -26,9 +26,26 @@ public sealed partial class HtmlDocument
     private string _cookie = "";
     private string _referrer = "";
     private bool _cookiesEnabled;
+    private bool _isOnline = true;
     private Size _screen;
     private int _maximumTimers = PageTasks.Capacity;
     private bool _reducedMotion, _darkScheme, _forcedColors;
+
+    /// <summary>Host connectivity hint for navigator.onLine and window online/offline events.
+    /// Network permission and request handling remain separate.</summary>
+    public bool IsOnline
+    {
+        get { Check(); return _isOnline; }
+        set
+        {
+            Check();
+            if (_isOnline == value) return;
+            _isOnline = value;
+            _script?.QueueConnectivity(value);
+            foreach (var frame in _children.Values)
+                if (!frame.Invalid && frame.Child is { } child) child.IsOnline = value;
+        }
+    }
 
     /// <summary>Updates CSS and matchMedia on the next layout or owner frame.</summary>
     public void SetMediaPreferences(bool reducedMotion, bool darkColorScheme) =>
@@ -304,6 +321,7 @@ public sealed partial class HtmlDocument
             "domain" => _address?.Host ?? "",
             "origin" => _address?.GetLeftPart(UriPartial.Authority) ?? "null",
             "secure" => IsPotentiallyTrustworthy(_address) ? "true" : "false",
+            "online" => _isOnline ? "true" : "false",
             "cores" => Math.Max(1, Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture),
             "cookie" => _cookiesEnabled ? _cookie : "",
             "cookies" => _cookiesEnabled ? "true" : "false",

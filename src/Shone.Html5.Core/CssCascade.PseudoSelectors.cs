@@ -80,9 +80,13 @@ internal sealed partial class CssCascade
         if (name == "slotted")
         {
             ulong rank = 0;
-            if (FindTopLevel(text, ",") < text.Length ||
-                ParseSelector(text, ref rank, out _, out _, out _, supports: true) is not { Length: 1 })
-                return PseudoTarget.Invalid;
+            try
+            {
+                if (FindTopLevel(text, ",") < text.Length ||
+                    ParseSelector(text, ref rank, out _, out _, out _, supports: true) is not { Length: 1 })
+                    return PseudoTarget.Invalid;
+            }
+            catch (CssComplexityLimitException) { return PseudoTarget.Invalid; }
             argument = text.ToString();
             return PseudoTarget.Slotted;
         }

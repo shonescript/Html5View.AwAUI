@@ -10,7 +10,7 @@ internal sealed partial class PageScript
 {
     private const string HandlerBindings = """
           for (const type of ['click','load','error','input','beforeinput','beforematch','compositionstart','compositionupdate','compositionend','scroll','wheel','toggle','beforetoggle','keydown','resize','readystatechange','loadend',
-            'blur','focus','focusin','focusout','dblclick','mousedown','mouseup','mousemove','mouseenter','mouseleave','mouseover','mouseout',
+            'online','offline','blur','focus','focusin','focusout','dblclick','mousedown','mouseup','mousemove','mouseenter','mouseleave','mouseover','mouseout',
             'pointerdown','pointermove','pointerup','pointercancel','pointerover','pointerout','pointerenter','pointerleave','keyup','keypress','abort','timeout','submit','invalid','reset','change','hashchange','finish','cancel','slotchange',
             'gotpointercapture','lostpointercapture','pointerlockchange','pointerlockerror','popstate','currententrychange','navigate','navigatesuccess','navigateerror','textupdate','characterboundsupdate','textformatupdate','screenschange','currentscreenchange',
             'fullscreenchange','fullscreenerror','enterpictureinpicture','leavepictureinpicture','end','enter','pagehide','cuechange','addtrack','removetrack',
@@ -33,7 +33,7 @@ internal sealed partial class PageScript
           const inlineHandlers = new WeakMap();
           function syncInlineHandler(el, type) {
             if (!el || el.nodeType !== 1) return;
-            const target = type === 'load' && el === doc.body ? globalThis : el;
+            const target = (type === 'load' || type === 'online' || type === 'offline') && el === doc.body ? globalThis : el;
             const source = el.getAttribute('on' + type);
             let map = inlineHandlers.get(el);
             if (source === null) {
@@ -67,6 +67,14 @@ internal sealed partial class PageScript
     // These notifications cannot be cancelled with script timer handles. The parser
     // completes once; repeated scroll changes share the next rendering opportunity.
     private bool _lifecyclePending, _scrollPending;
+    private bool? _connectivity;
+    internal void QueueConnectivity(bool online)
+    {
+        // Coalesce transitions before the next turn to the net change.
+        if (_connectivity.HasValue) { _connectivity = null; return; }
+        _connectivity = online;
+        _requestFrame?.Invoke();
+    }
     private Dictionary<int, bool>? _toggles, _delivering;
     internal void QueueToggle(int id, bool wasOpen)
     {

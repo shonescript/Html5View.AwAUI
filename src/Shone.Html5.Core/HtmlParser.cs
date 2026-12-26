@@ -883,7 +883,6 @@ internal sealed partial class DomTree
                 bool external = tree.Attribute(id, "src") != null;
                 bool async = external && tree.Attribute(id, "async") != null;
                 bool defer = external && !async && tree.Attribute(id, "defer") != null;
-                if (tree.Scripting && (!external || !async && !defer)) tree.CurrentScript = id;
                 (_scripts ??= []).Add(new(id, external ? null : text, external, async, defer));
             }
         }
@@ -896,10 +895,15 @@ internal sealed partial class DomTree
         string? type = Attribute(id, "type");
         if (type == null && Attribute(id, "language") is { Length: > 0 } language)
             type = "text/" + language;
-        return type?.Trim().ToLowerInvariant() is null or "" or "text/rms" or "text/javascript" or "application/javascript" or
+        // Data blocks stay in the DOM for the page's own loader. Running an
+        // unknown script type here would bypass its dependency ordering.
+        return string.IsNullOrWhiteSpace(type) || JavaScriptMime(type.Trim());
+    }
+
+    internal static bool JavaScriptMime(string type) =>
+        type.ToLowerInvariant() is "text/javascript" or "application/javascript" or
             "text/ecmascript" or "application/ecmascript" or "application/x-javascript" or "text/x-javascript" or
             "application/x-ecmascript" or "text/x-ecmascript" or "text/jscript" or "text/livescript" or
             "text/javascript1.0" or "text/javascript1.1" or "text/javascript1.2" or "text/javascript1.3" or
             "text/javascript1.4" or "text/javascript1.5";
-    }
 }

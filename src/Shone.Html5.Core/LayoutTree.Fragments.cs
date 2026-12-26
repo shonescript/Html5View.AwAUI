@@ -110,6 +110,8 @@ internal sealed partial class LayoutTree
                 floats.Reset(tracks.Width);
             }
             float y = 0;
+            int inlineSlot = -1;
+            byte generated = box.GeneratedText;
             PlaceFlowPseudo(id, true, floats, tracks.Width, definite ? height : 0, ref y);
             for (int n = _dom.FlatFirst(id); n >= 0;)
             {
@@ -119,6 +121,13 @@ internal sealed partial class LayoutTree
                 ref var b = ref _boxes[child];
                 ref readonly var s = ref b.Style;
                 if (s.Display == BoxDisplay.None) continue;
+                if ((generated & 1) != 0 && s.Display >= BoxDisplay.Block &&
+                    Position(s) is not (BoxPosition.Absolute or BoxPosition.Fixed) && !Floating(s))
+                {
+                    InlineAroundFloats(id, -1, -1, flow, floats, ref y, height, columns, 1);
+                    generated &= 2;
+                    flow.AtomicColumns = false;
+                }
                 b.Owner = id;
                 b.Slot = flow.Rows.Count;
                 b.Inline = false;
@@ -129,7 +138,10 @@ internal sealed partial class LayoutTree
                 if (Position(s) == BoxPosition.Absolute)
                 {
                     if (containing && (s.Flow!.FixedOwner < 0 || s.Flow.FixedOwner == id))
-                        flow.Add(new() { Node = child }, 0, y, Layer(s));
+                    {
+                        var origin = StaticPosition(s, flow, inlineSlot, y);
+                        flow.Add(new() { Node = child }, origin.X, origin.Y, Layer(s));
+                    }
                     continue;
                 }
                 if (s.Display < BoxDisplay.Block)
@@ -137,8 +149,13 @@ internal sealed partial class LayoutTree
                     while (n >= 0 && (_boxes[n].Style.Display == BoxDisplay.None || _boxes[n].Style.Display < BoxDisplay.Block))
                         n = _dom.FlatNext(n);
                     int before = flow.Rows.Count;
-                    InlineAroundFloats(id, child, n, flow, floats, ref y, height, columns);
-                    if (flow.Rows.Count != before) flow.AtomicColumns = false;
+                    InlineAroundFloats(id, child, n, flow, floats, ref y, height, columns, n < 0 ? generated : (byte)(generated & 1));
+                    generated = n < 0 ? (byte)0 : (byte)(generated & 2);
+                    if (flow.Rows.Count != before)
+                    {
+                        inlineSlot = flow.Rows.Count - 1;
+                        flow.AtomicColumns = false;
+                    }
                     continue;
                 }
                 if (flow.Rows.Count == 256 && flow.Rows.Capacity == 256)
@@ -166,6 +183,7 @@ internal sealed partial class LayoutTree
                 }
                 else
                 {
+                    inlineSlot = -1;
                     float cleared = floats.Clear(y, s.Flow?.Clear ?? FloatSide.None);
                     // Clearance moves the block's border edge below the float.
                     // Its top margin is consumed by that clearance rather than
@@ -181,7 +199,7 @@ internal sealed partial class LayoutTree
                         if (s.WidthSize.Unit == SizeUnit.Auto) childWidth = band.Right - x;
                     }
                     if (!IsFormattingRoot(s) && (floats.Active(top) || b.FloatPath) &&
-                        (_dom.FlatFirst(child) >= 0 || HasFlowPseudo(child)))
+                        (_dom.FlatFirst(child) >= 0 || b.GeneratedText != 0 || HasFlowPseudo(child)))
                         Measure(child, childWidth, height, exclusions: floats, blockTop: top);
                     else Measure(child, childWidth, height);
                     y = top + OuterHeight(b);
@@ -189,6 +207,11 @@ internal sealed partial class LayoutTree
                 flow.Add(new() { Node = child, Height = floating ? 0 : OuterHeight(b) }, x, top, Layer(s));
                 if (containing && b.AbsolutePath && !FixedContainer(s))
                     CollectAbsolute(id, child, flow, x, top);
+            }
+            if (generated != 0)
+            {
+                InlineAroundFloats(id, -1, -1, flow, floats, ref y, height, columns, generated);
+                flow.AtomicColumns = false;
             }
             PlaceFlowPseudo(id, false, floats, tracks.Width, definite ? height : 0, ref y);
             if (columns)

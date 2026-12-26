@@ -47,7 +47,14 @@ public sealed partial class HtmlDocument
             // can change its src, move the element or replace the document base.
             src = src.Trim();
             if (src.Length is > 0 and <= 4096 && !ContainsControl(src) && !src.Contains('\\') &&
-                TryScriptAddress(src, out string address)) scheduled.Address = new Uri(address);
+                TryScriptAddress(src, out string address))
+            {
+                scheduled.Address = new Uri(address);
+                // Capture the immutable backing data at insertion. A later
+                // revokeObjectURL cannot cancel an already started request.
+                if (scheduled.Address.Scheme == "blob")
+                    scheduled.BlobSource = _script.BlobScriptSource(address, module);
+            }
         }
         else
         {

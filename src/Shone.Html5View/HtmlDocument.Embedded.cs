@@ -50,7 +50,7 @@ public sealed partial class HtmlDocument
             _budget.Count++;
             frame.Child = ChildDocument("",id);
         }
-        var rect = Tree.Geometry(id);
+        var rect = Tree.FrameContentBounds(id);
         if (rect.IsEmpty || frame.Child is not { } child || child._frameRoot != root) return null;
         child.Layout(_embeddedText,rect.Size,Tree.Dpr);
         return child.Tree;
@@ -238,6 +238,12 @@ public sealed partial class HtmlDocument
         }
         child._depth=_depth+1;
         child._budget=_budget;
+        child._isOnline=_isOnline;
+        child.ScriptError += (source, error) =>
+        {
+            if (_children.TryGetValue(id, out var current) && !current.Invalid && current.Child == child)
+                ReportScriptError($"iframe {child._address?.AbsolutePath ?? "about:blank"} · {source}", error);
+        };
         ApplyFrameRestrictions(child, id);
         child.Attach(
             () => { Tree.ChangedPixels(id); Request(); },
@@ -343,7 +349,7 @@ public sealed partial class HtmlDocument
                     }
                 }
                 else if(_allowExternalFrames && FrameRequested!=null && frame.Source.Length<=8192 && !frame.Source.Any(char.IsControl) &&
-                    TryNavigationAddress(frame.Source,out var address))
+                    TryLinkAddress(frame.Source,out var address))
                 {
                     _script?.FrameLoading(id);
                     var request=frame.Begin(address);
@@ -361,20 +367,23 @@ public sealed partial class HtmlDocument
         foreach(var (id,frame) in _children)
         {
             if(frame.Invalid||frame.Child is not {} child)continue;
-            var rect=Tree.Geometry(id);
+            var rect=Tree.FrameContentBounds(id);
             child.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
-            if(!rect.IsEmpty)child.Layout(text,rect.Size,Tree.Dpr);
-            if(!frame.Notified)
-            {
-                frame.Notified=true;
-                _script?.FrameEvent(id,true);
-            }
-            if(rect.IsEmpty)continue;
+            // Even a display:none frame can have a parser and pending downloads.
+            // Use a minimal viewport until a real content box becomes available.
+            var viewport = rect.IsEmpty ? new Size(1,1) : rect.Size;
+            if (child.Initialized) child.PrepareFrame(text,viewport,Tree.Dpr);
+            else child.Layout(text,viewport,Tree.Dpr);
             if(child.NeedsFrame || child.TaskDueAt(PageTime))
             {
                 child.AdvanceFrame(PageTime);
-                child.ConsumeDamage();
-                Tree.ChangedPixels(id);
+                var damage = child.ConsumeDamage();
+                if (!rect.IsEmpty && !damage.IsEmpty) Tree.ChangedPixels(id);
+            }
+            if(!frame.Notified && (child.WindowLoaded || child._script == null && child._dom.ParserComplete))
+            {
+                frame.Notified=true;
+                _script?.FrameEvent(id,true);
             }
         }
     }

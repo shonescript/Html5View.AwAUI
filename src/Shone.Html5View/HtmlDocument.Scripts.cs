@@ -31,6 +31,7 @@ public sealed partial class HtmlDocument
         internal HtmlFetchOptions? Options;
         internal Exception? ModuleError;
         internal ReadOnlyMemory<byte>? ResponseBytes;
+        internal ReadOnlyMemory<byte>? BlobSource;
         internal long Generation;
         internal HtmlHostRequestToken? Token;
         internal string? Source;
@@ -42,6 +43,7 @@ public sealed partial class HtmlDocument
             Executed = true;
             Source = null;
             ResponseBytes = null;
+            BlobSource = null;
             ModuleGraph = null;
         }
     }
@@ -169,20 +171,18 @@ public sealed partial class HtmlDocument
     private void EvaluateParserScript(string source, string name, int element)
     {
         if (_script is not { } runtime) return;
-        int previous = _dom.CurrentScript;
-        _dom.SetCurrentScript(element);
-        try { runtime.Evaluate(source, name); }
+        try { runtime.Evaluate(source, name, element); }
         catch (Exception error) when (error is JsCompileException or JsException or JsLimitExceededException or TimeoutException or JsEngineFaultedException)
         {
             ReportTurnError(name, error);
         }
-        finally { _dom.SetCurrentScript(previous); }
     }
 
     private void ContinueParserScript()
     {
         _parserScriptIndex++;
         _dom.ContinueAfterScript();
+        _script?.InitializeImportMaps(_dom.InlineImportMaps);
     }
 
     private void StartPendingParserScript()
@@ -207,6 +207,11 @@ public sealed partial class HtmlDocument
 
         long generation = pending.Generation = ++_externalScriptGeneration;
         _externalScriptRequests++;
+        if (target.StartsWith("blob:", StringComparison.Ordinal))
+        {
+            CompleteParserScriptRequest(pending, generation, _script?.ReadBlobScript(target, false), null);
+            return;
+        }
         try
         {
             var token = StartScriptFetch("GET", target, default, [new("Accept", "text/javascript, application/javascript, */*;q=0.8")],
@@ -243,6 +248,16 @@ public sealed partial class HtmlDocument
             long generation = scheduled.Generation = ++_externalScriptGeneration;
             _externalScriptRequests++;
             scheduled.Address = new Uri(target);
+            if (scheduled.Address.Scheme == "blob")
+            {
+                _script?.FrameLoading(scheduled.Item.Element);
+                var response = scheduled.Inserted
+                    ? scheduled.BlobSource is { } blob ? new HtmlHostResponse(200, null, blob) : null
+                    : _script?.ReadBlobScript(target, scheduled.Item.Module);
+                scheduled.BlobSource = null;
+                CompleteScheduledScript(scheduled, generation, response, null, scheduleMore: false);
+                continue;
+            }
             try
             {
                 _script?.FrameLoading(scheduled.Item.Element);
@@ -304,7 +319,7 @@ public sealed partial class HtmlDocument
         {
             if (scheduled.Source is { } source)
             {
-                EvaluateParserScript(source, scheduled.Inserted ? scheduled.Address!.AbsoluteUri : $"script[{scheduled.Index + 1}]", scheduled.Item.Element);
+                EvaluateParserScript(source, scheduled.Address?.AbsoluteUri ?? $"script[{scheduled.Index + 1}]", scheduled.Item.Element);
             }
             scheduled.MarkExecuted();
             _script?.FrameEvent(scheduled.Item.Element, success);
@@ -356,7 +371,7 @@ public sealed partial class HtmlDocument
                     continue;
                 }
                 _deferredScripts.RemoveAt(0);
-                EvaluateParserScript(script.Source!, $"script[{script.Index + 1}]", script.Item.Element);
+                EvaluateParserScript(script.Source!, script.Address?.AbsoluteUri ?? $"script[{script.Index + 1}]", script.Item.Element);
                 script.MarkExecuted();
                 _script?.FrameEvent(script.Item.Element, true);
                 RefreshScriptLoadCounts();
@@ -411,8 +426,8 @@ public sealed partial class HtmlDocument
     private void RegisterModuleSource(ExternalModuleGraph graph, Uri address, ReadOnlyMemory<byte> bytes,
         string? type, Uri? requestedAddress = null)
     {
-        string id = address.GetLeftPart(UriPartial.Query);
-        string? requestedId = requestedAddress?.GetLeftPart(UriPartial.Query);
+        string id = PageScript.ModuleAddressId(address);
+        string? requestedId = requestedAddress == null ? null : PageScript.ModuleAddressId(requestedAddress);
         string moduleKey = ModuleGraphKey(id, type);
         if (!graph.Registered.Add(moduleKey))
         {
@@ -449,9 +464,9 @@ public sealed partial class HtmlDocument
         foreach (var request in dependencies)
         {
             if (_script == null || !_script.TryResolveDynamicModuleAddress(request.Specifier, address?.AbsoluteUri, out var dependency))
-                throw new InvalidOperationException("External module specifier is not a supported HTTP(S) URL: " + request.Specifier);
+                throw new InvalidOperationException("Cannot resolve module specifier: " + request.Specifier);
             request.Attributes.TryGetValue("type", out string? dependencyType);
-            string dependencyKey = ModuleGraphKey(dependency.GetLeftPart(UriPartial.Query), dependencyType);
+            string dependencyKey = ModuleGraphKey(PageScript.ModuleAddressId(dependency), dependencyType);
             if (graph.Discovered.Contains(dependencyKey)) continue;
             if (graph.ModuleCount + graph.Pending.Count >= MaxModulesPerEntry)
                 throw new InvalidOperationException("External module graph budget exceeded.");
@@ -476,6 +491,13 @@ public sealed partial class HtmlDocument
         }
         long generation = scheduled.Generation = ++_externalScriptGeneration;
         _externalScriptRequests++;
+        if (address.Scheme == "blob")
+        {
+            CompleteModuleDependency(graph, generation, address, type,
+                _script?.ReadBlobScript(address.AbsoluteUri, true, type), null);
+            return;
+        }
+        if (referrer.Scheme == "blob") referrer = _address ?? address;
         try
         {
             var token = StartScriptFetch("GET", address.GetLeftPart(UriPartial.Query), default,
@@ -561,6 +583,11 @@ public sealed partial class HtmlDocument
 
     private bool TryScriptAddress(string raw, out string target)
     {
+        if (PageScript.TryBlobAddress(raw, out var blob))
+        {
+            target = blob.AbsoluteUri;
+            return true;
+        }
         target = "";
         Uri? basis = StyleBase() ?? _address;
         bool valid = basis != null
@@ -585,7 +612,8 @@ public sealed partial class HtmlDocument
         if (success && response is { } accepted && _script is { } runtime)
         {
             string source = DecodeExternalScript(accepted.Body.Span);
-            EvaluateParserScript(source, $"script[{_parserScriptIndex + 1}]", pending.Element);
+            EvaluateParserScript(source, accepted.FinalUrl?.AbsoluteUri ?? _dom.Attribute(pending.Element, "src") ??
+                $"script[{_parserScriptIndex + 1}]", pending.Element);
         }
         _script?.FrameEvent(pending.Element, success);
         FinishPendingParserScript(pending, generation);
@@ -636,7 +664,7 @@ public sealed partial class HtmlDocument
     private void ResumeParserScriptRequest()
     {
         _scheduleInsertedScripts = false;
-        if (_lifecycleRequested && !_pendingInsertedScripts) return;
+        if (_lifecycleRequested && !_pendingInsertedScripts && (_script?.PendingExternalScripts is null or 0)) return;
         if (_pendingParserScript is { Token: null }) StartPendingParserScript();
         StartScheduledScripts();
         for (int i = 0, count = _scheduledScripts.Count; i < count; i++)
@@ -700,11 +728,10 @@ public sealed partial class HtmlDocument
 
     private void QueueParserLifecycle()
     {
-        // Queue DOMContentLoaded/load only after the parser and all deferred
-        // scripts have completed.  Once queued, keep the request latched so a
-        // frame after dispatch does not enqueue the lifecycle turn again.
+        // Async downloads delay window.load (via PendingExternalScripts), but
+        // DOMContentLoaded listeners can run once the deferred queue drains.
         if (_lifecycleRequested || !_dom.ParserComplete || _pendingParserScript != null ||
-            _deferredScripts.Count != 0 || _scheduledScripts.Any(script => !script.Inserted && !script.Executed))
+            _deferredScripts.Count != 0)
             return;
         _lifecycleRequested = true;
         _script?.QueueLifecycleEvents();
