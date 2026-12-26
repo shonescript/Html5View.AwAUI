@@ -734,8 +734,8 @@ internal static class DemoPage
           <polygon points="50,5 61,38 96,38 68,59 79,92 50,71 21,92 32,59 4,38 39,38" fill="currentColor"/>
         </symbol>
       </defs>
-      <use href="#star" x="0" y="10" width="60" height="60" color="#0b4f8a"/>
-      <use href="#star" x="80" y="10" width="60" height="60" color="#f5c542"/>
+      <use href="#star" x="12" y="22" width="36" height="36" color="#0b4f8a"/>
+      <use href="#star" x="86" y="16" width="48" height="48" color="#f5c542"/>
       <use href="#star" x="160" y="10" width="60" height="60" color="#d32f2f"/>
     </svg>
   </div>

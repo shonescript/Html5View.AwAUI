@@ -33,6 +33,9 @@ internal sealed partial class LayoutTree
     private CssCascade _css;
     private readonly Dictionary<int,CssCascade> _scopes = [];
     private readonly HashSet<int> _hostContexts = [], _changedCompositions = [];
+    // Unlike moved subtrees, selector invalidations normally end at the
+    // current tree scope. A shadow root marker starts inside its host.
+    private readonly HashSet<int> _selectorSubtrees = [], _contextChanges = [];
     private bool _usesFilters;
     private bool _hasNestedWheelPort;
     internal bool UsesBackdrop { get; private set; }
@@ -182,6 +185,19 @@ internal sealed partial class LayoutTree
         _subtrees.Add(host);
     }
 
+    private void InvalidateSelectors(int id)
+    {
+        _style.Add(id);
+        if (_dom.HasShadow) _selectorSubtrees.Add(id);
+        else _subtrees.Add(id);
+    }
+
+    private void InvalidateShadowSelectors(int root)
+    {
+        _style.Add(_dom.ShadowHost(root));
+        _selectorSubtrees.Add(root);
+    }
+
     private void MarkMoved(int id)
     {
         if (id >= _boxes.Length) return;
@@ -207,23 +223,19 @@ internal sealed partial class LayoutTree
 
     private sealed record ControlText(string Value, BoxStyle Style, float Width, TextLayout Layout);
 
-    private void StateChanged(int id)
+    private void StateChanged(int id, bool branch = false)
     {
         if (_all || id <= 0 || !_dom.ComposedConnected(id)) return;
         if (_dom.HasShadow)
         {
             InvalidateHostContexts(id);
-            if (_dom.ShadowScope(id) is >= 0 and var root && _dom.ShadowHost(root) is > 0 and var host)
-            {
-                _style.Add(host);
-                _subtrees.Add(host);
-            }
+            if (_dom.ShadowScope(id) is >= 0 and var root) InvalidateShadowSelectors(root);
         }
         _style.Add(id);
         _subtrees.Add(id);
         InvalidateFollowing(id);
         InvalidateOrdinals(id);
-        InvalidateRelations(id);
+        InvalidateRelations(id, branch);
     }
 
     private void FormValueChanged(int id)
@@ -333,17 +345,11 @@ internal sealed partial class LayoutTree
         {
             // :host, ::part and ::slotted may cross the nearest scope boundary.
             // Resolve from that host, keeping other component trees intact.
-            if (shadowRoot >= 0)
-            {
-                int host = _dom.ShadowHost(shadowRoot);
-                _style.Add(host);
-                _subtrees.Add(host);
-            }
-            if (_dom.IsShadowHost(id))
-            {
-                _style.Add(id);
-                _subtrees.Add(id);
-            }
+            if (shadowRoot >= 0 && (kind != DomChange.Attribute || !_scopes.TryGetValue(shadowRoot, out var scope) ||
+                scope.Relational || scope.UsesFilteredOrdinals || scope.AffectsDescendants(name!) ||
+                name is "slot" or "name" or "part" or "exportparts" or "dir" or "open" or "disabled"))
+                InvalidateShadowSelectors(shadowRoot);
+            if (_dom.ShadowRootOf(id) is >= 0 and var innerRoot) InvalidateShadowSelectors(innerRoot);
         }
         if (!_all && _visibleOptions.Count != 0 && (kind != DomChange.Attribute ||
             name is "label" or "hidden" or "disabled" or "selected" or "multiple" or "size"))
@@ -395,9 +401,9 @@ internal sealed partial class LayoutTree
             if (_css.UsesControlState && name is "disabled" or "required" or "selected" or "type" or "href" or "multiple" or "size" or
                 "value" or "min" or "max" or "step" or "minlength" or "maxlength" or "name" or "form" or "pattern" or "contenteditable")
                 StateChanged(id);
-            if (_css.AffectsDescendants(name!))
+            if (shadowRoot < 0 && _css.AffectsDescendants(name!))
             {
-                _subtrees.Add(id);
+                InvalidateSelectors(id);
                 InvalidateFollowing(id);
             }
             if (name is "width" or "height" && _dom.Tag(id) is "canvas" or "img" or "iframe" or "video") Invalidate(id);
@@ -408,12 +414,11 @@ internal sealed partial class LayoutTree
                 id == shadowRoot ? _dom.ShadowHost(shadowRoot) : id;
             if (shadowRoot < 0 && _dom.Tag(parent) == "style") _newSheet = _all = true;
             if (_dom.Tag(parent) == "textarea") FormValueChanged(parent);
-            if (!_all && (_css.Structural || _css.AdjacentDepth > 0 && kind == DomChange.Children))
+            if (!_all && shadowRoot < 0 && (_css.Structural || _css.AdjacentDepth > 0 && kind == DomChange.Children))
             {
                 // Insertion/removal changes sibling ordinals. Changes to :empty on
                 // the container can additionally affect its following siblings.
-                _style.Add(parent);
-                _subtrees.Add(parent);
+                InvalidateSelectors(parent);
                 if (_css.Structural) InvalidateFollowing(parent);
             }
             if (_dom.Tag(parent) == "details" && kind == DomChange.Children ||
@@ -439,8 +444,7 @@ internal sealed partial class LayoutTree
         while (remaining > 0 && (id = _dom.FlatNext(id)) >= 0)
         {
             if (!_dom.IsElement(id)) continue;
-            _style.Add(id);
-            _subtrees.Add(id);
+            InvalidateSelectors(id);
             remaining--;
         }
     }
@@ -545,14 +549,29 @@ internal sealed partial class LayoutTree
         return scope;
     }
 
-    private void Resolve(int id, bool descend)
+    private void Resolve(int id, bool descend, bool selectors = false)
     {
         int parent = _dom.FlatParent(id);
         ref var box = ref _boxes[id];
         var before = box.Style;
         var cascadeForNode = _css;
         if (_dom.ShadowScope(id) is >= 0 and var scope) cascadeForNode = ShadowCascade(scope);
-        var hostScope = _dom.ShadowRootOf(id) is >= 0 and var root ? ShadowCascade(root) : null;
+        int root = _dom.ShadowRootOf(id);
+        var hostScope = root >= 0 ? ShadowCascade(root) : null;
+        if (!descend)
+        {
+            descend = _subtrees.Contains(id);
+            selectors |= _selectorSubtrees.Contains(id);
+            if (hostScope != null)
+            {
+                // Exported parts can be forwarded through several roots.
+                // Assigned light nodes still use the outer cascade. Ordinary
+                // inheritance is propagated below by the computed style diff.
+                descend |= selectors && cascadeForNode.HasPartRules;
+                selectors = _selectorSubtrees.Contains(root) ||
+                    selectors && (hostScope.UsesHostContext || _dom.HasAssignedChildren(id));
+            }
+        }
         cascadeForNode.HostScope = hostScope;
         if (_dom.HasShadow) cascadeForNode.CascadeForElement ??= CascadeAt;
         DetailsStyle? details = null;
@@ -576,7 +595,8 @@ internal sealed partial class LayoutTree
         else _anchorCandidates.Remove(id);
         _usesFilters |= after.Filter != null || after.BackdropFilter != null;
         UsesBackdrop |= after.BackdropFilter != null;
-        if (_dom.Tag(id) == "li" && (after.Marker != MarkerType.None || cascadeForNode.HasPseudo(CssCascade.PseudoTarget.Marker)))
+        if ((_dom.Tag(id) == "li" || _dom.IsPrimarySummary(id)) &&
+            (after.Marker != MarkerType.None || cascadeForNode.HasPseudo(CssCascade.PseudoTarget.Marker)))
             _hasDeferred = _refreshVisible = true;
         descend |= variablesChanged;
         if (descend && _dom.IsSvg(id) && _vectors.Remove(id)) ChangedPixels(id);
@@ -596,6 +616,8 @@ internal sealed partial class LayoutTree
             after = after with { PaddingTop = after.PaddingTop + after.LineHeight };
             _hasDeferred = _refreshVisible = true;
         }
+        else if (after.Display == BoxDisplay.Block && after.Marker != MarkerType.None && _dom.IsPrimarySummary(id))
+            after = after with { PaddingLeft = after.PaddingLeft + after.FontSize * 1.25f };
         if (after.Display == BoxDisplay.Contents)
         {
             if (id == _html) after = after with { Display = BoxDisplay.Block };
@@ -660,7 +682,7 @@ internal sealed partial class LayoutTree
                 before.HasTransform != after.HasTransform || before.Clip != after.Clip || before.Filter != after.Filter ||
                 before.ClipPath != after.ClipPath || before.Motion != after.Motion || before.Radius != after.Radius ||
                 before.Opacity != after.Opacity || before.Mask != after.Mask || before.MaskStack != after.MaskStack;
-            if (_style.Count == 1 && _style.Contains(id) && _layout.Count == 0 && _subtrees.Count == 0 &&
+            if (_style.Count == 1 && _style.Contains(id) && _layout.Count == 0 && _subtrees.Count == 0 && _selectorSubtrees.Count == 0 &&
                 box.Measured && !box.Inline && box.Owner == parent && parent > 0 &&
                 _boxes[parent].Flow is FragmentFlow { AtomicColumns: true } columns && (uint)box.Slot < columns.Rows.Count &&
                 columns.Rows[box.Slot].Node == id && before.HeightSize != after.HeightSize &&
@@ -750,8 +772,8 @@ internal sealed partial class LayoutTree
             before.FontStyle != after.FontStyle || before.Family != after.Family || before.WhiteSpace != after.WhiteSpace || before.Marker != after.Marker ||
             before.Align != after.Align || before.Vertical != after.Vertical || before.CaptionBelow != after.CaptionBelow ||
             before.Collapse != after.Collapse || before.SpacingX != after.SpacingX || before.SpacingY != after.SpacingY;
-        if (cascade && !_dom.IsSvg(id))
-            for (int child = _dom.FlatFirst(id); child >= 0; child = _dom.FlatNext(child)) Resolve(child, descend || reanchor);
+        if ((cascade || selectors) && !_dom.IsSvg(id))
+            for (int child = _dom.FlatFirst(id); child >= 0; child = _dom.FlatNext(child)) Resolve(child, descend || reanchor, selectors);
         if (reanchor) Invalidate(parent); // also invalidate a newly discovered outer containing block
     }
 
@@ -760,9 +782,16 @@ internal sealed partial class LayoutTree
     // when a child happened to be queued before its parent.
     private bool CoveredByStyleSubtree(int id)
     {
-        if (_style.Count < 2 || _subtrees.Count == 0) return false;
+        if (_style.Count < 2 || _subtrees.Count == 0 && _selectorSubtrees.Count == 0) return false;
+        bool sameScope = _selectorSubtrees.Count != 0;
         for (int parent = _dom.FlatParent(id); parent >= 0; parent = _dom.FlatParent(parent))
+        {
             if (_subtrees.Contains(parent) && _style.Contains(parent)) return true;
+            if (!sameScope) continue;
+            int root = _dom.ShadowRootOf(parent);
+            if (_selectorSubtrees.Contains(root < 0 ? parent : root) && _style.Contains(parent)) return true;
+            sameScope = root < 0;
+        }
         return false;
     }
 
@@ -770,6 +799,7 @@ internal sealed partial class LayoutTree
     internal void Ensure(bool synchronous = false)
     {
         if (_documentRoot == 0) _dom.FlushLinkedStyles();
+        if (_contextChanges.Count != 0) FlushHostContexts();
         if (!_all && _style.Count == 0 && _layout.Count == 0)
         {
             // A paint-only animation can bring deferred text into view.
@@ -853,6 +883,7 @@ internal sealed partial class LayoutTree
         }
         _style.Clear();
         _subtrees.Clear();
+        _selectorSubtrees.Clear();
         _changedCompositions.Clear();
         _layout.Clear();
         if (_fixed.Count > 0 || _fixedPaint.Count > 0)
@@ -1328,7 +1359,8 @@ internal sealed partial class LayoutTree
         if (s.Clip && (y > clip.Bottom || y + box.Local.Height < clip.Top)) return;
         if (_dom.Tag(id) == "details" && y <= clip.Bottom && y + s.PaddingTop >= clip.Top && _dom.HasDefaultSummary(id))
             PrepareDisclosure(id, s);
-        if (_dom.Tag(id) == "li" && (s.Marker != MarkerType.None || CascadeAt(id).HasPseudo(CssCascade.PseudoTarget.Marker)) && s.Display == BoxDisplay.Block &&
+        if ((_dom.Tag(id) == "li" || _dom.IsPrimarySummary(id)) &&
+            (s.Marker != MarkerType.None || CascadeAt(id).HasPseudo(CssCascade.PseudoTarget.Marker)) && s.Display == BoxDisplay.Block &&
             y <= clip.Bottom && y + Math.Max(box.Local.Height, s.LineHeight) >= clip.Top) PrepareMarker(id, box);
         if (box.DeferredExtent > 0)
         {

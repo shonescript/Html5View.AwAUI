@@ -441,6 +441,8 @@ internal sealed partial class CssCascade
                         "disc" => MarkerType.Disc,
                         "circle" => MarkerType.Circle,
                         "square" => MarkerType.Square,
+                        "disclosure-open" => MarkerType.DisclosureOpen,
+                        "disclosure-closed" => MarkerType.DisclosureClosed,
                         "lower-alpha" or "lower-latin" => MarkerType.LowerAlpha,
                         "upper-alpha" or "upper-latin" => MarkerType.UpperAlpha,
                         "lower-roman" => MarkerType.LowerRoman,

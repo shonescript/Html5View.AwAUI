@@ -681,30 +681,42 @@ internal sealed partial class CssCascade
     internal bool BranchDescendants { get; private set; }
     internal bool RelationalSiblings { get; private set; }
     internal bool RelationalDescendants { get; private set; }
-    private List<Part>? _relationalSubjects;
+    private List<(Part Subject, Part[] Context, int Index)>? _relationalSubjects;
 
     internal bool RelationalSubject(int id)
     {
         if (_relationalSubjects == null) return false;
-        foreach (var subject in _relationalSubjects)
+        foreach (var (subject, context, index) in _relationalSubjects)
         {
-            if (subject.Tag != null && !_dom.MatchesType(id, subject.Tag)) continue;
-            bool possible = true;
-            foreach (var test in subject.Tests)
+            if (!Possible(subject, id) || !ReferenceEquals(subject, context[index]) && !Possible(context[index], id)) continue;
+            // A bare :has() may itself be scoped by an ancestor. Require
+            // its static tag/id/class qualifiers in order. Relax > to a
+            // descendant search and stop at siblings to avoid false misses.
+            int ancestor = id;
+            for (int i = index + 1; i < context.Length && !context[i].Adjacent; i++)
             {
-                if (test.Op == '=' && test.Name == "id" && _dom.Attribute(id, "id") != test.Value ||
-                    test.Op == '~' && test.Name == "class" && !HasWord(_dom.Attribute(id, "class"), test.Value))
-                {
-                    possible = false;
-                    break;
-                }
+                do ancestor = _dom.SelectorParent(ancestor);
+                while (ancestor > 0 && !Possible(context[i], ancestor));
+                if (ancestor <= 0) break;
             }
-            if (possible) return true;
+            if (ancestor > 0) return true;
         }
         return false;
+
+        bool Possible(Part subject, int node)
+        {
+            if (subject.Tag != null && !_dom.MatchesType(node, subject.Tag)) return false;
+            foreach (var test in subject.Tests)
+            {
+                if (test.Op == '=' && test.Name == "id" && _dom.Attribute(node, "id") != test.Value ||
+                    test.Op == '~' && test.Name == "class" && !HasWord(_dom.Attribute(node, "class"), test.Value))
+                    return false;
+            }
+            return true;
+        }
     }
 
-    private void RegisterDependencies(Part[] parts, bool nested)
+    private void RegisterDependencies(Part[] parts, bool nested, Part[]? outer = null, int outerIndex = 0)
     {
         for (int i = 0; i < parts.Length; i++)
         {
@@ -723,10 +735,20 @@ internal sealed partial class CssCascade
                         Relational = true;
                         RelationalDescendants |= nested || i > 0;
                         RelationalSiblings |= group.Alternatives.Any(static part => part.Length > 0 && part[^1].Adjacent);
-                        (_relationalSubjects ??= []).Add(parts[i]);
+                        (_relationalSubjects ??= []).Add(i == 0 && outer != null
+                            ? (parts[i], outer, outerIndex) : (parts[i], parts, i));
                     }
                     if (_registered.Add(group))
-                        foreach (var option in group.Alternatives) RegisterDependencies(option, true);
+                    {
+                        // The rightmost compound of :is(), :not() and :where()
+                        // tests the same element. Keep the outer qualifier for
+                        // e.g. body:not(:has(...)), never across a combinator,
+                        // an nth filter or a shared nesting (&) reference.
+                        bool same = test is { Name: "", Op: ':', Nth: null };
+                        bool propagate = i == 0 && outer != null;
+                        foreach (var option in group.Alternatives)
+                            RegisterDependencies(option, true, same ? propagate ? outer : parts : null, propagate ? outerIndex : i);
+                    }
                 }
                 else if (test.Op == ':')
                 {

@@ -197,8 +197,8 @@ public class WebViewer : Html5Viewer
                 new Button("→") { Id = "browser-forward", OnClick = _ => { if (UsesWebView) _controller.GoForward(); else Document?.Forward(); } },
                 new Button("⟳") { Id = "browser-reload", OnClick = _ => Reload() },
                 BuildAddressBar(),
-                new Button("前往") { Id = "browser-go", OnClick = _ => Navigate(_address.Peek()) },
-                new Button(_systemEngine.Value ? "WebView" : "Html5View") { Id = "browser-engine", OnClick = _ => SwitchRenderingEngine() }
+                new Button("➡️") { Id = "browser-go", OnClick = _ => Navigate(_address.Peek()) },
+                new Button(_systemEngine.Value ? "Html5View»" : "WebView»") { Id = "browser-engine", OnClick = _ => SwitchRenderingEngine() }
             };
             foreach (var action in BuildToolbarActions()) buttons.Add(action);
             children.Add(new Div
@@ -264,12 +264,12 @@ public class WebViewer : Html5Viewer
     {
         var menu = new NodeList
         {
-            new Button("常用网站 ▾")
+            new Button("常用网站▾")
             {
                 Id = "common-sites",
                 Ref = _sitesAnchor,
                 AriaLabel = "常用网站",
-                Style = "width:132px;",
+                Style = "width:80px;",
                 OnClick = _ => _sitesOpen.Value = !_sitesOpen.Peek(),
                 OnKeyDown = e => { if (e.Key == "Escape") _sitesOpen.Value = false; }
             }

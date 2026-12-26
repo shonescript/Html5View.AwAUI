@@ -158,6 +158,7 @@ public sealed partial class HtmlDocument
         token.Finish(cancel: false);
         if (token.Completion != null)
         {
+            PrepareClassic(token, response);
             _hostCompletions.Enqueue((token, response, null));
             Request();
         }
@@ -246,8 +247,22 @@ public sealed partial class HtmlDocument
     private void DrainHostCompletions()
     {
         int count = _hostCompletions.Count;
-        while (count-- > 0 && _hostCompletions.TryDequeue(out var item))
+        if (count == 0) return;
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (count-- > 0 && _hostCompletions.TryPeek(out var item))
+        {
+            if (_preparing.TryGetValue(item.Token, out var work))
+            {
+                if (!work.IsCompleted) break;
+                _preparing.Remove(item.Token);
+                if (work.IsFaulted) _ = work.Exception; // Fall back to owner-thread compilation.
+            }
+            _hostCompletions.Dequeue();
             item.Token.Deliver(item.Response, item.Error);
+            // Yield between network tasks, never in the middle of a script
+            // or its Promise checkpoint. Headless delivery stays synchronous.
+            if (_notify != null && System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 6) break;
+        }
     }
 
     private static void ValidateNetworkHeaders(HtmlHostHeader[] headers)

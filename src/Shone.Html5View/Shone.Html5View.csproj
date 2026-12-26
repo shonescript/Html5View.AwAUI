@@ -8,6 +8,7 @@
     <InternalsVisibleTo Include="Shone.Html5.Checks" />
     <InternalsVisibleTo Include="Shone.Html5.GpuProbe" />
     <InternalsVisibleTo Include="Shone.Html5View.Demo" />
+    <InternalsVisibleTo Include="Shone.Html5View.Win" />
     <InternalsVisibleTo Include="Shone.Html5View.AwAUI.Tests" />
     <InternalsVisibleTo Include="Shone.Html5View.Tests" />
     <InternalsVisibleTo Include="Shone.Html5View.HtmlDiff" />

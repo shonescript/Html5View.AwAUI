@@ -7,6 +7,7 @@ internal sealed partial class CssCascade
     private sealed record BoundaryRule(Part[] Origin, Part[]? Assigned, string[]? Names,
         VariableBlock Block, ulong Rank, Guard? Guard, bool Starting);
     private List<BoundaryRule>? _partRules, _slotRules;
+    internal bool HasPartRules => _partRules != null;
     internal Func<int, CssCascade>? CascadeForElement { get; set; }
 
     private void AddBoundaryRule(PseudoTarget target, string argument, ReadOnlySpan<char> selector,

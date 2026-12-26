@@ -68,9 +68,16 @@ internal sealed class PageTasks(int maximum = PageTasks.Capacity)
         }
         else
         {
-            // Re-arm from this tick, not from an overdue deadline. Both the callback
-            // and its Jaunt checkpoint can cancel the same handle before the next tick.
-            entry.Key = (now + entry.Interval, entry.Key.Priority, ++_sequence);
+            // Keep the original cadence across late presentation ticks. Skip
+            // missed periods in one step so a paused page never drains a backlog.
+            double next = entry.Key.Due + entry.Interval;
+            if (next <= now)
+            {
+                next += (Math.Floor((now - next) / entry.Interval) + 1) * entry.Interval;
+                // A large logical clock can round the next deadline back to now.
+                if (next <= now) next = Math.BitIncrement(now);
+            }
+            entry.Key = (next, entry.Key.Priority, ++_sequence);
             _ordered.Add(entry);
         }
         callback = entry.Callback;

@@ -31,6 +31,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
         internal PixelSize Size = new(300, 150), CommittedSize;
         internal Color? EncodedFill;
         internal readonly DrawingContext Recorder = new();
+        internal CanvasImageBatch? ImageBatch;
         private Canvas2DContext? _context, _player;
         private int _previousBytes;
         internal Canvas2DContext Context => _context ??= new(Recorder, text, new Size(Size.Width, Size.Height), retained: true);
@@ -361,6 +362,12 @@ internal sealed partial class RetainedCanvas : PageCanvas
                 surface.Replace = false;
             }
             surface.Segments.AddRange(surface.Sealed);
+            if (surface.ImageBatch != null && (surface.CommittedSize != surface.Size ||
+                !CanvasImageBatch.Candidate(surface.Segments, surface.Size)))
+            {
+                surface.ImageBatch.Dispose();
+                surface.ImageBatch = null;
+            }
             surface.Sealed.Clear();
             surface.Isolate |= surface.PendingClear;
             surface.PendingClear = false;
@@ -386,7 +393,10 @@ internal sealed partial class RetainedCanvas : PageCanvas
         // Partial Clear must erase previous segments of this canvas, never the page behind it.
         if (surface.Isolate) target.PushLayer(new LayerOptions(1, bounds: bounds));
         target.Transform(new Matrix3x2(bounds.Width / size.Width, 0, 0, bounds.Height / size.Height, bounds.X, bounds.Y));
-        foreach (var segment in surface.Segments) target.DrawDisplayList(segment);
+        if (CanvasImageBatch.TryDraw(surface.Segments, size, ref surface.ImageBatch) is { } batched)
+            target.DrawDisplayList(batched);
+        else
+            foreach (var segment in surface.Segments) target.DrawDisplayList(segment);
         if (surface.Isolate) target.PopLayer();
         target.Restore();
     }
@@ -396,7 +406,11 @@ internal sealed partial class RetainedCanvas : PageCanvas
         if (_disposed) return;
         Readback = null;
         _disposed = true;
-        foreach (var surface in _surfaces.Values) surface.Recorder.Dispose();
+        foreach (var surface in _surfaces.Values)
+        {
+            surface.ImageBatch?.Dispose();
+            surface.Recorder.Dispose();
+        }
         _dirty.Clear();
         _images.Clear();
         _patternImages.Clear();

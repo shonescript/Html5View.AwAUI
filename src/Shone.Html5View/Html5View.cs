@@ -411,6 +411,7 @@ public sealed partial class Html5View : Component
     private void DrawTile(DrawingSurfacePaintContext frame, Rect tile)
     {
         if (_page is not { Initialized: true } page) return;
+        using var canvas = CanvasImageBatch.Enter(Root?.Host);
         var dc = frame.DrawingContext;
         var box = frame.ContentBox;
         dc.Save();

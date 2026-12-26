@@ -25,6 +25,7 @@ internal sealed partial class PageScript
               for(const [slot,old] of previous)if(old.length)slot.dispatchEvent(new Event('slotchange',{bubbles:true}));
               previous=next;
             });
+            slotObservers.add(observer);
             observer.observe(owner,{subtree:true,childList:true,attributeFilter:['slot']});
             observer.observe(root,{subtree:true,childList:true,attributeFilter:['name']});
           }

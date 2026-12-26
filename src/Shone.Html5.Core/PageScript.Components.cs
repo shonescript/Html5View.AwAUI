@@ -1,11 +1,50 @@
 namespace Shone.Html5;
 
+internal sealed partial class DomTree
+{
+    // Collect handles before invoking constructors. A constructor may move a
+    // sibling, so no live tree iterator may span a call back into JavaScript.
+    internal int[] ComponentCandidates(int root, string? name)
+    {
+        List<int>? matches = null;
+        if (name != null)
+        {
+            // define() visits each registered root separately, in registration order.
+            for (int i = FirstChild(root); i >= 0; i = NextWithin(root, i))
+                if (Tag(i) == name) (matches ??= []).Add(i);
+        }
+        else
+        {
+            // Upgrade and connection reactions use shadow-including preorder.
+            for (int n = root; n >= 0;)
+            {
+                if (Tag(n).Contains('-') && IsElement(n)) (matches ??= []).Add(n);
+                if (ShadowRootOf(n) is >= 0 and var shadow) { n = shadow; continue; }
+                if (FirstChild(n) is >= 0 and var first) { n = first; continue; }
+                while (n >= 0 && n != root)
+                {
+                    if (ShadowHost(n) is >= 0 and var host)
+                    {
+                        n = host;
+                        if (FirstChild(n) is >= 0 and var light) { n = light; break; }
+                        if (n == root) break;
+                    }
+                    if (NextSibling(n) is >= 0 and var next) { n = next; break; }
+                    n = Parent(n);
+                }
+                if (n == root) break;
+            }
+        }
+        return matches?.ToArray() ?? [];
+    }
+}
+
 internal sealed partial class PageScript
 {
     private const string ComponentBindings = """
           const definitions=new Map(),constructors=new Map(),componentInfo=new WeakMap(),pendingDefinitions=new Map();
           const componentRoots=new Set([doc]),constructionStack=[],internalOwners=new WeakMap();
-          let componentObserver=null;
+          let componentObserver=null,componentObserverId=0;
           function observeComponents(root){
             componentRoots.add(root);
             componentObserver?.observe(root,{childList:true,subtree:true});
@@ -66,28 +105,28 @@ internal sealed partial class PageScript
             componentConnection(el,el.isConnected);
           }
           function visitComponents(root,disconnect=false){
-            const stack=[root];
-            while(stack.length){
-              const el=stack.pop();
-              if(el instanceof Element){
-                if(!disconnect)upgradeElement(el);
-                if(componentInfo.has(el))componentConnection(el,!disconnect&&el.isConnected);
-              }
-              for(let child=el.lastChild;child;child=child.previousSibling)if(child instanceof Element)stack.push(child);
-              const shadow=shadowRoots.get(el);
-              if(shadow)stack.push(shadow);
+            visitComponentTree(idOf(root),disconnect);
+          }
+          function visitComponentTree(root,disconnect){
+            const handles=host.componentCandidates(root);
+            if(!handles)return;
+            for(let i=0;i<handles.length;i++){
+              const el=node(handles[i]);
+              if(!disconnect)upgradeElement(el);
+              if(componentInfo.has(el))componentConnection(el,!disconnect&&el.isConnected);
             }
           }
           function processReactions(records){
-            for(const change of records){
-              if(change.type==='childList'){
-                for(const old of change.removedNodes)visitComponents(old,true);
-                for(const added of change.addedNodes)visitComponents(added);
+            for(let i=0;i<records.length;i++){
+              const change=records[i];
+              if(change[0]==='childList'){
+                for(const old of change[5])visitComponentTree(old,true);
+                for(const added of change[4])visitComponentTree(added,false);
                 continue;
               }
-              const el=change.target,key=change.attributeName,state=componentInfo.get(el);
+              const el=node(change[1]),key=change[2],state=componentInfo.get(el);
               if(!state||state.failed)continue;
-              if(state.definition.observed.includes(key))react(el,'attributeChangedCallback',key,change.oldValue,el.getAttribute(key),null);
+              if(state.definition.observed.includes(key))react(el,'attributeChangedCallback',key,change[3],el.getAttribute(key),null);
               if(state.definition.form){
                 if(key==='disabled'&&state.disabled!==el.disabled){state.disabled=el.disabled;react(el,'formDisabledCallback',el.disabled)}
                 if(key==='form'&&state.form!==ownerForm(el)){state.form=ownerForm(el);react(el,'formAssociatedCallback',state.form)}
@@ -127,10 +166,13 @@ internal sealed partial class PageScript
               definitions.set(name,definition);constructors.set(ctor,definition);
               if(!componentObserver){
                 componentObserver=new MutationObserver(processReactions);
+                componentObserverId=mutationStates.get(componentObserver).id;
                 for(const root of componentRoots)observeComponents(root);
               }
-              for(const root of componentRoots)if(root===doc||root.isConnected)
-                for(const el of root.querySelectorAll(name.includes('.')?'*':name))if(el.localName===name)upgradeElement(el);
+              for(const root of componentRoots)if(root===doc||root.isConnected){
+                const ids=host.componentCandidates(idOf(root),name);
+                if(ids)for(let i=0;i<ids.length;i++)upgradeElement(node(ids[i]));
+              }
               pendingDefinitions.get(name)?.resolve(ctor);pendingDefinitions.delete(name);
             }
             upgrade(root){idOf(root);visitComponents(root)}

@@ -91,7 +91,7 @@ public sealed partial class HtmlDocument
                 _orderedScripts.Dequeue();
                 bool loaded = script.Item.Module ? script.ModuleCompleted && script.ModuleError == null : script.Source != null;
                 if (!script.Item.Module && script.Source != null)
-                    EvaluateParserScript(script.Source, script.Address?.AbsoluteUri ?? "script", script.Item.Element);
+                    EvaluateParserScript(script.Source, script.Address?.AbsoluteUri ?? "script", script.Item.Element, script.Preparation);
                 script.MarkExecuted();
                 _script?.FrameEvent(script.Item.Element, loaded);
                 RefreshScriptLoadCounts();

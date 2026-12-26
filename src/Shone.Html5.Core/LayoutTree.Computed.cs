@@ -313,6 +313,7 @@ internal sealed partial class LayoutTree
             {
                 MarkerType.LowerAlpha => "lower-alpha", MarkerType.UpperAlpha => "upper-alpha",
                 MarkerType.LowerRoman => "lower-roman", MarkerType.UpperRoman => "upper-roman",
+                MarkerType.DisclosureOpen => "disclosure-open", MarkerType.DisclosureClosed => "disclosure-closed",
                 _ => s.Marker.ToString().ToLowerInvariant()
             },
             "text-indent" => Dimension(s.TextIndent, "0px") + (s.Visual?.Get(name) is { } flags ? " " + flags : ""),

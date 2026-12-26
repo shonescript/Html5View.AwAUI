@@ -111,6 +111,15 @@ internal sealed partial class DomTree
 
     internal double SlotVersion(int host) => _slotVersions.GetValueOrDefault(host);
 
+    internal bool HasAssignedChildren(int host)
+    {
+        Distribute();
+        if (_slotsByName.TryGetValue(host, out var slots))
+            foreach (int slot in slots.Values)
+                if (_slotFirst.ContainsKey(slot)) return true;
+        return false;
+    }
+
     private void Distribute()
     {
         if (_dirtyAssignments.Count == 0) return;

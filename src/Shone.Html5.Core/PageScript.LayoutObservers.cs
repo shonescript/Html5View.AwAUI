@@ -30,13 +30,27 @@ internal sealed partial class PageScript
         engine.SetFunction("__page_resizeSample", (ref JsCallContext c) =>
         {
             var r = _sampling!.ResizeContent(c.GetInt32(0), out var border);
+            // Avoid allocating an array and iterator for each unchanged card.
+            int kind = c.GetInt32(1);
+            double width = kind == 1 ? border.Width : kind == 2 ? Math.Floor((double)r.Width * _mediaViewport.Dpr + .5) : r.Width;
+            double height = kind == 1 ? border.Height : kind == 2 ? Math.Floor((double)r.Height * _mediaViewport.Dpr + .5) : r.Height;
+            if (c.GetNumber(2) == width && c.GetNumber(3) == height) return default;
             return c.CreateArray([r.X, r.Y, r.Width, r.Height, border.Width, border.Height]);
         });
         engine.SetFunction("__page_intersectionSample", (ref JsCallContext c) =>
         {
             Span<float> margins = stackalloc float[16];
-            for (int i = 0; i < margins.Length; i++) margins[i] = (float)c.GetNumber(i + 2);
+            if (c.ArgumentCount == 5) margins.Clear();
+            else for (int i = 0; i < margins.Length; i++) margins[i] = (float)c.GetNumber(i + 5);
             bool intersects = _sampling!.Intersection(c.GetInt32(0), c.GetInt32(1), margins, out var t, out var b, out var v);
+            // Threshold intervals are left-closed. An edge contact also
+            // changes isIntersecting, even when both ratios are zero.
+            if (c.GetInt32(2) == (intersects ? 1 : 0))
+            {
+                double area = (double)t.Width * t.Height;
+                double ratio = area > 0 ? Math.Min(1, (double)v.Width * v.Height / area) : intersects ? 1 : 0;
+                if (ratio >= c.GetNumber(3) && ratio < c.GetNumber(4)) return default;
+            }
             return c.CreateArray([intersects, t.X, t.Y, t.Width, t.Height, b.X, b.Y, b.Width, b.Height, v.X, v.Y, v.Width, v.Height]);
         });
     }
@@ -118,7 +132,8 @@ internal sealed partial class PageScript
             const state=layoutState.get(observer), old=state.targets.get(target);
             if(old && old.box===box)return;
             if(!old && layoutTargets>=2048)throw new RangeError('Layout observer target limit exceeded');
-            state.targets.set(target,{id:idOf(target),box,width:0,height:0});
+            const kind=box==='border-box'?1:box==='device-pixel-content-box'?2:0;
+            state.targets.set(target,{id:idOf(target),box,kind,width:0,height:0,hit:-1,low:0,high:2});
             if(!old)layoutTargets++;
             group.add(state);
             watchLayout();
@@ -148,7 +163,9 @@ internal sealed partial class PageScript
             for(const state of resizeObservers){
               const entries=[];
               for(const [target,t] of state.targets){
-                const [x,y,w,h,bw,bh]=host.resizeSample(t.id);
+                const sample=host.resizeSample(t.id,t.kind,t.width,t.height);
+                if(!sample)continue;
+                const [x,y,w,h,bw,bh]=sample;
                 const dw=Math.round(w*dpr),dh=Math.round(h*dpr);
                 const width=t.box==='border-box'?bw:t.box==='content-box'?w:dw;
                 const height=t.box==='border-box'?bh:t.box==='content-box'?h:dh;
@@ -193,7 +210,8 @@ internal sealed partial class PageScript
               if(!thresholds.length)thresholds.push(0);
               thresholds.sort((a,b)=>a-b);
               const parsed=parseRootMargin(rootMargin),scroll=parseRootMargin(scrollMargin);
-              state.thresholds=Object.freeze(thresholds);state.margins=parsed.margins.concat(scroll.margins);state.root=root===null?0:idOf(root);
+              const margins=parsed.margins.concat(scroll.margins);
+              state.thresholds=Object.freeze(thresholds);state.margins=margins.some(n=>n!==0)?margins:null;state.root=root===null?0:idOf(root);
               Object.defineProperty(this,'scrollMargin',{value:scroll.value});
               Object.defineProperties(this,{root:{value:root},thresholds:{value:thresholds},rootMargin:{value:parsed.value}});
             }
@@ -220,12 +238,16 @@ internal sealed partial class PageScript
           function sampleIntersections(time){
             for(const state of intersectionObservers){
               for(const [target,t] of state.targets){
-                const [hit,x,y,w,h,rx,ry,rw,rh,ix,iy,iw,ih]=host.intersectionSample(t.id,state.root,...state.margins);
+                const sample=state.margins?host.intersectionSample(t.id,state.root,t.hit,t.low,t.high,...state.margins)
+                  :host.intersectionSample(t.id,state.root,t.hit,t.low,t.high);
+                if(!sample)continue;
+                const [hit,x,y,w,h,rx,ry,rw,rh,ix,iy,iw,ih]=sample;
                 const ratio=w*h>0?Math.min(1,iw*ih/(w*h)):hit?1:0;
                 let bucket=0;
                 while(bucket<state.thresholds.length&&ratio>=state.thresholds[bucket])bucket++;
-                if(t.bucket===bucket&&t.hit===hit)continue;
-                t.bucket=bucket;t.hit=hit;
+                t.low=state.thresholds[bucket-1]??0;
+                t.high=state.thresholds[bucket]??2;
+                t.hit=hit?1:0;
                 state.entries.push({target,time,isIntersecting:hit,intersectionRatio:ratio,boundingClientRect:observerRect(x,y,w,h),
                   rootBounds:observerRect(rx,ry,rw,rh),intersectionRect:observerRect(ix,iy,iw,ih)});
                 pendingIntersections.add(state);

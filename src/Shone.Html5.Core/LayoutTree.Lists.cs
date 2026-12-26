@@ -6,7 +6,7 @@ using AwAUI.Text;
 
 namespace Shone.Html5;
 
-internal enum MarkerType : byte { None, Disc, Circle, Square, Decimal, LowerAlpha, UpperAlpha, LowerRoman, UpperRoman }
+internal enum MarkerType : byte { None, Disc, Circle, Square, Decimal, LowerAlpha, UpperAlpha, LowerRoman, UpperRoman, DisclosureOpen, DisclosureClosed }
 
 internal sealed partial class LayoutTree
 {
@@ -74,6 +74,8 @@ internal sealed partial class LayoutTree
         if (type == MarkerType.Circle) return "◦";
         if (type == MarkerType.Square) return "▪";
         if (type == MarkerType.None) return "";
+        if (type == MarkerType.DisclosureOpen) return "▼";
+        if (type == MarkerType.DisclosureClosed) return "▶";
         Span<char> buffer = stackalloc char[20];
         if (type is MarkerType.LowerAlpha or MarkerType.UpperAlpha && number > 0)
         {
@@ -142,6 +144,8 @@ internal sealed partial class LayoutTree
         if (!_visibleMarkers.TryGetValue(id, out var layout)) return;
         Flush(dc);
         _paintedBottom = float.PositiveInfinity;
-        layout.Layout.Paint(dc, new Point(rect.Left - layout.Layout.Width - style.FontSize * .4f, rect.Top + style.PaddingTop), new Paint(layout.Ink ?? style.Foreground));
+        float left = _dom.IsPrimarySummary(id) ? rect.Left + style.PaddingLeft - style.FontSize * 1.25f :
+            rect.Left - layout.Layout.Width - style.FontSize * .4f;
+        layout.Layout.Paint(dc, new Point(left, rect.Top + style.PaddingTop), new Paint(layout.Ink ?? style.Foreground));
     }
 }

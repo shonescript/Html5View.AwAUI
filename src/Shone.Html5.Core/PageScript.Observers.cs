@@ -22,6 +22,11 @@ internal sealed partial class PageScript
         BindLayoutObservers(engine);
         engine.SetFunction<JsValue>("__page_mutationFlush", callback => _flushMutations = JsFunction.FromValue(engine, callback));
         engine.SetFunction<bool>("__page_mutationPending", () => MutationsPending);
+        engine.SetFunction("__page_componentCandidates", (ref JsCallContext c) =>
+        {
+            var handles = dom.ComponentCandidates(c.GetInt32(0), c.ArgumentCount > 1 ? c.GetString(1) : null);
+            return handles.Length == 0 ? default : HandleArray(ref c, handles);
+        });
         engine.SetFunction("__page_observe", (ref JsCallContext c) =>
         {
             HashSet<string>? filter = null;
@@ -43,6 +48,8 @@ internal sealed partial class PageScript
         engine.SetFunction("__page_records", (ref JsCallContext c) =>
         {
             var records = dom.Mutations?.Take(c.GetInt32(0), c.GetBoolean(1)) ?? [];
+            if (records.Length == 0) return default;
+            if (c.ArgumentCount > 2 && c.GetBoolean(2)) return true;
             var entries = new JsValue[records.Length];
             for (int i = 0; i < records.Length; i++)
             {
@@ -75,10 +82,12 @@ internal sealed partial class PageScript
     }
 
     private const string ObserverBindings = """
-          const mutationStates=new WeakMap(), activeMutations=new Map();
+          const mutationStates=new WeakMap(), activeMutations=new Map(), slotObservers=new WeakSet();
           let observerSerial=0, mutationQueued=false;
           function recordsFor(id,delivering){
-            return host.records(id,delivering).map(r=>({
+            const batch=host.records(id,delivering);
+            if(!batch)return [];
+            return batch.map(r=>({
               type:r[0],target:node(r[1]),attributeName:r[2],attributeNamespace:r[8],oldValue:r[3],
               addedNodes:collection(doc,false,undefined,r[4]),removedNodes:collection(doc,false,undefined,r[5]),
               previousSibling:node(r[6]),nextSibling:node(r[7])
@@ -89,6 +98,19 @@ internal sealed partial class PageScript
             for(const id of host.mutationBatch()){
               const observer=activeMutations.get(id);
               if(!observer)continue;
+              // Internal slot consumers only need a wake-up. Component reactions
+              // consume stable handles directly, without materializing NodeLists.
+              if(observer===componentObserver){
+                const batch=host.records(id,true);
+                if(batch)processReactions(batch);
+                continue;
+              }
+              if(slotObservers.has(observer)){
+                if(host.records(id,true,true)){
+                  try{mutationStates.get(observer).callback()}catch(error){host.report(error)}
+                }
+                continue;
+              }
               const records=recordsFor(id,true);
               if(records.length){
                 try{mutationStates.get(observer).callback.call(observer,records,observer)}catch(error){host.report(error)}
@@ -98,7 +120,10 @@ internal sealed partial class PageScript
           // Only the journal decides whether a mutation occurred. At the return edge
           // of a DOM write, enqueue one job on Jaunt's existing Promise FIFO.
           function scheduleMutations(){
-            if(componentObserver)processReactions(componentObserver.takeRecords());
+            if(componentObserverId){
+              const batch=host.records(componentObserverId,false);
+              if(batch)processReactions(batch);
+            }
             if(!mutationQueued && host.mutationPending()){
               mutationQueued=true;
               enqueue(notifyMutations);

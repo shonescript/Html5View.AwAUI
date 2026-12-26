@@ -24,6 +24,7 @@ internal static class Program
             .UsePlatformDetect()
             .UseWebView(options => options.CustomBackend = new Win32WebViewBackend())
             .UseGpuRenderer(!args.Contains("--software"))
+            .ConfigureHost(WindowsCanvas.ConfigureHost)
             .UseDefaultTextEngine();
         if (smoke) app.ConfigureHost(DemoApplication.ConfigureSmoke);
         int exitCode = app.Run<DemoApplication>(smoke || webViewSmoke ? [] : args);
@@ -113,8 +114,8 @@ internal sealed class DemoApplication : Application
             var browser = WebViewSmoke?.CreateBrowser() ?? new ShoneBrowser(LegacyPage);
             var main = new Window(new WindowOptions
             {
-                Title = LegacyPage ? "Shone.Html5View  /  G2 动态文档" : "山野手记  /  Shone.Html5View",
-                Size = LegacyPage ? new Size(940, 640) : new Size(980, 720)
+                Title = LegacyPage ? "轻量化渲染引擎 Html5View.AwAUI" : "轻量化浏览器 ShoneBrowser.AwAUI",
+                Size = new Size(1280, 900)
             }) { Content = browser };
             _browser = browser;
             if (WebViewSmoke is { } fixture) main.Opened += opened => _ = fixture.RunAsync(browser, opened);
@@ -135,7 +136,7 @@ internal sealed class DemoApplication : Application
         Advance();
         var window = new Window(new WindowOptions
         {
-            Title = "Shone.Html5View  /  G1 绘制与任务验证",
+            Title = "轻量化渲染引擎 Html5View.AwAUI",
             Size = new Size(1280, 900)
         })
         {

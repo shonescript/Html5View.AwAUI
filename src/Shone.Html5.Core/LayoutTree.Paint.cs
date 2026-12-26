@@ -802,7 +802,7 @@ internal sealed partial class LayoutTree
                 if (_dom.Tag(id) != "fieldset" || !PaintFieldsetBorder(dc, id, rect, s, edges))
                     PaintStyledBorder(dc, rect, s, edges);
             }
-            if (_dom.Tag(id) == "li") PaintMarker(dc, id, rect, s);
+            if (_dom.Tag(id) is "li" or "summary") PaintMarker(dc, id, rect, s);
         }
         var outlineClip = clip;
         if (s.Clip)

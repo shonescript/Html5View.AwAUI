@@ -81,7 +81,9 @@ internal sealed partial class PageScript : IDisposable
             Limits = new JsLimits
             {
                 Timeout = Deadline, MaxInstructions = WorkLimit, MaxStackDepth = 512,
-                MaxPendingJobs = 4096, MaxTrackedBytes = 768L * 1024 * 1024, MaxStringLength = 8 * 1024 * 1024
+                // Jaunt counts cumulative allocations, including objects already
+                // collected between turns. Keep a finite lifetime cap for feeds.
+                MaxPendingJobs = 4096, MaxTrackedBytes = 2L * 1024 * 1024 * 1024, MaxStringLength = 8 * 1024 * 1024
             },
             UnhandledRejection = e => _rejection ??= e.Reason
         });
@@ -355,7 +357,14 @@ internal sealed partial class PageScript : IDisposable
         }
     }
 
-    internal void Evaluate(string source, string? origin = null, int scriptElement = -1)
+    internal static JsScript CompileClassic(string source, string? origin, CancellationToken cancellation = default) =>
+        JsCompiler.CompileScript(source, origin == null ? CompileOptions : new JsCompileOptions
+        {
+            SourceName = origin, Timeout = CompileOptions.Timeout, MaxSourceLength = CompileOptions.MaxSourceLength,
+            MaxNodes = CompileOptions.MaxNodes, MaxNestingDepth = CompileOptions.MaxNestingDepth
+        }, cancellation);
+
+    internal void Evaluate(string source, string? origin = null, int scriptElement = -1, JsScript? prepared = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var engine = Enter();
@@ -364,11 +373,7 @@ internal sealed partial class PageScript : IDisposable
             // A repeated host driver (for example advance()) need not be parsed every frame.
             if (_lastSource != source || _lastScript?.SourceName != (origin ?? CompileOptions.SourceName))
             {
-                _lastScript = JsCompiler.CompileScript(source, origin == null ? CompileOptions : new JsCompileOptions
-                {
-                    SourceName = origin, Timeout = CompileOptions.Timeout, MaxSourceLength = CompileOptions.MaxSourceLength,
-                    MaxNodes = CompileOptions.MaxNodes, MaxNestingDepth = CompileOptions.MaxNestingDepth
-                });
+                _lastScript = prepared ?? CompileClassic(source, origin);
                 _lastSource = source;
             }
             try

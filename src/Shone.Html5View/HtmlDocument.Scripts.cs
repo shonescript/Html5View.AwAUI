@@ -13,6 +13,7 @@ public sealed partial class HtmlDocument
         internal readonly int Element = element;
         internal long Generation;
         internal HtmlHostRequestToken? Token;
+        internal Task<PreparedClassic>? Preparation;
         internal bool ParserContinued;
     }
 
@@ -35,6 +36,7 @@ public sealed partial class HtmlDocument
         internal long Generation;
         internal HtmlHostRequestToken? Token;
         internal string? Source;
+        internal Task<PreparedClassic>? Preparation;
         internal Uri? Address;
         internal ExternalModuleGraph? ModuleGraph;
 
@@ -42,6 +44,7 @@ public sealed partial class HtmlDocument
         {
             Executed = true;
             Source = null;
+            Preparation = null;
             ResponseBytes = null;
             BlobSource = null;
             ModuleGraph = null;
@@ -168,10 +171,19 @@ public sealed partial class HtmlDocument
         }
     }
 
-    private void EvaluateParserScript(string source, string name, int element)
+    private void EvaluateParserScript(string source, string name, int element, Task<PreparedClassic>? preparation = null)
     {
         if (_script is not { } runtime) return;
-        try { runtime.Evaluate(source, name, element); }
+        try
+        {
+            if (preparation is { IsCompletedSuccessfully: true } && preparation.Result is { } prepared &&
+                prepared.Name == name && prepared.Source == source)
+            {
+                if (prepared.Error != null) { ReportTurnError(name, prepared.Error); return; }
+                runtime.Evaluate(source, name, element, prepared.Script);
+            }
+            else runtime.Evaluate(source, name, element);
+        }
         catch (Exception error) when (error is JsCompileException or JsException or JsLimitExceededException or TimeoutException or JsEngineFaultedException)
         {
             ReportTurnError(name, error);
@@ -300,7 +312,7 @@ public sealed partial class HtmlDocument
         // RegisterModuleSource decodes modules on demand, after its cache lookup.
         // Keep only the response snapshot until then, including across suspension.
         scheduled.ResponseBytes = success && scheduled.Item.Module ? response!.Body : null;
-        scheduled.Source = success && !scheduled.Item.Module ? DecodeExternalScript(response!.Body.Span) : null;
+        scheduled.Source = success && !scheduled.Item.Module ? ClassicSource(response!, scheduled.Preparation) : null;
         if (response?.FinalUrl is { } finalUrl) scheduled.Address = finalUrl;
         if (scheduled.Inserted && !scheduled.Async)
         {
@@ -319,7 +331,7 @@ public sealed partial class HtmlDocument
         {
             if (scheduled.Source is { } source)
             {
-                EvaluateParserScript(source, scheduled.Address?.AbsoluteUri ?? $"script[{scheduled.Index + 1}]", scheduled.Item.Element);
+                EvaluateParserScript(source, scheduled.Address?.AbsoluteUri ?? $"script[{scheduled.Index + 1}]", scheduled.Item.Element, scheduled.Preparation);
             }
             scheduled.MarkExecuted();
             _script?.FrameEvent(scheduled.Item.Element, success);
@@ -371,7 +383,7 @@ public sealed partial class HtmlDocument
                     continue;
                 }
                 _deferredScripts.RemoveAt(0);
-                EvaluateParserScript(script.Source!, script.Address?.AbsoluteUri ?? $"script[{script.Index + 1}]", script.Item.Element);
+                EvaluateParserScript(script.Source!, script.Address?.AbsoluteUri ?? $"script[{script.Index + 1}]", script.Item.Element, script.Preparation);
                 script.MarkExecuted();
                 _script?.FrameEvent(script.Item.Element, true);
                 RefreshScriptLoadCounts();
@@ -611,9 +623,9 @@ public sealed partial class HtmlDocument
             withinBudget;
         if (success && response is { } accepted && _script is { } runtime)
         {
-            string source = DecodeExternalScript(accepted.Body.Span);
+            string source = ClassicSource(accepted, pending.Preparation);
             EvaluateParserScript(source, accepted.FinalUrl?.AbsoluteUri ?? _dom.Attribute(pending.Element, "src") ??
-                $"script[{_parserScriptIndex + 1}]", pending.Element);
+                $"script[{_parserScriptIndex + 1}]", pending.Element, pending.Preparation);
         }
         _script?.FrameEvent(pending.Element, success);
         FinishPendingParserScript(pending, generation);
@@ -636,6 +648,7 @@ public sealed partial class HtmlDocument
             HtmlHostRequestToken? previous = pending.Token;
             pending.Token = null;
             pending.Generation = ++_externalScriptGeneration;
+            pending.Preparation = null;
             if (previous != null) CancelHostRequest(previous);
             StartPendingParserScript();
             return;
@@ -650,6 +663,7 @@ public sealed partial class HtmlDocument
             scheduled.Attempted = false;
             scheduled.Completed = false;
             scheduled.Source = null;
+            scheduled.Preparation = null;
             scheduled.ResponseBytes = null;
             scheduled.ModuleGraph = null;
             scheduled.ModuleStarted = false;
@@ -685,6 +699,7 @@ public sealed partial class HtmlDocument
 
     private void SuspendParserScriptRequest()
     {
+        CancelPreparations();
         if (_pendingParserScript is { } pending)
         {
             var token = pending.Token;

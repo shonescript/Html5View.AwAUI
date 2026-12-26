@@ -243,8 +243,8 @@ internal sealed partial class LayoutTree
         }
         if (descend)
         {
-            StateChanged(left);
-            StateChanged(right);
+            StateChanged(left, branch: true);
+            StateChanged(right, branch: true);
         }
 
         int Visit(int node)

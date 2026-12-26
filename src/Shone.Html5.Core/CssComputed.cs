@@ -107,6 +107,9 @@ internal sealed partial class CssCascade
             "i" => MarkerType.LowerRoman, "I" => MarkerType.UpperRoman, "1" => MarkerType.Decimal,
             "circle" => MarkerType.Circle, "square" => MarkerType.Square, "disc" => MarkerType.Disc,
             _ when tag == "ol" => MarkerType.Decimal,
+            _ when tag == "summary" && !pseudo && _dom.IsPrimarySummary(_element) =>
+                values[(int)Property.Display].Rank != 0 ? MarkerType.None :
+                _dom.Attribute(_dom.Parent(_element), "open") == null ? MarkerType.DisclosureClosed : MarkerType.DisclosureOpen,
             _ when tag is "ul" or "menu" => listDepth switch { 0 => MarkerType.Disc, 1 => MarkerType.Circle, _ => MarkerType.Square },
             _ => parent.Marker
         };

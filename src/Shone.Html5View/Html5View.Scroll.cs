@@ -139,6 +139,7 @@ public sealed partial class Html5View
 
     private void DrawBands(DrawingSurfacePaintContext frame)
     {
+        using var canvas = CanvasImageBatch.Enter(Root?.Host);
         var dc = frame.DrawingContext;
         dc.Save();
         try

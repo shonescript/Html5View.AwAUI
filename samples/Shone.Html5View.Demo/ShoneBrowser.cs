@@ -43,10 +43,10 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
 
     protected override NodeList BuildToolbarActions() =>
     [
-        new Button("Demo1") { Id = "demo-page", OnClick = _ => ShowDemo(true) },
-        new Button("Demo2") { Id = "g3-demo-page", OnClick = _ => ShowDemo(false) },
-        new Button("Demo3") { Id = "start-page", OnClick =  _ => ShowPage(StartHtml, "demo:StartPage") },
-        new Button("DocNode") { Id = "docnode-page", OnClick = _ => ShowPage(DocNodeSource, "demo:DocNode") }
+        new Button("html1") { Id = "g3-demo-page", OnClick = _ => ShowDemo(false) },
+        new Button("html2") { Id = "start-page", OnClick =  _ => ShowPage(StartHtml, "demo:StartPage") },
+        new Button("html3") { Id = "demo-page", OnClick = _ => ShowDemo(true) },
+        new Button("docnode") { Id = "docnode-page", OnClick = _ => ShowPage(DocNodeSource, "demo:DocNode") }
     ];
 
     protected override void OnNavigationStarting()

@@ -23,16 +23,21 @@ internal sealed partial class LayoutTree
 
     private void InvalidateHostContexts(int id)
     {
-        foreach (int host in _hostContexts)
+        if (_hostContexts.Count != 0) _contextChanges.Add(id);
+    }
+
+    private void FlushHostContexts()
+    {
+        if (!_all) foreach (int host in _hostContexts)
         {
             for (int n = host; n > 0; n = _dom.SelectorParent(n))
             {
-                if (n != id) continue;
-                _style.Add(host);
-                _subtrees.Add(host);
+                if (!_contextChanges.Contains(n)) continue;
+                InvalidateShadowSelectors(_dom.ShadowRootOf(host));
                 break;
             }
         }
+        _contextChanges.Clear();
     }
 
     private void InvalidateOrdinals(int id)
@@ -40,16 +45,19 @@ internal sealed partial class LayoutTree
         if (!_css.UsesFilteredOrdinals) return;
         int parent = _dom.FlatParent(id);
         if (parent < 0) return;
-        _style.Add(parent);
-        _subtrees.Add(parent);
+        InvalidateSelectors(parent);
     }
 
-    private void InvalidateRelations(int id)
+    private void InvalidateRelations(int id, bool branch = false)
     {
         if (!_css.Relational) return;
+        // RelativeMatch walks DOM children, so a document :has() cannot
+        // observe mutations in a shadow tree. Pointer/focus changes can
+        // additionally toggle :hover or :focus-within on the host itself.
+        if (!branch && _dom.ShadowScope(id) >= 0) return;
         // :has() can only affect the changed node's ancestor chain, plus
         // preceding siblings when a relative selector begins with + or ~.
-        for (int n = id; n > 0; n = _dom.FlatParent(n))
+        for (int n = id; n > 0; n = branch ? _dom.FlatParent(n) : _dom.Parent(n))
         {
             Visit(n);
             if (!_css.RelationalSiblings) continue;
@@ -63,7 +71,7 @@ internal sealed partial class LayoutTree
             _style.Add(candidate);
             if (_css.RelationalDescendants)
             {
-                _subtrees.Add(candidate);
+                InvalidateSelectors(candidate);
                 InvalidateFollowing(candidate);
             }
             InvalidateOrdinals(candidate);
