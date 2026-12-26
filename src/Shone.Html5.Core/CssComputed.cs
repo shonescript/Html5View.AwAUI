@@ -34,7 +34,11 @@ internal sealed partial class CssCascade
             "tr" => BoxDisplay.Row, "th" or "td" => BoxDisplay.Cell,
             _ => BoxDisplay.Inline
         };
-        if (hidden || tag == "noscript" && _dom.Scripting) display = BoxDisplay.None;
+        // A hidden outer SVG (often a symbol sheet) must not reserve the
+        // default replaced-element rectangle. Author CSS still takes priority.
+        if (hidden || tag == "noscript" && _dom.Scripting || !pseudo && tag == "svg" &&
+            string.Equals(_dom.Attribute(_element, "display")?.Trim(), "none", StringComparison.OrdinalIgnoreCase))
+            display = BoxDisplay.None;
         display = (BoxDisplay)Scalar(values, Property.Display, (int)display, (int)parent.Display, (int)BoxDisplay.Inline);
         bool openPopover = !pseudo && _dom.PopoverOpen(_element);
         if (!pseudo && _element >= 0 && _dom.Attribute(_element, "popover") != null && !openPopover &&
@@ -212,10 +216,10 @@ internal sealed partial class CssCascade
             rotate.Rank == 0 ? CssTransform.Identity : TransformValue(rotate, CssTransform.Identity),
             translate.Rank == 0 ? CssTransform.Identity : TransformValue(translate, CssTransform.Identity));
         var matrix = scaleValue.Rank == 0 && rotate.Rank == 0 && translate.Rank == 0 ? channels.Matrix : channels.Compose();
-        bool magnified = false;
+        float cssZoom = 1;
         if (options?.Get("zoom") is { } zoom && ScaleNumber(zoom, out var factor) && factor is > 0 and not 1)
         {
-            magnified = true;
+            cssZoom = factor;
             matrix = matrix.Then(new CssTransform(System.Numerics.Matrix3x2.CreateScale(factor),default,default));
         }
         FlowStyle? flow = _mayHaveFlow ? Flow(values, parent.Flow, font) : null;
@@ -370,7 +374,8 @@ internal sealed partial class CssCascade
                 ? SnapBorder(Scalar(values, Property.OutlineWidth, 3, parent.OutlineWidth, 3, font)) : 0,
             ImportantOpacity = (values[(int)Property.Opacity].Rank & Important) != 0,
             ImportantTransform = (transform.Rank & Important) != 0,
-            HasTransform = magnified || (transform.Unit == Unit.Inherit ? parent.HasTransform : transform.Rank != 0 && transform.Unit != Unit.Initial) ||
+            CssZoom = cssZoom,
+            HasTransform = cssZoom != 1 || (transform.Unit == Unit.Inherit ? parent.HasTransform : transform.Rank != 0 && transform.Unit != Unit.Initial) ||
                 scaleValue.Rank != 0 && scaleValue.Unit != Unit.Initial || rotate.Rank != 0 && rotate.Unit != Unit.Initial || translate.Rank != 0 && translate.Unit != Unit.Initial,
             Opacity = Scalar(values, Property.Opacity, 1, parent.Opacity, 1),
             Transform = matrix,

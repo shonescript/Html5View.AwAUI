@@ -67,7 +67,7 @@ internal sealed partial class LayoutTree
                 // of an overflow-visible child. Propagate layout extents, not
                 // paint outsets (shadows and outlines never add scroll range).
                 float extent = child.Style.OverflowY == OverflowMode.Visible ? MeasuredScrollExtent(child) : child.Local.Height;
-                flow.ScrollBottom = Math.Max(flow.ScrollBottom, flow.Top(slot) + child.Local.Top + extent +
+                flow.ScrollBottom = Math.Max(flow.ScrollBottom, flow.Top(slot) + child.Local.Top + extent * child.Style.CssZoom +
                     child.Style.TranslateY + child.Style.TranslateYFraction * child.Local.Height);
             }
             flow.Index(i, range.Top, range.Bottom);
@@ -123,10 +123,10 @@ internal sealed partial class LayoutTree
                 ChargeFlow();
                 int child = n;
                 n = _dom.FlatNext(n);
-                // A float inside a plain inline link participates in the
-                // surrounding float context. Treating it as a placeholder
-                // instead creates a full line before the next sibling float.
-                if (_boxes[child].FloatPath && SingleInlineFloat(child) is > 0 and var nested)
+                // A plain inline wrapper around a single out-of-flow box
+                // contributes no line of its own. Place the child directly
+                // when this block owns its float or absolute positioning.
+                if (SingleOutOfFlowChild(child, containing) is > 0 and var nested)
                 {
                     ref var wrapper = ref _boxes[child];
                     wrapper.Owner = id;
@@ -168,8 +168,7 @@ internal sealed partial class LayoutTree
                 }
                 if (s.Display < BoxDisplay.Block)
                 {
-                    while (n >= 0 && _boxes[n].Style.Display < BoxDisplay.Block &&
-                        (!_boxes[n].FloatPath || SingleInlineFloat(n) < 0))
+                    while (n >= 0 && _boxes[n].Style.Display < BoxDisplay.Block && SingleOutOfFlowChild(n, containing) < 0)
                         n = _dom.FlatNext(n);
                     int before = flow.Rows.Count;
                     InlineAroundFloats(id, child, n, flow, floats, ref y, height, columns, n < 0 ? generated : (byte)(generated & 1));
@@ -258,9 +257,10 @@ internal sealed partial class LayoutTree
         finally { _flowDepth--; }
     }
 
-    private int SingleInlineFloat(int id)
+    private int SingleOutOfFlowChild(int id, bool containing)
     {
         ref readonly var wrapper = ref _boxes[id];
+        if (!wrapper.FloatPath && !(containing && wrapper.AbsolutePath)) return -1;
         ref readonly var s = ref wrapper.Style;
         if (s.Display != BoxDisplay.Inline || wrapper.GeneratedText != 0 || PositionedContainer(s) ||
             s.Clip || s.ClipPath != null || s.Mask != null || s.MaskStack != null || s.Invisible ||
@@ -277,7 +277,8 @@ internal sealed partial class LayoutTree
             ref readonly var style = ref _boxes[child].Style;
             if (style.Display == BoxDisplay.None ||
                 _dom.Tag(child) == "#text" && OnlyCollapsible(_dom.TextContent(child), s.WhiteSpace)) continue;
-            if (found >= 0 || !Floating(style)) return -1;
+            if (found >= 0 || !Floating(style) && !(containing && Position(style) == BoxPosition.Absolute &&
+                style.Flow!.FixedOwner < 0)) return -1;
             found = child;
         }
         return found;

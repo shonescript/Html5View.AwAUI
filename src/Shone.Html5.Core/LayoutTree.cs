@@ -944,8 +944,19 @@ internal sealed partial class LayoutTree
         if (!port && (box.Style.Fixed || box.Style.Display == BoxDisplay.None)) return origin;
         float left = port ? 0 : origin + box.Local.X + box.Style.TranslateX + box.Style.TranslateXFraction * box.Local.Width;
         float right = left + box.Local.Width;
+        if ((port || !box.Style.Clip) && box.Flow is { } flow)
+        {
+            for (int i = 0; i < flow.Rows.Count; i++)
+            {
+                var row = flow.Rows[i];
+                float offset = left + box.Style.PaddingLeft + flow.Left(i);
+                if (row.Inline == null) right = Math.Max(right, RightEdge(row.Node, offset));
+                else foreach (int child in row.Inline.Objects) right = Math.Max(right, RightEdge(child, offset));
+            }
+        }
         if (!port && box.Style.MatrixRequired)
         {
+            if (box.Style.CssZoom != 1) right = left + (right - left) * box.Style.CssZoom;
             var local = new Rect(left, 0, box.Local.Width, box.Local.Height);
             right = Math.Max(right, local.TransformBounds(BoxMatrix(box.Style, local)).Right);
             if (box.Style.Motion?.Path != null && box.Owner != id)
@@ -954,14 +965,6 @@ internal sealed partial class LayoutTree
                 var reference = new Rect(origin - owner.Style.PaddingLeft, 0, owner.Local.Width, owner.Local.Height);
                 right = Math.Max(right, local.TransformBounds(BoxMatrix(box.Style, local) * PathMatrix(box.Style, local, reference, owner.Style.Radius)).Right);
             }
-        }
-        if (!port && box.Style.Clip || box.Flow is not { } flow) return right;
-        for (int i = 0; i < flow.Rows.Count; i++)
-        {
-            var row = flow.Rows[i];
-            float offset = left + box.Style.PaddingLeft + flow.Left(i);
-            if (row.Inline == null) right = Math.Max(right, RightEdge(row.Node, offset));
-            else foreach (int child in row.Inline.Objects) right = Math.Max(right, RightEdge(child, offset));
         }
         return right;
     }
@@ -990,7 +993,7 @@ internal sealed partial class LayoutTree
         Scrolled?.Invoke(0);
     }
 
-    private static float OuterHeight(in Box b) => Math.Max(0, b.Local.Height + b.Style.MarginTop + AfterMargin(b) +
+    private static float OuterHeight(in Box b) => Math.Max(0, b.Local.Height * b.Style.CssZoom + b.Style.MarginTop + AfterMargin(b) +
         (b.Flow is TableFlow table ? table.CaptionHeight : 0));
     private static float TransformOverflow(in Box b)
     {
@@ -1126,13 +1129,20 @@ internal sealed partial class LayoutTree
         box.IndefiniteHeightBasis = indefinite;
         box.GridConstraint = constraint;
         _layouts++;
+        box.Available = available;
+        box.AvailableHeight = availableHeight;
+        // The viewport constrains the scaled document. Resolve its root
+        // blocks and their percentage descendants in unscaled CSS pixels.
+        if ((id == _html || id == _body) && constraint == GridConstraint.None && box.Style.CssZoom is > 0 and not 1)
+        {
+            available = Math.Min(16_777_216, available / box.Style.CssZoom);
+            availableHeight = Math.Min(16_777_216, availableHeight / box.Style.CssZoom);
+        }
         if (box.Style.Flow?.Edges is { } edges && constraint is not (GridConstraint.FlexWidth or GridConstraint.FlexSize or GridConstraint.FlexNatural))
             box.Style = edges.Resolve(box.Style, available);
         var s = box.Style;
         box.Measured = true;
         box.Dirty = false;
-        box.Available = available;
-        box.AvailableHeight = availableHeight;
         float px = s.PaddingLeft + s.PaddingRight, py = s.PaddingTop + s.PaddingBottom;
         float? width = s.WidthSize.Resolve(available), height = BlockLimit(s.HeightSize, indefinite).Resolve(availableHeight);
         if (constraint is GridConstraint.FlexWidth or GridConstraint.FlexSize or GridConstraint.FlexNatural)

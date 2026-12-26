@@ -22,6 +22,8 @@ public sealed partial class HtmlDocument
     private readonly HashSet<int> _lazyFrames = [];
     private long _frameVisibility = -1;
     private bool _sandboxForms;
+    private bool _opaqueFrameOrigin;
+    private string _ancestorOrigins = "";
     private int _depth;
     private readonly int _frameRoot;
     private readonly HtmlDocument? _frameParent;
@@ -237,6 +239,10 @@ public sealed partial class HtmlDocument
             child._allowExternalFrames=_allowExternalFrames;
         }
         child._depth=_depth+1;
+        // Snapshot origins, nearest first. Referrers can be omitted or contain
+        // a path and must not be used to construct this list.
+        var origin = _opaqueFrameOrigin ? "null" : _address?.GetLeftPart(UriPartial.Authority) ?? "null";
+        child._ancestorOrigins = _ancestorOrigins.Length == 0 ? origin : origin + "\n" + _ancestorOrigins;
         child._budget=_budget;
         child._isOnline=_isOnline;
         child.ScriptError += (source, error) =>
@@ -262,6 +268,7 @@ public sealed partial class HtmlDocument
         child._sandboxForms |= !Allows("allow-forms");
         if (!Allows("allow-same-origin"))
         {
+            child._opaqueFrameOrigin = true;
             child._cookiesEnabled = false;
             child._allowCrossOriginRequests = false;
         }

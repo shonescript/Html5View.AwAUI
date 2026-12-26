@@ -323,6 +323,7 @@ public sealed partial class HtmlDocument
             "base" => StyleBase()?.AbsoluteUri ?? _address?.AbsoluteUri ?? "about:blank",
             "domain" => _address?.Host ?? "",
             "origin" => _address?.GetLeftPart(UriPartial.Authority) ?? "null",
+            "ancestor-origins" => _ancestorOrigins,
             "secure" => IsPotentiallyTrustworthy(_address) ? "true" : "false",
             "online" => _isOnline ? "true" : "false",
             "cores" => Math.Max(1, Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture),

@@ -206,7 +206,9 @@ public sealed partial class HtmlDocument
         if (response != null) _styleBytes += response.Body.Length;
         if (_disposed || _styleTransfers.GetValueOrDefault(target) != transfer) return;
         _styleTransfers.Remove(target);
-        if (response is { StatusCode: >= 200 and < 300, Body.Length: <= 524288 } && _styleBytes <= 2097152 &&
+        // A single bundled sheet can legitimately account for most of the
+        // document's CSS. Charge it against the same bounded aggregate budget.
+        if (response is { StatusCode: >= 200 and < 300 } && _styleBytes <= 2_097_152 &&
             response.Headers.All(h => !h.Name.Equals("content-type", StringComparison.OrdinalIgnoreCase) ||
                 h.Value.Split(';', 2)[0].Trim().Equals("text/css", StringComparison.OrdinalIgnoreCase)))
         {

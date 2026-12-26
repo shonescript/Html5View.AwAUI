@@ -168,6 +168,7 @@ internal readonly record struct BoxStyle
     internal bool ImportantOpacity { get; init; }
     internal bool ImportantTransform { get; init; }
     internal bool HasTransform { get; init; }
+    internal float CssZoom { get; init; } = 1;
     internal float Opacity { get; init; } = 1;
     internal CssTransform Transform { get; init; } = CssTransform.Identity;
     internal ObjectPlacement TransformOrigin { get; init; } = ObjectPlacement.Center;

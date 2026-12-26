@@ -89,7 +89,7 @@ internal sealed partial class LayoutTree
             if (Position(style) != BoxPosition.Absolute)
                 extent = Math.Max(extent, height + style.MarginBottom);
             float translate = style.TranslateY + style.TranslateYFraction * height;
-            bottom = Math.Max(bottom, child.Local.Top + extent + Math.Max(0, translate));
+            bottom = Math.Max(bottom, child.Local.Top + extent * style.CssZoom + Math.Max(0, translate));
         }
         return bottom;
     }

@@ -96,7 +96,21 @@ internal sealed partial class PageScript
               this.newURL=semanticString(options.newURL??'');
             }
           }
+          class DOMStringList {
+            constructor(){throw new TypeError('Illegal constructor')}
+            item(index){const i=index>>>0;return i<this.length?this[i]:null}
+            contains(value){return Array.prototype.includes.call(this,semanticString(value))}
+            [Symbol.iterator](){return Array.prototype.values.call(this)}
+            get [Symbol.toStringTag](){return 'DOMStringList'}
+          }
+          const ancestorOrigins=Object.create(DOMStringList.prototype);
+          {
+            const raw=host.environment('ancestor-origins'),origins=raw?raw.split('\n'):[];
+            Object.defineProperty(ancestorOrigins,'length',{value:origins.length});
+            for(let i=0;i<origins.length;i++)Object.defineProperty(ancestorOrigins,i,{value:origins[i],enumerable:true});
+          }
           class Location {
+            get ancestorOrigins(){return ancestorOrigins}
             get href(){return host.environment('href')}
             get origin(){return host.environment('origin')}
             get hostname(){return host.environment('domain')}
@@ -226,7 +240,7 @@ internal sealed partial class PageScript
           const currentLocation=new Location();
           Object.defineProperty(globalThis,'location',{enumerable:true,get(){return currentLocation},
             set(value){currentLocation.assign(value)}});
-          Object.assign(globalThis,{HashChangeEvent,Location,History,history:new History(),
+          Object.assign(globalThis,{HashChangeEvent,Location,DOMStringList,History,history:new History(),
             open(url='',target='_blank'){
               url=semanticString(url);target=semanticString(target);
               const context=target.toLowerCase();

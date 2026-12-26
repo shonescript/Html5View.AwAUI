@@ -151,6 +151,10 @@ internal sealed partial class LayoutTree
         var origin = style.TransformOrigin;
         var pivot = new Vector2(rect.X + origin.X + rect.Width * origin.Fx, rect.Y + origin.Y + rect.Height * origin.Fy);
         m.Translation += pivot - Vector2.TransformNormal(pivot, m);
+        // CSS zoom scales the local coordinate space from the block start.
+        // Only the author's transform is relative to transform-origin.
+        if (style.CssZoom is > 0 and not 1)
+            m.Translation += (style.CssZoom - 1) * (pivot - new Vector2(rect.X, rect.Y));
         return m;
     }
 
