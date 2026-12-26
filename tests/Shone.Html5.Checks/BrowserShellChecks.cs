@@ -250,7 +250,7 @@ internal static class BrowserShellChecks
             Check(viewer.UsesWebView && viewer.WebViewController.State == WebViewState.Ready,
                 "WebView attaches and initializes");
             var initialInstance = backend.Instances[^1];
-            Check(initialInstance.LoadedHtml.Any(page => page.Html == DemoPage.Content),
+            Check(initialInstance.LoadedHtml.Any(page => page.Html == DemoPage1.Content),
                 "switch loads current local HTML into WebView");
             var webViewElement = Find(host.Root.RootElement, "browser-webview") as NativeViewHostElement
                 ?? throw new InvalidOperationException("Missing browser WebView native host.");

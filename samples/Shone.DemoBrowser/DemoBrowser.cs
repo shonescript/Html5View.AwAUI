@@ -12,7 +12,7 @@ public sealed class DemoBrowser : WebBrowser
     }
 
     private void ShowDemo(bool legacy) =>
-    ShowPage(legacy ? DemoPage3.Content : DemoPage.Content, legacy ? "demo:DemoPage3" : "demo:DemoPage1");
+    ShowPage(legacy ? DemoPage3.Content : DemoPage1.Content, legacy ? "demo:DemoPage3" : "demo:DemoPage1");
 
     protected override NodeList BuildToolbarActions() =>
     [

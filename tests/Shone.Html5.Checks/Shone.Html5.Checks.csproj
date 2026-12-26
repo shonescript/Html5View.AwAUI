@@ -6,7 +6,7 @@
     <Compile Include="../Shared/FrameCheck.cs" Link="FrameCheck.cs" />
     <Compile Include="../Shared/G2Fixture.cs" Link="G2Fixture.cs" />
     <Compile Include="../Shared/G3*.cs" />
-    <Compile Include="../../samples/Shone.DemoBrowser/G3DemoPage.cs" Link="G3DemoPage.cs" />
+    <Compile Include="../../samples/Shone.DemoBrowser/DemoPage1.cs" Link="DemoPage1.cs" />
     <Compile Include="../Shared/G4*.cs" />
     <Compile Include="../../samples/Shone.DemoBrowser/DemoBrowser.cs" Link="DemoBrowser.cs" />
     <Compile Include="../../samples/Shone.DemoBrowser/DemoPage.cs" Link="DemoPage.cs" />

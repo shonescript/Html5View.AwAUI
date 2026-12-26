@@ -5,7 +5,7 @@ using AwAUI.Imaging;
 namespace Shone.Html5;
 
 // All graphics, observations and script are local to this page. No host navigation or asset loader.
-internal static class DemoPage
+internal static class DemoPage1
 {
     private static string Stamp()
     {
