@@ -2,12 +2,23 @@ using System.Globalization;
 
 namespace Shone.Html5;
 
-internal enum GridUnit : byte { Auto, Px, Em, Fraction, Fr, MinContent, MaxContent }
+internal enum GridUnit : byte { Auto, Px, Em, Fraction, Fr, MinContent, MaxContent, MinFraction, MaxFraction }
 internal enum GridAlign : byte { Normal, Start, End, Center, Stretch, SpaceBetween, SpaceAround, SpaceEvenly, Baseline, Auto, FlexStart, FlexEnd }
-internal readonly record struct GridBreadth(GridUnit Unit, float Value = 0)
+internal readonly record struct GridBreadth(GridUnit Unit, float Value = 0, float Limit = 0)
 {
     internal GridBreadth Pixels(float em) => Unit == GridUnit.Em ? new(GridUnit.Px, Value * em) : this;
-    internal bool Fixed => Unit is GridUnit.Px or GridUnit.Em or GridUnit.Fraction;
+    internal bool Relative => Unit is GridUnit.Fraction or GridUnit.MinFraction or GridUnit.MaxFraction;
+    internal bool Fixed => Unit is GridUnit.Px or GridUnit.Em || Relative;
+
+    internal float Resolve(float em, float size) => Unit switch
+    {
+        GridUnit.Px => Value,
+        GridUnit.Em => Value * em,
+        GridUnit.Fraction => Value * size,
+        GridUnit.MinFraction => Math.Min(Value * size, Limit),
+        GridUnit.MaxFraction => Math.Max(Value * size, Limit),
+        _ => 0
+    };
 
     internal static bool Parse(ReadOnlySpan<char> text, out GridBreadth result)
     {
@@ -240,7 +251,7 @@ internal sealed class GridTemplate : IEquatable<GridTemplate>
                 double cost = 0;
                 foreach (var track in group.Tracks)
                 {
-                    float min = Definite(track.Min, em, size), max = Definite(track.Max, em, size);
+                    float min = track.Min.Resolve(em, size), max = track.Max.Resolve(em, size);
                     cost += Math.Max(group.Count < 0 ? 1 : 0, Math.Max(min, max)) + (double)gap;
                 }
                 if (group.Count < 0) pattern = cost;
@@ -255,11 +266,6 @@ internal sealed class GridTemplate : IEquatable<GridTemplate>
             for (int i = 0; i < count; i++)
                 foreach (var track in group.Tracks) destination.Add(track.Pixels(em));
         }
-
-        static float Definite(GridBreadth breadth, float em, float size) => breadth.Unit switch
-        {
-            GridUnit.Px => breadth.Value, GridUnit.Em => breadth.Value * em, GridUnit.Fraction => breadth.Value * size, _ => 0
-        };
     }
 
     internal static GridTemplate? Parse(string text)
@@ -389,9 +395,9 @@ internal sealed class GridTemplate : IEquatable<GridTemplate>
         if (body.StartsWith("minmax(", StringComparison.OrdinalIgnoreCase))
         {
             if (!Function(ref body, 7, out var args)) return false;
-            int comma = args.IndexOf(',');
-            if (comma <= 0 || !GridBreadth.Parse(args[..comma].Trim(), out var min) || min.Unit == GridUnit.Fr ||
-                !GridBreadth.Parse(args[(comma + 1)..].Trim(), out var max)) return false;
+            int comma = CssCascade.FindTopLevel(args, ",");
+            if (comma == 0 || comma == args.Length || !TrackBreadth(args[..comma].Trim(), out var min) ||
+                min.Unit == GridUnit.Fr || !TrackBreadth(args[(comma + 1)..].Trim(), out var max)) return false;
             track = new(min, max);
             return true;
         }
@@ -400,6 +406,29 @@ internal sealed class GridTemplate : IEquatable<GridTemplate>
         if (!GridBreadth.Parse(body[..end], out var size)) return false;
         track = new(size.Unit == GridUnit.Fr ? default : size, size);
         body = body[end..].TrimStart();
+        return true;
+    }
+
+    // Responsive auto-repeat tracks commonly cap their minimum at 100% of
+    // the grid. Keep the percentage until the axis gets a definite size.
+    private static bool TrackBreadth(ReadOnlySpan<char> text, out GridBreadth value)
+    {
+        bool min = text.StartsWith("min(", StringComparison.OrdinalIgnoreCase);
+        if (!min && !text.StartsWith("max(", StringComparison.OrdinalIgnoreCase))
+            return GridBreadth.Parse(text, out value);
+        value = default;
+        if (!Function(ref text, 4, out var args) || !text.IsEmpty) return false;
+        int comma = args.IndexOf(',');
+        if (comma <= 0 || !GridBreadth.Parse(args[..comma].Trim(), out var a) ||
+            !GridBreadth.Parse(args[(comma + 1)..].Trim(), out var b) || !a.Fixed || !b.Fixed) return false;
+        if (a.Unit == b.Unit)
+        {
+            value = new(a.Unit, min ? Math.Min(a.Value, b.Value) : Math.Max(a.Value, b.Value));
+            return true;
+        }
+        if (b.Unit == GridUnit.Fraction) (a, b) = (b, a);
+        if (a.Unit != GridUnit.Fraction || b.Unit != GridUnit.Px) return false;
+        value = new(min ? GridUnit.MinFraction : GridUnit.MaxFraction, a.Value, b.Value);
         return true;
     }
 

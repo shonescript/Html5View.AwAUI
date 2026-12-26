@@ -8,6 +8,7 @@ namespace Shone.Html5;
 internal sealed class GridFlow : IndexedFlow
 {
     internal bool Independent;
+    internal bool OnlyPositionedItems;
     internal float[] ColumnSizes = [], RowSizes = [];
 
     internal void CaptureTracks(GridAxis x, int columns, GridAxis y, int rows)

@@ -18,6 +18,7 @@ internal sealed partial class SvgImage : PageSvg
     private readonly Size intrinsicSize;
     private readonly Size aspectRatioSize;
     private readonly bool hasIntrinsicDimensions;
+    private bool _inlineUserSpace;
 
     private SvgImage(SvgDocument drawing, Size? intrinsicSize = null, Size? aspectRatioSize = null, bool hasIntrinsicDimensions = true)
     {
@@ -118,7 +119,7 @@ internal sealed partial class SvgImage : PageSvg
         if (_recording == null || _size != size || (_layers != null || drawing.UsesCurrentColor) && _options?.CurrentColor != currentColor)
         {
             _size = size;
-            _options = new SvgRenderOptions { CurrentColor = currentColor };
+            _options = new SvgRenderOptions { CurrentColor = currentColor, ClipToViewport = !_inlineUserSpace };
             using var local = new DrawingContext();
             Record(local, new Rect(0, 0, size.Width, size.Height));
             _recording = local.Finish();
@@ -133,20 +134,30 @@ internal sealed partial class SvgImage : PageSvg
 
     private void Record(DrawingContext dc, Rect bounds)
     {
-        if (_layers == null) { drawing.Draw(dc, bounds, _options); return; }
+        // Without a viewBox each unit in an inline SVG is one CSS pixel.
+        // The parser's intrinsic fallback (often 300x150) is not a viewBox
+        // to fit into the element. Clip to its actual layout viewport.
+        var destination = _inlineUserSpace ? drawing.ViewBox : bounds;
+        if (_layers == null && !_inlineUserSpace) { drawing.Draw(dc, bounds, _options); return; }
         dc.Save();
         dc.ClipRect(bounds);
+        if (_layers == null)
+        {
+            drawing.Draw(dc, destination, _options);
+            dc.Restore();
+            return;
+        }
         foreach (var (art, effect, content) in _layers)
         {
             if (effect != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, null, effect));
             if (content != null)
             {
                 dc.Save();
-                dc.Transform(drawing.PreserveAspectRatio.GetTransform(drawing.ViewBox, bounds));
+                dc.Transform(drawing.PreserveAspectRatio.GetTransform(drawing.ViewBox, destination));
                 dc.DrawDisplayList(content);
                 dc.Restore();
             }
-            else art!.Draw(dc, bounds, _options);
+            else art!.Draw(dc, destination, _options);
             if (effect != null) dc.PopLayer();
         }
         dc.Restore();
@@ -166,7 +177,7 @@ internal sealed partial class SvgImage : PageSvg
         if (!Write(root, 1) || !SvgDocument.TryParse(xml.ToString(), out var drawing, out _, limits) ||
             drawing!.Diagnostics.Any(d => d.Code is not (SvgDiagnosticCode.MissingReference or SvgDiagnosticCode.UnsupportedFeature)) ||
             drawing.IntrinsicSize.Width > 1_000_000 || drawing.IntrinsicSize.Height > 1_000_000) return null;
-        var image = new SvgImage(drawing) { _missing = missing };
+        var image = new SvgImage(drawing) { _missing = missing, _inlineUserSpace = !drawing.HasViewBox };
         if (slices != null)
         {
             // Retain document order and isolate the filter to the affected root child.

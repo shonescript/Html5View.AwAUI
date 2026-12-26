@@ -151,8 +151,10 @@ internal sealed partial class CssCascade
         Span<float> numbers = stackalloc float[16];
         for (int count = 0; !text.IsEmpty; count++)
         {
-            int open = text.IndexOf('('), close = text.IndexOf(')');
-            if (count >= 32 || open <= 0 || close <= open) return false;
+            int open = text.IndexOf('(');
+            if (count >= 32 || open <= 0) return false;
+            int close = open + 1 + FindTopLevel(text[(open + 1)..], ")");
+            if (close == text.Length) return false;
             var function = text[..open];
             var args = text[(open + 1)..close].Trim();
             text = text[(close + 1)..].TrimStart();
@@ -172,7 +174,7 @@ internal sealed partial class CssCascade
                         numbers[12], numbers[13], numbers[14], numbers[15])).Then(value);
                     continue;
                 case "perspective" or "translatez":
-                    if (n != 1 || a.EndsWith("%") || !Displacement(a, out float distance, out _) ||
+                    if (n != 1 || a.Contains('%') || !Displacement(a, out float distance, out _) ||
                         function is "perspective" && distance < 0) return false;
                     value = CssTransform.InSpace(function is "perspective" ? CssTransform.Perspective(distance) :
                         Matrix4x4.CreateTranslation(0, 0, distance)).Then(value);
@@ -198,7 +200,7 @@ internal sealed partial class CssCascade
                     continue;
                 case "translate" or "translatex" or "translatey" or "translate3d":
                     float z = 0;
-                    if (function is "translate3d" && (n != 3 || args[parts[2]].EndsWith("%") || !Displacement(args[parts[2]], out z, out _)) ||
+                    if (function is "translate3d" && (n != 3 || args[parts[2]].Contains('%') || !Displacement(args[parts[2]], out z, out _)) ||
                         function is "translate" && n > 2 || function is "translatex" or "translatey" && n != 1) return false;
                     float y = 0, fy = 0;
                     if (!Displacement(a, out float x, out float fx) || n > 1 && !Displacement(b, out y, out fy)) return false;
@@ -270,6 +272,18 @@ internal sealed partial class CssCascade
     private static bool Displacement(ReadOnlySpan<char> token, out float offset, out float fraction)
     {
         offset = fraction = 0;
+        if (token.StartsWith("calc(") && token.EndsWith(")"))
+        {
+            // Translate percentages resolve against the transformed box.
+            // Preserve both coefficients until its final size is known.
+            var expression = token[5..^1];
+            if (!Sum(ref expression, 0, out var term, null) || !expression.IsEmpty ||
+                term.Scalar || term.Lengths.Y != 0 || term.Lengths.Z != 0 ||
+                term.View != default || term.Container != 0 || term.Lines != default) return false;
+            offset = term.Lengths.X;
+            fraction = Math.Clamp(term.Lengths.W, -10000, 10000);
+            return true;
+        }
         if (token.EndsWith("%") && Number(token[..^1], out float percent))
         {
             fraction = Math.Clamp(percent / 100, -10000, 10000);

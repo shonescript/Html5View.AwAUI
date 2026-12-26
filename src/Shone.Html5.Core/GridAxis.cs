@@ -67,15 +67,9 @@ internal sealed class GridAxis
         _gap = Length(gap);
     }
 
-    private float Length(GridBreadth size) => size.Unit switch
-    {
-        GridUnit.Em => size.Value * _em,
-        GridUnit.Fraction => size.Value * (_available ?? 0),
-        GridUnit.Px => size.Value,
-        _ => 0
-    };
+    private float Length(GridBreadth size) => size.Relative && !_available.HasValue ? 0 : size.Resolve(_em, _available ?? 0);
 
-    private GridUnit Unit(GridBreadth size) => size.Unit == GridUnit.Fraction && !_available.HasValue ? GridUnit.Auto : size.Unit;
+    private GridUnit Unit(GridBreadth size) => !size.Relative ? size.Unit : _available.HasValue ? GridUnit.Fraction : GridUnit.Auto;
     private static bool Fixed(GridUnit unit) => unit is GridUnit.Px or GridUnit.Fraction or GridUnit.Em;
 
     internal void Initialize(int count, int offset, GridTrack[]? implicitTracks, ReadOnlySpan<GridItem> items, bool columns)
@@ -95,7 +89,7 @@ internal sealed class GridAxis
                 int cycle = index < 0 ? index : index - specs.Length;
                 spec = implicitTracks[(cycle % implicitTracks.Length + implicitTracks.Length) % implicitTracks.Length];
             }
-            CyclicPercentage |= spec.Min.Unit == GridUnit.Fraction || spec.Max.Unit == GridUnit.Fraction;
+            CyclicPercentage |= spec.Min.Relative || spec.Max.Relative;
             var min = Unit(spec.Min);
             var max = spec.FitContent ? GridUnit.MaxContent : Unit(spec.Max);
             float start = Length(spec.Min);

@@ -167,12 +167,14 @@ internal sealed partial class LayoutTree
             }
             OrderLayers(items);
             flow.Begin(items.Length);
+            flow.OnlyPositionedItems = !items.IsEmpty;
             float bottom = 0;
             foreach (ref var item in items)
             {
                 float end = Position(_boxes[item.Id].Style) == BoxPosition.Absolute
                     ? PlaceGridOverlay(id, item, scratch, width, height ?? naturalHeight, flow)
                     : PositionGridItem(id, ref item, style, x, y, flow, stackRows, stackColumns, naturalHeight);
+                if (flow.OnlyPositionedItems && !InPositionedGroup(_boxes[item.Id])) flow.OnlyPositionedItems = false;
                 bottom = Math.Max(bottom, end);
             }
             float extent = stackRows ? naturalHeight : y.Extent;
@@ -259,6 +261,20 @@ internal sealed partial class LayoutTree
             ends.AsSpan(lane, span).Fill(best + size + gap);
         }
         return extent;
+    }
+
+    // A transparent static grid of positioned items has no in-flow paint of
+    // its own. Keep the items in tree order with earlier positioned siblings
+    // (e.g. a moving selection background underneath a grid of buttons).
+    private static bool InPositionedGroup(in Box box)
+    {
+        ref readonly var s = ref box.Style;
+        if (s.Grid?.ZIndex != null) return false;
+        if (Position(s) != BoxPosition.Static) return true;
+        return box.Flow is GridFlow { OnlyPositionedItems: true } && !s.Clip && s.Background.IsTransparent &&
+            s.Image == null && s.ImageStack == null && s.Backdrop == null &&
+            s.Flow?.Edges is null or { Top: 0, Right: 0, Bottom: 0, Left: 0 } &&
+            !s.Shadow.Enabled && s.OutlineWidth == 0 && box.GeneratedText == 0;
     }
 
     private static int CompareOrder(GridItem a, GridItem b)
@@ -537,7 +553,8 @@ internal sealed partial class LayoutTree
         float height = stackRows ? OuterHeight(b) : y.Size(item.Row, item.RowSpan);
         var horizontal = ItemAlignment(s, style, true);
         var vertical = ItemAlignment(s, style, false);
-        bool stretch = vertical is GridAlign.Normal or GridAlign.Stretch && s.HeightSize.Unit == SizeUnit.Auto &&
+        bool stretch = (vertical == GridAlign.Stretch || vertical == GridAlign.Normal && s.AspectRatio <= 0) &&
+            s.HeightSize.Unit == SizeUnit.Auto &&
             _dom.Tag(item.Id) is not ("img" or "canvas" or "svg" or "iframe" or "video") && s.Display != BoxDisplay.Table;
         bool provisional = stackColumns || y.NeedsContent || vertical == GridAlign.Baseline;
         if (!stackRows && (!provisional || item.Subgrid?.Rows?.Bound == true || s.HeightFraction.HasValue || stretch && OuterHeight(b) != height))

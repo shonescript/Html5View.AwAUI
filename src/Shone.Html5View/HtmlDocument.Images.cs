@@ -164,6 +164,15 @@ public sealed partial class HtmlDocument
             if (Tree.Intersection(id, 0, margins, out _, out _, out _)) (visible ??= []).Add(id);
         if (visible == null) return;
         foreach (int id in visible) UpdateSource(id, true);
+        // A render may build many detached images before attaching a visible
+        // subtree. Prioritize images that have just entered the lazy-load
+        // margin over speculative requests, preserving their relative order.
+        for (int i = visible.Count - 1; i >= 0; i--)
+        {
+            if (!_queuedImageById.TryGetValue(visible[i], out var item)) continue;
+            _queuedImageRequests.Remove(item);
+            _queuedImageRequests.AddFirst(item);
+        }
         Tree.Ensure();
     }
 

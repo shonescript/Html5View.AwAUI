@@ -214,7 +214,9 @@ internal sealed partial class LayoutTree
                     else Measure(child, childWidth, height);
                     y = top + OuterHeight(b);
                 }
-                flow.Add(new() { Node = child, Height = floating ? 0 : OuterHeight(b) }, x, top, Layer(s));
+                long layer = Layer(s);
+                if (layer == 0 && b.Flow is GridFlow && InPositionedGroup(b)) layer = 3;
+                flow.Add(new() { Node = child, Height = floating ? 0 : OuterHeight(b) }, x, top, layer);
                 if (containing && b.AbsolutePath && !FixedContainer(s))
                     CollectAbsolute(id, child, flow, x, top);
             }

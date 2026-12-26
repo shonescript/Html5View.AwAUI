@@ -211,7 +211,7 @@ internal sealed partial class CssCascade
 
     // Bracket/function-aware scanner shared by the bounded nesting pass. Quotes and
     // escapes protect punctuation in strings (including braces and commas).
-    private static int FindTopLevel(ReadOnlySpan<char> css, ReadOnlySpan<char> separators)
+    internal static int FindTopLevel(ReadOnlySpan<char> css, ReadOnlySpan<char> separators)
     {
         int round = 0, square = 0;
         char quote = '\0';
@@ -262,10 +262,11 @@ internal sealed partial class CssCascade
         internal string? Color { get; init; }
         internal string? ViewportWidth { get; init; }
         internal string? ViewportHeight { get; init; }
+        internal string? Opacity { get; init; }
 
         internal string? Value(string name) => name switch
         {
-            "color" => Color, "width" => ViewportWidth, "height" => ViewportHeight,
+            "color" => Color, "width" => ViewportWidth, "height" => ViewportHeight, "opacity" => Opacity,
             "stroke-miterlimit" => MiterLimit,
             "fill" => Fill, "stroke" => Stroke, "stroke-width" => Width, "stroke-dasharray" => DashArray,
             "stroke-dashoffset" => DashOffset, "stroke-linecap" => Cap, "stroke-linejoin" => Join,
@@ -289,8 +290,17 @@ internal sealed partial class CssCascade
         return inherited;
     }
 
-    internal string? VectorAttribute(int id, string value) =>
-        HasVariable(value) ? Expand(value, EnvironmentAt(id)) : value;
+    internal string? VectorAttribute(int id, string value)
+    {
+        var resolved = HasVariable(value) ? Expand(value, EnvironmentAt(id)) : value;
+        // The SVG reader accepts traditional paint syntax. Resolve CSS Color
+        // functions here while the element's variables and color scheme are known.
+        if (resolved != null && resolved.Contains('(') &&
+            !resolved.StartsWith("url(", StringComparison.OrdinalIgnoreCase) &&
+            TryColor(resolved.Trim().ToLowerInvariant(), out var color, dark: _viewport.Dark))
+            return ColorText(color);
+        return resolved;
+    }
     internal SvgPaint VectorPaint(int id)
     {
         Compute(id, default, out _, out var paint);
@@ -408,6 +418,10 @@ internal sealed partial class CssCascade
             var color = winners[(int)Property.Foreground];
             if (color.Rank != 0)
                 paint = paint with { Color = color.Unit is Unit.CurrentColor or Unit.Inherit ? "inherit" : ColorText(resolved.Foreground) };
+            // The root is already composited by PaintBoxLayer. Descendants
+            // have no independent layout boxes, so serialize CSS opacity.
+            if (winners[(int)Property.Opacity].Rank != 0 && _dom.IsSvg(_dom.Parent(id)))
+                paint = paint with { Opacity = resolved.Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture) };
             if (tag is "use" or "symbol")
                 paint = paint with
                 {

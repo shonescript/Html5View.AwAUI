@@ -198,7 +198,7 @@ internal sealed partial class PageScript
                 if (!parts) throw new TypeError('Invalid blob URL');
                 this.protocol='blob:';
                 this.username=this.password=this.host=this.hostname=this.port='';
-                this.pathname=parts[1];this.search=parts[2]||'';this.hash=parts[3]||'';
+                this._pathname=parts[1];this.search=parts[2]||'';this.hash=parts[3]||'';
                 this.origin=blobOrigin;
                 return;
               }
@@ -229,16 +229,29 @@ internal sealed partial class PageScript
               this.port = port === (this.protocol === 'https:' ? '443' : '80') ? '' : port;
               this.host = this.hostname + (this.port ? ':' + this.port : '');
               this.username = this.password = '';
+              this.pathname=match[3]||'/';
+              this.search=match[4]||'';this.hash=match[5]||'';
+              this.origin = this.protocol + '//' + this.host;
+            }
+            get pathname(){return this._pathname}
+            set pathname(value){
+              if(this.protocol==='blob:')return;
+              let path=semanticString(value);
+              if(path.length>8192)throw new RangeError('URL path limit exceeded');
+              // HTTP(S) path assignment replaces the path, even when the
+              // caller supplies no leading slash. Never extend the authority.
+              if(/[\t\n\r\\]/.test(path))path=path.replace(/[\t\n\r]/g,'').replace(/\\/g,'/');
+              if(!path.startsWith('/'))path='/'+path;
+              if(/[^\x21-\x7e]|["#<>?^{}\x60]/.test(path))
+                path=path.replace(/[^\x21-\x7e]+|["#<>?^{}\x60]/g,part=>encodeURIComponent(part));
               const segments=[];
-              for(const segment of (match[3]||'/').slice(1).split('/')){
+              for(const segment of path.slice(1).split('/')){
                 const normalized=segment.replace(/%2e/ig,'.');
                 if(normalized==='..')segments.pop();
                 else if(normalized!=='.')segments.push(segment);
               }
-              if(/\/(?:\.|%2e){1,2}$/i.test(match[3]))segments.push('');
-              this.pathname='/'+segments.join('/');
-              this.search=match[4]||'';this.hash=match[5]||'';
-              this.origin = this.protocol + '//' + this.host;
+              if(/\/(?:\.|%2e){1,2}$/i.test(path))segments.push('');
+              this._pathname='/'+segments.join('/');
             }
             get href() { return (this.protocol==='blob:'?'blob:':this.origin) + this.pathname + this.search + this.hash; }
             set href(value) {

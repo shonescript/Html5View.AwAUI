@@ -1158,8 +1158,10 @@ internal sealed partial class LayoutTree
         string tag = _dom.Tag(id);
         bool replaced = tag is "canvas" or "img" or "svg" or "iframe" or "video" or "audio";
         bool formControl = tag is "input" or "textarea" or "select" or "progress" or "meter";
+        // Grid row contributions are measured after the column width has
+        // resolved. This can be the item's only measurement for an auto row.
         bool ratioHeight = s.AspectRatio > 0 && !height.HasValue &&
-            constraint is GridConstraint.None or GridConstraint.Area or GridConstraint.FlexWidth;
+            constraint is GridConstraint.None or GridConstraint.Area or GridConstraint.Intrinsic or GridConstraint.FlexWidth;
         if (s.AspectRatio > 0 && width == null && height.HasValue && constraint == GridConstraint.None && !replaced)
             width = Math.Min(16_777_216, height.Value * s.AspectRatio);
         if (replaced)

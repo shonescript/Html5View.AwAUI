@@ -132,6 +132,15 @@ internal sealed partial class CssCascade
             Put(block, Property.SpacingY, rank, y);
             return;
         }
+        if (name is "border-block" or "border-inline")
+        {
+            // As for the other axis shorthands in horizontal writing mode,
+            // expand both opposing physical sides at the declaration's rank.
+            int first = name is "border-block" ? 0 : 1;
+            ParseBorder("border", s, wide, rank, block, owner, first);
+            ParseBorder("border", s, wide, rank, block, owner, first + 2);
+            return;
+        }
         if (name is "border-top" or "border-right" or "border-bottom" or "border-left" or
             "border-top-style" or "border-right-style" or "border-bottom-style" or "border-left-style")
         {
