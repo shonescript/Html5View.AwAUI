@@ -205,7 +205,16 @@ internal sealed partial class LayoutTree
 
         void IncludeGenerated(bool before)
         {
-            if (GeneratedRun(parent, before, out var style) is not { } value || OnlyCollapsible(value, style.WhiteSpace)) return;
+            if (GeneratedRun(parent, before, out var style) is not { } value) return;
+            if (value.Length == 0)
+            {
+                if (pendingSpace >= 0) IncludeSpace();
+                float width = EmptyInlineSize(style, 0, 0).Width + style.MarginLeft + style.MarginRight;
+                min = Math.Max(min, width);
+                run += width;
+                return;
+            }
+            if (OnlyCollapsible(value, style.WhiteSpace)) return;
             if (pendingSpace >= 0) IncludeSpace();
             _paragraphs++;
             var layout = LayoutText(value, style, float.PositiveInfinity);

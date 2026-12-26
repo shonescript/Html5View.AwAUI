@@ -12,7 +12,8 @@ internal sealed partial class LayoutTree
     // stores only grapheme placements and references to its shaped glyphs.
     private void ArrangeText(Paragraph paragraph, in BoxStyle root, float width, float height)
     {
-        if (root.Visual is not { } visual || paragraph.Layout.LineCount == 0 || paragraph.Objects.Length > 0) return;
+        if (root.Visual is not { } visual || paragraph.Layout.LineCount == 0 || paragraph.Objects.Length > 0 ||
+            paragraph.InlinePseudos != null) return;
         var layout = paragraph.Layout;
         if (!visual.Vertical)
         {

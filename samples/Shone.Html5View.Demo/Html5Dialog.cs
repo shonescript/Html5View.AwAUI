@@ -58,15 +58,18 @@ internal sealed class Html5Dialog
         _pages.AttachInputPickers(document);
         document.CloseRequested += () => PostClose(document);
         string fallback = new Uri(address).Host;
-        void UpdateTitle(string title)
+        string lastTitle = Caption(document.Title);
+        _window.Title = _initialTitle.Length != 0 ? _initialTitle : lastTitle.Length != 0 ? lastTitle : fallback;
+        _initialTitle = "";
+        document.TitleChanged += title =>
         {
             if (_window.IsClosed || _viewer.Document != document) return;
             string caption = Caption(title);
+            // Unrelated changes to head must not overwrite an explicit caption.
+            if (caption == lastTitle) return;
+            lastTitle = caption;
             _window.Title = caption.Length == 0 ? fallback : caption;
-        }
-        UpdateTitle(_initialTitle.Length == 0 ? document.Title : _initialTitle);
-        _initialTitle = "";
-        document.TitleChanged += UpdateTitle;
+        };
     }
 
     private void Navigate(HtmlNavigationRequest request)
@@ -76,23 +79,25 @@ internal sealed class Html5Dialog
         // calling close(). Never intercept a reload or a different route.
         var target = request.Address;
         if (target.AbsoluteUri != document.Address?.AbsoluteUri && target.AbsoluteUri == _openerAddress()?.AbsoluteUri)
-            PostClose(document, target);
+            PostClose(document, request);
         else
             _pages.LoadAddress(target.AbsoluteUri);
     }
 
-    private void PostClose(HtmlDocument document, Uri? returnAddress = null)
+    private void PostClose(HtmlDocument document, HtmlNavigationRequest? returning = null)
     {
         _window.Host?.Dispatcher?.Post(() =>
         {
             if (_window.IsClosed || _viewer.Document != document) return;
-            if (returnAddress != null && returnAddress.AbsoluteUri != _openerAddress()?.AbsoluteUri)
+            if (returning != null && !document.IsCurrentNavigation(returning)) return;
+            if (returning != null && returning.Address.AbsoluteUri != _openerAddress()?.AbsoluteUri)
             {
-                _pages.LoadAddress(returnAddress.AbsoluteUri);
+                _pages.LoadAddress(returning.Address.AbsoluteUri);
                 return;
             }
+            // Hand focus back while this window still owns the foreground.
+            if (!_owner.IsClosed) _owner.BringToFront();
             _window.Close();
-            if (!_owner.IsClosed) _owner.Activate();
         });
     }
 }
@@ -138,8 +143,7 @@ internal sealed partial class BrowserPageHost
             }
             try
             {
-                var dialog = new Html5Dialog(owner, address, title, _cookies, group,
-                    () => IsCurrent && !owner.IsClosed && source == Document ? source.Address : null);
+                var dialog = new Html5Dialog(owner, address, title, _cookies, group, TrackOpener(source));
                 dialog.Show(Release);
             }
             catch (Exception error)
@@ -148,5 +152,15 @@ internal sealed partial class BrowserPageHost
                 SetNavigationStatus("Could not open browser window " + error.Message);
             }
         });
+    }
+
+    private Func<Uri?> TrackOpener(HtmlDocument source)
+    {
+        // Do not keep a replaced document alive until its last child closes.
+        var original = new WeakReference<HtmlDocument>(source);
+        var address = source.Address;
+        return () => IsCurrent && HostWindow is { IsClosed: false } &&
+            original.TryGetTarget(out var page) && page == Document &&
+            page.Address?.AbsoluteUri == address?.AbsoluteUri ? address : null;
     }
 }

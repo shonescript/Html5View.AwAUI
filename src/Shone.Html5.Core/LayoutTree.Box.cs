@@ -98,6 +98,22 @@ internal sealed partial class LayoutTree
 
     private void PaintBorder(DrawingContext dc, Rect r, BoxEdges edges)
     {
+        // With a zero-sized inner box each solid side meets at one point.
+        // Transparent adjacent sides contribute geometry even without ink.
+        if (r.Width == edges.Left + edges.Right && r.Height == edges.Top + edges.Bottom &&
+            edges.TopStyle <= 1 && edges.BottomStyle <= 1 && edges.LeftStyle <= 1 && edges.RightStyle <= 1)
+        {
+            float cx = r.Left + edges.Left, cy = r.Top + edges.Top;
+            Flush(dc);
+            if (edges.TopStyle == 1 && edges.Top > 0 && !edges.Ink.IsTransparent) Side(r.Left, r.Top, r.Right, r.Top, edges.Ink);
+            if (edges.RightStyle == 1 && edges.Right > 0 && !edges.RightInk.IsTransparent) Side(r.Right, r.Top, r.Right, r.Bottom, edges.RightInk);
+            if (edges.BottomStyle == 1 && edges.Bottom > 0 && !edges.BottomInk.IsTransparent) Side(r.Right, r.Bottom, r.Left, r.Bottom, edges.BottomInk);
+            if (edges.LeftStyle == 1 && edges.Left > 0 && !edges.LeftInk.IsTransparent) Side(r.Left, r.Bottom, r.Left, r.Top, edges.LeftInk);
+            return;
+
+            void Side(float x1, float y1, float x2, float y2, Color color) =>
+                dc.FillPath(new PathBuilder().MoveTo(x1, y1).LineTo(x2, y2).LineTo(cx, cy).Close().ToPath(), color);
+        }
         float middle = r.Height - edges.Top - edges.Bottom;
         PaintHorizontal(dc, r.Left, r.Top, r.Width, edges.Top, edges.Ink, edges.TopStyle, true);
         PaintHorizontal(dc, r.Left, r.Bottom - edges.Bottom, r.Width, edges.Bottom, edges.BottomInk, edges.BottomStyle, false);

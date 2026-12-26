@@ -189,6 +189,8 @@ internal sealed class Paragraph(TextLayout layout, int[] textIds, int[] breaks, 
     internal VerticalCell[]? Columns;
     internal float ColumnHeight, TrimTop, TrimBottom;
     internal Dictionary<int, (Color Ink, bool Hidden, BoxShadow Shadow)>? Generated;
+    internal sealed record InlinePseudo(int Slot, BoxStyle Style, Size Size);
+    internal List<InlinePseudo>? InlinePseudos;
     internal TextRun[]? Runs; // null for a direct, single text node
     internal sealed record InitialSpan(int Run, int Start, int End, Color Foreground, Color Background);
     internal InitialSpan? Initial;

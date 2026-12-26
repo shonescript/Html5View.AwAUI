@@ -631,7 +631,7 @@ internal sealed partial class LayoutTree
             id == CanvasBackground || style.Image != null || style.ImageStack != null || style.Backdrop!=null || style.Fixed || b.Inline || b.Flow is IndexedFlow || style.Decoration != 0 || rect.IsEmpty) return false;
         int leaf = _dom.FlatFirst(id);
         if (leaf < 0 || _dom.FlatNext(leaf) >= 0 || _dom.Tag(leaf) != "#text" ||
-            b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { Generated: null } paragraph ||
+            b.Flow is not { Rows.Count: 1 } flow || flow.Rows[0].Inline is not { Generated: null, InlinePseudos: null } paragraph ||
             style.TextShadow.Enabled || style.OutlineWidth > 0 || !style.Foreground.IsOpaque || style.Shadow.Enabled || !System.Text.Ascii.IsValid(_dom.TextContent(leaf))) return false;
         Fill(dc, rect, Color.Lerp(_backdrop, style.Background, style.Opacity));
         Flush(dc);
@@ -1104,6 +1104,17 @@ internal sealed partial class LayoutTree
                 Decorate(dc, paragraph, root, x, y, TextDecorationLine.LineThrough, clip);
         }
         foreach (int obj in paragraph.Objects) PaintBox(dc, obj, x, y, clip);
+        if (paragraph.InlinePseudos != null)
+            foreach (var item in paragraph.InlinePseudos)
+            {
+                var style = item.Style;
+                if (style.Invisible || style.Opacity <= 0 || item.Size.Width <= 0 || item.Size.Height <= 0) continue;
+                var outer = paragraph.Layout.GetPlaceholderRect(item.Slot);
+                var rect = new Rect(x + outer.X + style.MarginLeft + style.TranslateX + style.TranslateXFraction * item.Size.Width,
+                    y + outer.Y + style.MarginTop + style.TranslateY + style.TranslateYFraction * item.Size.Height,
+                    item.Size.Width, item.Size.Height);
+                PaintPseudoSurface(dc, style, rect, BoxMatrix(style, rect), EffectBounds(rect, style), clip, null);
+            }
         if (outlines)
             foreach (ref readonly var part in paragraph.Fragments.AsSpan())
             {

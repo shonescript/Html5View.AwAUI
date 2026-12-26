@@ -1668,6 +1668,13 @@ internal sealed partial class LayoutTree
     private RunScratch? _runScratch;
     private ParagraphBuilder? _builder;
 
+    private static PlaceholderAlignment InlineAlignment(CellAlign alignment) => alignment switch
+    {
+        CellAlign.Middle => PlaceholderAlignment.Middle, CellAlign.Top => PlaceholderAlignment.Top,
+        CellAlign.Bottom => PlaceholderAlignment.Bottom, CellAlign.TextTop => PlaceholderAlignment.TextTop,
+        CellAlign.TextBottom => PlaceholderAlignment.TextBottom, _ => PlaceholderAlignment.Baseline
+    };
+
     private float InlineShift(in BoxStyle style, in BoxStyle parent, bool placeholder = false)
     {
         // Match the conventional UA offsets against the parent em. Positive values raise the baseline.
@@ -1739,6 +1746,7 @@ internal sealed partial class LayoutTree
         var runs = scratch.Runs;
         var ranges = scratch.Ranges;
         Dictionary<int, (Color Ink, bool Hidden, BoxShadow Shadow)>? generated = null;
+        List<Paragraph.InlinePseudo>? inlinePseudos = null;
         Paragraph.InitialSpan? initialSpan = null;
         bool tryInitial = slot == 0 && !mixed && CascadeAt(owner).HasPseudo(CssCascade.PseudoTarget.FirstLetter);
         float inkOverflow = 0;
@@ -1803,12 +1811,16 @@ internal sealed partial class LayoutTree
             }
             _boxes[node].Local = r;
         }
+        int pseudoCount = 0;
         for (int i = 0; i < objects.Count; ++i)
         {
             ref var item = ref _boxes[objects[i]];
             // The formatter advances by the margin box. Painting and hit
             // testing use the border box, including when a margin is negative.
-            var outer = layout.GetPlaceholderRect(i);
+            // Generated placeholders have no DOM id in the object array.
+            while (inlinePseudos != null && pseudoCount < inlinePseudos.Count &&
+                inlinePseudos[pseudoCount].Slot == i + pseudoCount) pseudoCount++;
+            var outer = layout.GetPlaceholderRect(i + pseudoCount);
             item.Local = new Rect(outer.X + item.Style.MarginLeft, outer.Y + item.Style.MarginTop,
                 item.Local.Width, item.Local.Height);
             inkOverflow = Math.Max(inkOverflow, Overflow(item));
@@ -1816,6 +1828,7 @@ internal sealed partial class LayoutTree
         var result = new Paragraph(layout, owners.ToArray(), breaks.ToArray(), labels.ToArray(), objects.ToArray(), fragments.ToArray())
         {
             Generated = generated,
+            InlinePseudos = inlinePseudos,
             Initial = initialSpan,
             InkOverflow = inkOverflow,
             Runs = runs.Count == 0 || runs.Count == 1 && runs[0].Start == 0 && runs[0].DomOffsets == null && objects.Count == 0
@@ -1874,12 +1887,7 @@ internal sealed partial class LayoutTree
                 float objectWidth = b.Style.Display is BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex
                     ? ShrinkToFit(node, width) : width;
                 Measure(node, objectWidth, height);
-                var alignment = nestedBlock ? PlaceholderAlignment.Top : b.Style.Vertical switch
-                {
-                    CellAlign.Middle => PlaceholderAlignment.Middle, CellAlign.Top => PlaceholderAlignment.Top,
-                    CellAlign.Bottom => PlaceholderAlignment.Bottom, CellAlign.TextTop => PlaceholderAlignment.TextTop,
-                    CellAlign.TextBottom => PlaceholderAlignment.TextBottom, _ => PlaceholderAlignment.Baseline
-                };
+                var alignment = nestedBlock ? PlaceholderAlignment.Top : InlineAlignment(b.Style.Vertical);
                 shift += InlineShift(b.Style, _boxes[parent].Style, placeholder: true);
                 float baseline = float.NaN;
                 if (alignment == PlaceholderAlignment.Baseline)
@@ -1978,6 +1986,21 @@ internal sealed partial class LayoutTree
         {
             if ((_boxes[node].GeneratedText & (before ? 1 : 2)) == 0) return;
             if (GeneratedRun(node, before, out var style) is not { } value) return;
+            if (value.Length == 0)
+            {
+                if (style.Flow?.Edges is { } edges) style = edges.Resolve(style, width);
+                var size = EmptyInlineSize(style, width, height);
+                shift += InlineShift(style, _boxes[node].Style, placeholder: true);
+                builder.AddPlaceholder(new PlaceholderStyle(Math.Max(0, size.Width + style.MarginLeft + style.MarginRight),
+                    Math.Max(0, size.Height + style.MarginTop + style.MarginBottom), InlineAlignment(style.Vertical), float.NaN, shift));
+                inlinePseudos ??= [];
+                inlinePseudos.Add(new(objects.Count + inlinePseudos.Count, style, size));
+                content = true;
+                afterSpace = false;
+                inkOverflow = Math.Max(inkOverflow, EffectOverflow(style));
+                offset++;
+                return;
+            }
             int start = offset;
             shift += InlineShift(style, _boxes[node].Style);
             bool push = PushRun(style, shift, value);

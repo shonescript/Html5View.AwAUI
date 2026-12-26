@@ -756,6 +756,8 @@ public sealed partial class HtmlDocument
             _deferredScripts.Count != 0)
             return;
         _lifecycleRequested = true;
+        // A parser-blocking script may have preceded the title in the head.
+        TitleChanged?.Invoke(Title);
         _script?.QueueLifecycleEvents();
     }
 

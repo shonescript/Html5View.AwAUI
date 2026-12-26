@@ -68,6 +68,7 @@ public sealed partial class HtmlDocument
         }
     }
     private HtmlNavigationRequest? _navigation;
+    internal bool IsCurrentNavigation(HtmlNavigationRequest request) => ReferenceEquals(request, _navigation);
     private (string Source, Uri Address, bool Trusted)? _nextHtml;
     private bool _allowNavigation = true;
 

@@ -33,7 +33,9 @@ internal sealed partial class LayoutTree
         if (owner.Display != BoxDisplay.None && css.HasPseudoRules && css.PseudoContent(id, before) is { } content)
         {
             style = css.PseudoStyle(id, before, owner, out _, out _);
-            if (content.Length != 0 && style.Display != BoxDisplay.None)
+            bool inlineBox = content.Length == 0 && style.Display == BoxDisplay.InlineBlock &&
+                Position(style) == BoxPosition.Static && !Floating(style) && style.Motion?.Path == null;
+            if (inlineBox || content.Length != 0 && style.Display != BoxDisplay.None)
             {
                 if (Position(style) == BoxPosition.Absolute || style.Motion?.Path != null) text = content;
                 else
@@ -81,11 +83,22 @@ internal sealed partial class LayoutTree
     private string? GeneratedRun(int node, bool before, out BoxStyle style)
     {
         style = CascadeAt(node).PseudoStyle(node, before, _boxes[node].Style, out var value, out _);
-        if (style.Display == BoxDisplay.None || string.IsNullOrEmpty(value)) return null;
-        if (value.Length > MaxPseudoTextPerLayout - _pseudoTextWork)
+        if (style.Display == BoxDisplay.None || value == null || value.Length == 0 && style.Display != BoxDisplay.InlineBlock) return null;
+        int length = Math.Max(1, value.Length); // An atomic placeholder consumes a paragraph offset.
+        if (length > MaxPseudoTextPerLayout - _pseudoTextWork)
             throw new InvalidOperationException("Generated pseudo-text layout budget exceeded.");
-        _pseudoTextWork += value.Length;
+        _pseudoTextWork += length;
         return value;
+    }
+
+    // A generated inline-block with empty content still has a margin box,
+    // e.g. when transparent borders provide the angled sides of an arrow.
+    private static Size EmptyInlineSize(in BoxStyle style, float width, float height)
+    {
+        float px = style.PaddingLeft + style.PaddingRight, py = style.PaddingTop + style.PaddingBottom;
+        float x = style.BorderBox ? px : 0, y = style.BorderBox ? py : 0;
+        return new Size(px + ClampSize((style.WidthSize.Resolve(width) ?? 0) - x, width, style.MinWidthSize, style.MaxWidthSize, x),
+            py + ClampSize((style.HeightSize.Resolve(height) ?? 0) - y, height, style.MinHeightSize, style.MaxHeightSize, y));
     }
 
     private bool UpdatePseudoStyle(int id, PseudoBox box, in BoxStyle next, bool inFlow) =>
@@ -248,7 +261,14 @@ internal sealed partial class LayoutTree
         ref readonly var s = ref pseudo.Style;
         if (s.Opacity <= 0 || s.Invisible) return;
         if (!TryPseudoInk(id, pseudo, reference, out var rect, out var matrix, out var bounds, out var ink) ||
-            !ink.Intersects(clip) || !TryInverse(matrix, out var inverse)) return;
+            !ink.Intersects(clip)) return;
+        PaintPseudoSurface(dc, s, rect, matrix, bounds, clip, pseudo.Layout);
+    }
+
+    private void PaintPseudoSurface(DrawingContext dc, in BoxStyle s, Rect rect, Matrix3x2 matrix, Rect bounds, Rect clip,
+        TextLayout? layout)
+    {
+        if (!TryInverse(matrix, out var inverse)) return;
         var output = clip.TransformBounds(inverse);
         if (s.Mask != null) output = output.Intersect(rect);
         if (!output.IsFinite || output.IsEmpty) return;
@@ -278,7 +298,7 @@ internal sealed partial class LayoutTree
                 for (int i = pseudoStack.Layers.Length - 1; i >= 0; i--) dc.FillRoundRect(rounded, new Paint(pseudoStack.Layers[i].BrushFor(rect)));
             if (s.Shadow.Effect != null) PaintShadow(dc, rect, s, inset: true);
             if (s.Flow?.Edges != null) PaintStyledBorder(dc, rect, s, s.Flow.Edges);
-            if (pseudo.Layout is { } text)
+            if (layout is { } text)
             {
                 Flush(dc);
                 if (s.Clip) { dc.Save(); dc.ClipRect(rect); }

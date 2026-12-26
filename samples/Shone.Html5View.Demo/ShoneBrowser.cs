@@ -334,7 +334,20 @@ internal sealed partial class BrowserPageHost : IDisposable
                     if (!request.Headers.Contains(header.Name)) request.Content.Headers.TryAddWithoutValidation(header.Name, header.Value);
             }
 
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+            HttpResponseMessage received;
+            try
+            {
+                received = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+            }
+            catch (HttpRequestException error) when (redirects == 0 && !credentials &&
+                CanRetryPackageAsset(requestInfo, address, error))
+            {
+                // Rebuild the request for the provider's alternate endpoint.
+                // Charge a redirect and run the host policy again for this URL.
+                address = new UriBuilder(address) { Host = "fastly.jsdelivr.net" }.Uri;
+                continue;
+            }
+            using var response = received;
             if (credentials) StoreCookies(_cookies, address, response.Headers);
             if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
             {
@@ -347,12 +360,31 @@ internal sealed partial class BrowserPageHost : IDisposable
                 throw new InvalidOperationException("Cross-origin response was rejected by CORS policy.");
             if (response.Content.Headers.ContentLength > HtmlHostResponse.MaxResourceBytes)
                 throw new InvalidOperationException("Response exceeds the browser host byte budget.");
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+            using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
             byte[] body = await document.ReadResourceAsync(stream, cancellation).ConfigureAwait(false);
             return new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), body, address,
                 response.ReasonPhrase);
         }
         throw new InvalidOperationException("Too many redirects.");
+    }
+
+    // Only anonymous, version-pinned public npm styles and classic scripts.
+    // HTTP failures, certificate errors, fetch/XHR and navigations never opt in.
+    private static bool CanRetryPackageAsset(HtmlHostRequest request, Uri address, HttpRequestException error)
+    {
+        if (address is not { Scheme: "https", Host: "cdn.jsdelivr.net", IsDefaultPort: true, Query: "" } ||
+            request.Method != "GET" || !request.Body.IsEmpty ||
+            request.FetchPolicy is not { SameOrigin: false, RejectRedirects: false, CorsMode: false,
+                Credentials: "same-origin", Origin: not "https://fastly.jsdelivr.net" } ||
+            request.Headers is not [{ Name: "Accept", Value: var accept }] ||
+            accept != "text/css" && !accept.StartsWith("text/javascript,", StringComparison.Ordinal))
+            return false;
+        if (error.HttpRequestError is not (HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError) &&
+            !(error.HttpRequestError == HttpRequestError.SecureConnectionError &&
+              error.GetBaseException() is System.Net.Sockets.SocketException or IOException)) return false;
+        return Regex.IsMatch(address.AbsolutePath,
+            @"^/npm/(?:@[\w.-]+/)?[\w.-]+@[0-9]+\.[0-9]+\.[0-9]+/[\w./-]+\.(?:css|js)$",
+            RegexOptions.CultureInvariant);
     }
 
     private async Task SendCorsPreflightAsync(Uri address, HtmlHostRequest requestInfo, HtmlFetchPolicy policy,
