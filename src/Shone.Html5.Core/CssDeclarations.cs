@@ -11,9 +11,15 @@ internal sealed partial class CssCascade
         if (VariableName(name)) return key.Equals(name, StringComparison.Ordinal);
         const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
         return key.Equals(name, comparison) ||
+            IsAppearanceName(name) && IsAppearanceName(key) ||
             name.Equals("overflow-wrap", comparison) && key.Equals("word-wrap", comparison) ||
             name.Equals("word-wrap", comparison) && key.Equals("overflow-wrap", comparison);
     }
+
+    private static bool IsAppearanceName(ReadOnlySpan<char> name) =>
+        name.Equals("appearance", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("-webkit-appearance", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("-moz-appearance", StringComparison.OrdinalIgnoreCase);
 
     internal static string? GetProperty(string? cssText, string name, out bool important)
     {
@@ -47,6 +53,7 @@ internal sealed partial class CssCascade
             if (value.IsEmpty && !VariableName(key)) continue;
             string name = VariableName(key) ? key.ToString() : key.ToString().ToLowerInvariant();
             if (name == "word-wrap") name = "overflow-wrap";
+            if (name is "-webkit-appearance" or "-moz-appearance") name = "appearance";
             if (seen.Add(name)) names.Add(name);
         }
         return names.ToArray();

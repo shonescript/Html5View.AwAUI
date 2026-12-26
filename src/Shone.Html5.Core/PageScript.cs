@@ -1123,7 +1123,7 @@ internal sealed partial class PageScript : IDisposable
           }
         """ + SemanticBindings + TreeBindings + AttributeBindings + TableBindings + FormBindings + """
           function cssName(name) {
-            return String(name).replace(/^-(?:webkit|moz|ms|o)-(transform(?:-origin)?|user-select|filter|backdrop-filter)$/i,'$1');
+            return String(name).replace(/^-(?:(?:webkit|moz|ms|o)-(transform(?:-origin)?|user-select|filter|backdrop-filter)|(?:webkit|moz)-(appearance))$/i,'$1$2');
           }
           class CSSStyleDeclaration {
             #id;
@@ -1199,6 +1199,9 @@ internal sealed partial class PageScript : IDisposable
             for(const prefix of ['Webkit','webkit','Moz','ms','O'])
               Object.defineProperty(CSSStyleDeclaration.prototype,prefix+key[0].toUpperCase()+key.slice(1),descriptor);
           }
+          for(const key of ['WebkitAppearance','webkitAppearance','MozAppearance'])
+            Object.defineProperty(CSSStyleDeclaration.prototype,key,
+              Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype,'appearance'));
           for(const key of ['TextStroke','LineClamp','BackgroundClip'])
             Object.defineProperty(CSSStyleDeclaration.prototype,'webkit'+key,
               Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype,'Webkit'+key));
