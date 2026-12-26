@@ -65,10 +65,11 @@ internal sealed partial class CssCascade
         return true;
     }
 
-    internal BoxStyle PseudoStyle(int id, bool before, BoxStyle parent, out string? content,
+    internal BoxStyle PseudoStyle(int id, bool before, in BoxStyle parent, out string? content,
         out CssVariableEnvironment? variables)
     {
-        var winners = new Declaration[(int)Property.Count];
+        Span<Declaration> winners = stackalloc Declaration[(int)Property.Count];
+        winners.Clear();
         VariableWork work = default;
         content = PseudoContent(id, before, winners, ref work);
         variables = work.Compute(EnvironmentAt(id));
@@ -82,51 +83,13 @@ internal sealed partial class CssCascade
     internal string? PseudoContent(int id, bool before)
     {
         VariableWork work = default;
-        return PseudoContent(id, before, null, ref work);
+        return PseudoContent(id, before, default, ref work);
     }
 
-    private string? PseudoContent(int id, bool before, Declaration[]? values, ref VariableWork work)
+    private string? PseudoContent(int id, bool before, Span<Declaration> values, ref VariableWork work)
     {
-        VariableWork matched = default;
-        if (!HasPseudoRules || !_dom.IsElement(id)) return null;
-        var target = before ? PseudoTarget.Before : PseudoTarget.After;
-        string? winner = null;
-        ulong winningRank = 0;
-        bool found = false;
-        int budget = 1_048_576;
-        Consider(_pseudoUniversal);
-        if (_pseudoTags.TryGetValue(_dom.Tag(id), out var rules)) Consider(rules);
-        if (_dom.Attribute(id, "id") is { } key && _pseudoIds.TryGetValue(key, out rules)) Consider(rules);
-        if (_dom.Attribute(id, "class") is { } names)
-        {
-            var lookup = _pseudoClasses.GetAlternateLookup<ReadOnlySpan<char>>();
-            var classes = names.AsSpan();
-            foreach (var range in classes.SplitAny(Whitespace))
-                if (lookup.TryGetValue(classes[range], out rules)) Consider(rules);
-        }
-        foreach (var (name, bucket) in _pseudoAttributes)
-            if (_dom.Attribute(id, name) != null) Consider(bucket);
-        work = matched;
-        return found ? winner : null;
-
-        void Consider(List<Rule> candidates)
-        {
-            foreach (var rule in candidates)
-            {
-                if (rule.Target != target || values == null && !rule.HasContent || !ConditionsMatch(rule.Rank, id) ||
-                    !Matches(_dom, rule.Parts, id, ref budget, host: _host)) continue;
-                if (values != null)
-                {
-                    Apply(rule.Values, rule.Rank, values);
-                    if (rule.Variables != null) matched.Add(rule.Variables, rule.Rank);
-                }
-                if (!rule.HasContent) continue;
-                ulong rank = rule.ContentImportant ? Important | rule.Rank : rule.Rank;
-                if (found && rank < winningRank) continue;
-                found = true;
-                winningRank = rank;
-                winner = rule.Content;
-            }
-        }
+        var index = before ? _beforeRules : _afterRules;
+        if (index == null || values.IsEmpty && !index.HasContent || !_dom.IsElement(id)) return null;
+        return MatchIndex(index, id, _dom.Tag(id), values, ref work, 1_048_576, starting: false);
     }
 }

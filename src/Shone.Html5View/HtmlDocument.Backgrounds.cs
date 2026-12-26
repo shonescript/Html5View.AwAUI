@@ -20,11 +20,23 @@ public sealed partial class HtmlDocument
     private readonly Dictionary<string,BackgroundAsset> _backgrounds=new(StringComparer.Ordinal);
     private readonly Dictionary<int,BackgroundAsset> _backgroundIds=[];
     private int _backgroundSerial,_backgroundRequests,_backgroundBytes;
+    private bool _scheduleBackgrounds;
 
     private void UpdateBackgrounds()
     {
-        if(!Tree.BackgroundsChanged)return;
-        Tree.BackgroundsChanged=false;
+        if (Tree.BackgroundsChanged)
+        {
+            Tree.BackgroundsChanged = false;
+            ReconcileBackgroundOwners();
+            _scheduleBackgrounds = true;
+        }
+        if (!_scheduleBackgrounds) return;
+        _scheduleBackgrounds = false;
+        SendBackgroundRequests();
+    }
+
+    private void ReconcileBackgroundOwners()
+    {
         foreach(var resource in _backgrounds.Values)resource.Owners.Clear();
         Tree.BackgroundOwners.RemoveWhere(id=>!_dom.ComposedConnected(id));
         foreach(int id in Tree.BackgroundImages.Keys)
@@ -80,6 +92,10 @@ public sealed partial class HtmlDocument
                 }
                 resource.Owners.Add(id);
             }
+    }
+
+    private void SendBackgroundRequests()
+    {
         int active=0;
         foreach(var asset in _backgrounds.Values)if(asset.Request!=null)active++;
         if(_backgrounds.Count==0)return;
@@ -114,7 +130,9 @@ public sealed partial class HtmlDocument
         if(response!=null)_backgroundBytes+=response.Body.Length;
         if(_disposed || !_backgroundIds.ContainsKey(asset.Id))return;
         asset.Request=null;
-        Tree.BackgroundsChanged=true;
+        // PublishBackground updates only this asset's owners. A free transfer
+        // slot does not require resolving every owner's CSS and URL again.
+        _scheduleBackgrounds = true;
         Request();
         if(response==null || _backgroundBytes>16777216 ||
             response is not {StatusCode:>=200 and <300,Body.Length:>0 and <=MaxBytes})return;
@@ -132,8 +150,7 @@ public sealed partial class HtmlDocument
             catch(DecoderFallbackException) { }
             return;
         }
-        var bytes=response.Body.ToArray();
-        if(mime==null||MatchesMedia(bytes,mime))FinishBackground(asset.Id,bytes,null);
+        if (mime == null || MatchesMedia(response.Body.Span, mime)) FinishBackground(asset.Id, response.BodyBytes, null);
     }
 
     private void FinishBackground(int id,byte[]? bytes,string? svg)

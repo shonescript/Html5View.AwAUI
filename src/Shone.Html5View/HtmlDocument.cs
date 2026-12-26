@@ -115,7 +115,7 @@ public sealed partial class HtmlDocument : IDisposable
     public float ScrollX => _layout?.ScrollX ?? 0;
     public float ScrollY => _layout?.ScrollY ?? 0;
     public float ContentHeight { get { Check(); Tree.Ensure(true); return Tree.ContentHeight; } }
-    public bool NeedsFrame => !_disposed && (_pending || _scheduleStyles || _scheduleFonts || _svgPlaying || _playingImages != 0 || _nextHtml != null || _unsent.Count != 0 ||
+    public bool NeedsFrame => !_disposed && (_pending || _scheduleStyles || _scheduleFonts || _scheduleBackgrounds || _svgPlaying || _playingImages != 0 || _nextHtml != null || _unsent.Count != 0 ||
         _hostCompletions.Count != 0 || _script?.HasFrameWork == true || _layout?.HasTransitions == true || ChildrenNeedFrame());
     private void UpdateTime(double timestamp)
     {
@@ -139,6 +139,7 @@ public sealed partial class HtmlDocument : IDisposable
         _notify = notify;
         _taskNotify = taskNotify;
         _clock = clock;
+        _pending = true; // Reconcile resources suspended by a previous detach.
         RequestTask(_script?.NextTaskDue);
     }
 
@@ -184,7 +185,17 @@ public sealed partial class HtmlDocument : IDisposable
     /// <summary>Establish the text engine and CSS viewport. Headless callers then advance and paint explicitly.</summary>
     public void Layout(TextEngine text, Size viewport) => Layout(text, viewport, 1);
 
-    public void Layout(TextEngine text, Size viewport, float devicePixelRatio)
+    public void Layout(TextEngine text, Size viewport, float devicePixelRatio) =>
+        LayoutCore(text, viewport, devicePixelRatio, false);
+
+    // The mounted view always follows this with AdvanceFrame. Keep public Layout
+    // synchronous, but avoid running the same layout, lazy image and child-frame
+    // passes both before and after the frame's resource and script work.
+    private bool _presentInitialFrame;
+    internal void PrepareFrame(TextEngine text, Size viewport, float devicePixelRatio) =>
+        LayoutCore(text, viewport, devicePixelRatio, true);
+
+    private void LayoutCore(TextEngine text, Size viewport, float devicePixelRatio, bool mounted)
     {
         Check();
         if (!float.IsFinite(devicePixelRatio) || devicePixelRatio <= 0) throw new ArgumentOutOfRangeException(nameof(devicePixelRatio));
@@ -224,6 +235,7 @@ public sealed partial class HtmlDocument : IDisposable
                 });
             }
             else ApplyMediaPreferences();
+            if (mounted) return;
             ResumeParserScriptRequest();
             _layout.Ensure();
             PromoteImages();
@@ -259,10 +271,16 @@ public sealed partial class HtmlDocument : IDisposable
             Tree.FocusChanged += OnFocusChanged;
             _dom.ResourceConnected += InitializeResource;
             if (_trusted) _dom.Attached += QueueHint;
-            for (int i = 1; i < _dom.Count; i++)
-                if (_dom.Connected(i) && _dom.Tag(i) is "canvas" or "img" or "video") InitializeResource(i);
             _dom.StyleLinkChanged += ChangeStyleLink;
             _dom.ScopeSheetsChanged += ChildSheetChanged;
+            var resources = _dom.TakeInitialResources();
+            // Start the first CSS transfers before compiling page bindings and
+            // admitting image downloads. The host queues responses for a frame.
+            _collectingInitialStyles = _trusted && !_scriptsDisabled;
+            CollectStyleLinks();
+            SendStyleRequests();
+            foreach (int i in resources)
+                if (_dom.Connected(i) && _dom.Tag(i) is "canvas" or "img" or "video") InitializeResource(i);
             if (_trusted && !_scriptsDisabled)
             {
                 _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, RequestTask, Tree.Media, Tree,
@@ -278,10 +296,16 @@ public sealed partial class HtmlDocument : IDisposable
                 if (_channels?.Media != null)
                 {
                     _dom.Attached += MediaAttached;
-                    for (int i = 1; i < _dom.Count; i++)
+                    foreach (int i in resources)
                         if (_dom.Tag(i) is "video" or "audio") _script.QueueMedia(i);
                 }
-                CollectStyleLinks();
+                _collectingInitialStyles = false;
+                _script.PendingStyleLinks = _styleOwners.Count;
+                if (_initialStyleErrors != null)
+                {
+                    foreach (int id in _initialStyleErrors) _script.FrameEvent(id, false);
+                    _initialStyleErrors = null;
+                }
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 RunParserScripts();
             }
@@ -291,7 +315,6 @@ public sealed partial class HtmlDocument : IDisposable
                 // scripts must still release those parser barriers without creating a realm.
                 if (_trusted)
                     for (int i = 0; i < _dom.Scripts.Count; i++) _dom.ContinueAfterScript();
-                CollectStyleLinks();
             }
             DeliverResourceHints();
             SendStyleRequests();
@@ -308,14 +331,15 @@ public sealed partial class HtmlDocument : IDisposable
             CollectImages();
             _parserNetworkArmed = true;
             QueueParserLifecycle();
+            _presentInitialFrame = mounted && _dom.Body > 0 && Tree.ContentHeight > 0 &&
+                (_script?.HasFrameWork == true || _pendingParserScript != null || _hostCompletions.Count != 0);
         }
         catch { Dispose(); throw; }
     }
 
     private void CollectStyleLinks()
     {
-        for (int id = 1; id < _dom.Count; id++)
-            if (_dom.Tag(id) == "link" && !_dom.IsSvg(id) && _dom.Connected(id)) ChangeStyleLink(id);
+        foreach (int id in _dom.DocumentLinks()) ChangeStyleLink(id);
     }
 
     private void MediaAttached(int id) => _script?.QueueMedia(id);
@@ -329,6 +353,11 @@ public sealed partial class HtmlDocument : IDisposable
 
     private void OnChange(int id, DomChange change, string? name)
     {
+        if (name == "href" && _dom.Tag(id) == "base")
+        {
+            _styleBaseRevision = -1;
+            if (_allowStyleResources) Tree.BackgroundsChanged = true;
+        }
         if (_pickerRequest is { } picker && (change == DomChange.Children || id == picker.Control || name == "disabled") &&
             !IsInputPickerCurrent(picker)) ReleaseInputPicker(true);
         ChildChanged(id,change,name);
@@ -338,7 +367,6 @@ public sealed partial class HtmlDocument : IDisposable
             QueueHint(change == DomChange.Text ? _dom.Parent(id) : id);
         if (change == DomChange.Attribute && name == "src" && _dom.Tag(id) == "script")
             ParserScriptSourceChanged(id);
-        if(_allowStyleResources && name=="href" && _dom.Tag(id)=="base")Tree.BackgroundsChanged=true;
         if (change == DomChange.Attribute && name is "type" or "readonly" && id == Tree.Focused)
             SetTextControl(id, id, id);
         // Images created with new Image() are intentionally detached while their
@@ -499,10 +527,12 @@ public sealed partial class HtmlDocument : IDisposable
     {
         Check();
         if (!Initialized) return false;
-        int hit = Tree.HitTest(local);
+        var script = _script;
+        bool dispatch = script != null && (script.HasWheelListeners || _dom.HasInlineWheel);
+        int hit = Tree.HitTest(local, wheelScrollOnly: !dispatch);
         if (hit < 0) return false;
         UpdateTime(_clock?.Invoke() ?? PageTime);
-        if (_script != null && !_script.DispatchPointer("wheel", hit, new PagePointer(local.X, local.Y,
+        if (dispatch && !script!.DispatchPointer("wheel", hit, new PagePointer(local.X, local.Y,
             Modifiers: modifiers, Detail: 0, DeltaX: deltaX, DeltaMode: pages ? 2 : 0), deltaY)) return true;
         return Tree.ScrollChain(hit, deltaY, deltaX, pages);
     }
@@ -519,6 +549,15 @@ public sealed partial class HtmlDocument : IDisposable
         Check();
         if (!Initialized || _updating) throw new InvalidOperationException("Invalid frame transaction.");
         UpdateTime(timestampMilliseconds);
+        if (_presentInitialFrame)
+        {
+            // The initial Layout already produced a complete frame. Present it
+            // before running rAF, network completion callbacks and load events.
+            _presentInitialFrame = false;
+            _pending = true;
+            _frames++;
+            return;
+        }
         if (_frameRoot != 0)
         {
             Tree.AdvanceTransitions(PageTime);
@@ -528,16 +567,17 @@ public sealed partial class HtmlDocument : IDisposable
             return;
         }
         ApplyMediaPreferences();
+        SendStyleRequests();
         DeliverResourceHints();
         if (_parserNetworkArmed) ResumeParserScriptRequest();
-        SendImageRequests();
         DrainHostCompletions();
         SendStyleRequests();
         SendFontRequests();
+        SendImageRequests();
         RunScriptTurn("fetch", static (script, _) => script.DeliverFetchCompletions());
         bool imageChanged = SampleImages();
         bool svgChanged = SampleSvg();
-        if (imageChanged || svgChanged || ChildrenNeedFrame()) _pending=true;
+        if (imageChanged || svgChanged || _scheduleBackgrounds || ChildrenNeedFrame()) _pending=true;
         if (Tree.AdvanceTransitions(PageTime)) _pending = true;
         bool runScript = _script is { } script &&
             (script.HasFrameWork || script.NextTaskDue is { } due && due <= PageTime);

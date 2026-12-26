@@ -58,7 +58,7 @@ internal sealed partial class PageScript
             if (count >= 16384) throw new RangeError('Event listener limit exceeded');
             const record = { callback, type, capture: false, once: false, handler: true, passive: false, removed: false };
             list.push(record);
-            if (pointerTypes.has(type)) host.watchPointer(type, 1);
+            watchInput(type, 1);
             count++;
             map.set(type, { source, record });
           }
@@ -119,6 +119,8 @@ internal sealed partial class PageScript
     private readonly Dictionary<int, int> _captures = [];
     private readonly HashSet<int> _pressedPointers = [];
     private int _pointerLock = -1;
+    private int _wheelListeners;
+    internal bool HasWheelListeners => _wheelListeners > 0;
     internal bool HasPointerListeners => _pointerListeners.Count != 0 || _captures.Count != 0 || _pointerLock >= 0;
 
     internal int PointerTarget(int pointerId) => _captures.GetValueOrDefault(pointerId, _pointerLock);
@@ -136,6 +138,8 @@ internal sealed partial class PageScript
         engine.SetFunction<int, int>("__page_lock", element => _pointerLock = element);
         engine.SetFunction<string, int, int>("__page_watchPointer", (type, delta) =>
         {
+            // Wheel listeners do not require mouse movement or hover dispatch.
+            if (type == "wheel") return _wheelListeners += delta;
             int count = _pointerListeners.GetValueOrDefault(type) + delta;
             if (count > 0) _pointerListeners[type] = count;
             else _pointerListeners.Remove(type);

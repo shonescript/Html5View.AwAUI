@@ -140,22 +140,14 @@ internal sealed partial class LayoutTree
             if (playback.Timeline == null || !InViewportTree(id)) continue;
             _hasTimelines = true;
             var next = ApplyWebEffect(id, playback.Sample(_transitionTime, TimelineProgress(id, playback)));
-            ref var style = ref _boxes[id].Style;
-            var updated = style with { Opacity = next.Opacity, Transform = next.Transform, HasTransform = next.HasTransform,
-                Filter = next.Filter, BackdropFilter = next.BackdropFilter, ClipPath = next.ClipPath, Motion = next.Motion };
-            if (updated == style) continue;
-            style = updated;
-            _usesFilters |= next.Filter != null || next.BackdropFilter != null;
-            UsesBackdrop |= next.BackdropFilter != null;
-            EffectDamage(id, true);
+            ApplyAnimatedEffects(id, next);
         }
         foreach (var (key, box) in _generatedBoxes)
         {
             if (box.Playback is not { Timeline: not null } playback || !InViewportTree(key.Id)) continue;
             _hasTimelines = true;
             var next = playback.Sample(_transitionTime, TimelineProgress(key.Id, playback));
-            _fullDamage |= next != box.Style;
-            box.Style = next;
+            UpdatePseudoStyle(key.Id, box, next, box.InFlow);
         }
     }
 
@@ -326,24 +318,14 @@ internal sealed partial class LayoutTree
         _transitionTime = timestamp;
         if (!HasTransitions) return false;
         bool changed = AdvancePseudoBoxes(timestamp);
-        if (changed) _fullDamage = true;
         _playing = 0;
         foreach (var (id, playback) in _animations)
         {
             if (!InViewportTree(id)) { _animations.Remove(id); continue; }
             if (playback.Done) continue;
-            ref var style = ref _boxes[id].Style;
             var next = ApplyWebEffect(id, playback.Sample(timestamp));
             if (!playback.Done) _playing++;
-            bool geometry = next.Transform != style.Transform || next.HasTransform != style.HasTransform ||
-                !Equals(next.Filter, style.Filter) || !Equals(next.BackdropFilter, style.BackdropFilter) || next.Motion != style.Motion;
-            if (!geometry && next.Opacity == style.Opacity && next.ClipPath == style.ClipPath) continue;
-            _usesFilters |= next.Filter != null || next.BackdropFilter != null;
-            UsesBackdrop |= next.BackdropFilter != null;
-            style = style with { Opacity = next.Opacity, Transform = next.Transform, HasTransform = next.HasTransform,
-                Filter = next.Filter, BackdropFilter = next.BackdropFilter, ClipPath = next.ClipPath, Motion = next.Motion };
-            EffectDamage(id, geometry);
-            changed = true;
+            changed |= ApplyAnimatedEffects(id, next);
         }
         List<int>? completed = null;
         foreach (var pair in _transitions)
@@ -362,6 +344,7 @@ internal sealed partial class LayoutTree
             bool visibility = style.Invisible != box.Style.Invisible;
             if (geometry || style.Opacity != box.Style.Opacity || display || size || visibility)
             {
+                if (geometry) DamageEffectBounds(id);
                 box.Style = style;
                 if (display)
                 {
@@ -385,24 +368,114 @@ internal sealed partial class LayoutTree
         return changed;
     }
 
+    private bool ApplyAnimatedEffects(int id, in BoxStyle next)
+    {
+        ref var style = ref _boxes[id].Style;
+        bool geometry = next.Transform != style.Transform || next.HasTransform != style.HasTransform ||
+            !Equals(next.Filter, style.Filter) || !Equals(next.BackdropFilter, style.BackdropFilter) || next.Motion != style.Motion;
+        bool clip = next.ClipPath != style.ClipPath;
+        if (!geometry && !clip && next.Opacity == style.Opacity) return false;
+        // A moving or expanding clip can expose pixels outside its old bounds.
+        // Opacity alone has the same footprint on both sides of the edit.
+        if (geometry || clip) DamageEffectBounds(id);
+        _usesFilters |= next.Filter != null || next.BackdropFilter != null;
+        UsesBackdrop |= next.BackdropFilter != null;
+        style = style with { Opacity = next.Opacity, Transform = next.Transform, HasTransform = next.HasTransform,
+            Filter = next.Filter, BackdropFilter = next.BackdropFilter, ClipPath = next.ClipPath, Motion = next.Motion };
+        EffectDamage(id, geometry);
+        return true;
+    }
+
     private void EffectDamage(int id, bool geometry)
     {
         if (geometry)
         {
             PropagateOverflow(id);
             _horizontalExtent = null;
-            _refreshVisible = _fullDamage = true;
-            return;
+            _refreshVisible = true;
         }
-        // Changing alpha or a hard clip does not move the scrollable bounds.
-        // A clipped subtree or a plain empty block fits inside its known ink
-        // extent. Keep the conservative fallback for overflowing descendants.
+        DamageEffectBounds(id);
+    }
+
+    // Called on either side of a style assignment. Never walk an unbounded
+    // subtree to narrow damage: an enclosing paint clip is also a safe bound.
+    private void DamageEffectBounds(int id)
+    {
+        if (_fullDamage) return;
+        if (id == _html || id == _body || id == _documentRoot) { _fullDamage = true; return; }
+        int budget = 16;
+        if (TryDamageEffectTree(id, ref budget)) return;
+        int target = id;
+        for (int depth = 0; depth < 64 && (uint)id < _boxes.Length; depth++)
+        {
+            ref readonly var box = ref _boxes[id];
+            if (id == _documentRoot || box.Style.Fixed || id == box.Owner || (uint)box.Owner >= _boxes.Length) break;
+            id = box.Owner;
+            if (!HasEffectBox(id)) continue;
+            ref readonly var style = ref _boxes[id].Style;
+            if (style.ClipPath is { } path)
+            {
+                DamageInk(id, path.Resolve(Bounds(id)).Rect);
+                return;
+            }
+            if (style.Clip || style.Mask != null || style.MaskStack != null)
+            {
+                DamageInk(id, Bounds(id));
+                return;
+            }
+        }
+        DamageSubtree(target);
+    }
+
+    private bool HasEffectBox(int id)
+    {
         ref readonly var b = ref _boxes[id];
-        if (!b.Inline && b.Measured && b.Style.Display == BoxDisplay.Block && b.Style.Marker == MarkerType.None &&
-            (b.Style.Clip || b.Flow == null && b.DeferredExtent == 0 && _dom.FlatFirst(id) < 0 &&
-                !_generatedBoxes.ContainsKey((id, true)) && !_generatedBoxes.ContainsKey((id, false))))
-            ChangedPixels(id);
-        else _fullDamage = true;
+        if (!b.Measured || b.Dirty || Slices(id) != null) return false;
+        // Inline text and spans are painted by the enclosing paragraph.
+        return b.Style.Display is BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.Flex or BoxDisplay.Grid or
+            BoxDisplay.InlineBlock or BoxDisplay.InlineFlex or BoxDisplay.InlineGrid ||
+            b.Style.Display == BoxDisplay.Inline && _dom.Tag(id) is "img" or "canvas" or "svg" or "iframe" or "video";
+    }
+
+    private bool TryDamageEffectTree(int id, ref int budget)
+    {
+        if (--budget < 0 || (uint)id >= _boxes.Length || id == _html || id == _body || id == _documentRoot || !HasEffectBox(id))
+            return false;
+        ref readonly var b = ref _boxes[id];
+        ref readonly var style = ref b.Style;
+        if (style.ClipPath is { } path)
+        {
+            DamageInk(id, path.Resolve(Bounds(id)).Rect);
+            return true;
+        }
+        // Markers are painted before the overflow clip. Glyphs in a paragraph
+        // can extend outside the line boxes, even when the flow fits exactly.
+        if (style.Marker != MarkerType.None && _dom.Tag(id) == "li") return false;
+        if (!style.Clip && style.Mask == null && style.MaskStack == null)
+        {
+            if (b.DeferredExtent > 0 || _dom.Tag(id) == "details") return false;
+            if (b.Flow is { } flow)
+            {
+                if (flow.Rows.Count > budget) return false;
+                foreach (var row in flow.Rows)
+                {
+                    if (row.Inline is { } paragraph)
+                    {
+                        if (paragraph.TextIds.Length != 0 || paragraph.Fragments.Length != 0) return false;
+                        foreach (int child in paragraph.Objects)
+                            if (!TryDamageEffectTree(child, ref budget)) return false;
+                    }
+                    else if (!TryDamageEffectTree(row.Node, ref budget)) return false;
+                }
+            }
+            if (_generatedBoxes.Count > 0)
+            {
+                if (_generatedBoxes.TryGetValue((id, true), out var before)) DamagePseudoBox(id, before);
+                if (_generatedBoxes.TryGetValue((id, false), out var after)) DamagePseudoBox(id, after);
+            }
+        }
+        ChangedPixels(id);
+        return true;
     }
 
     private static BoxStyle Sample(BoxStyle target, StyleTransition transition, double timestamp, out bool done)

@@ -194,5 +194,5 @@ internal static class Program
         return name.Length is > 0 and <= 80 ? name : "site";
     }
 
-    private static void Usage() => Console.WriteLine("Usage: Shone.Html5View.SiteCompare --sites sites.json [--baseline-dir browser-ppm-directory] [--output directory] [--width px] [--height px] [--dump-html] [--eval expression] [--set-address] [--live] [--real-fonts]");
+    private static void Usage() => Console.WriteLine("Usage: Shone.Html5View.SiteCompare --sites sites.json [--baseline-dir browser-ppm-directory] [--output directory] [--width px] [--height px] [--dump-html] [--eval expression] [--set-address] [--live] [--real-fonts] [--profile]");
 }

@@ -4,6 +4,12 @@ namespace Shone.Html5;
 
 internal sealed partial class LayoutTree
 {
+    // Both counters are monotonic. RevealViewport covers layout, root and
+    // element scrolls and animated transforms. Include style resolutions for
+    // visibility changes that can be handled without a new layout pass.
+    private long _viewportRevision;
+    internal long VisibilityRevision => _viewportRevision + _styles;
+
     // Called from the rendering opportunity after Ensure, never from geometry reads.
     internal Rect ResizeContent(int id, out Size border)
     {

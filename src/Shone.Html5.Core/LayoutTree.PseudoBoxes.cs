@@ -1,5 +1,6 @@
 using AwAUI;
 using AwAUI.Graphics;
+using System.Numerics;
 
 namespace Shone.Html5;
 
@@ -24,15 +25,22 @@ internal sealed partial class LayoutTree
         _generatedBoxes.TryGetValue(key, out var pseudo);
         ref readonly var owner = ref _boxes[id].Style;
         BoxStyle style = default;
-        if (owner.Display != BoxDisplay.None && css.HasPseudoRules && css.PseudoContent(id, before) == "")
-            style = css.PseudoStyle(id, before, owner, out _, out _);
+        if (owner.Display != BoxDisplay.None && css.HasPseudoRules && css.PseudoContent(id, before) is { } content)
+        {
+            if (content.Length == 0) style = css.PseudoStyle(id, before, owner, out _, out _);
+            else if (owner.Display < BoxDisplay.Block) _boxes[id].GeneratedText |= (byte)(before ? 1 : 2);
+        }
         if (pseudo?.Playback is { Done: false }) _activePseudos--;
         bool inFlow = owner.Display is BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.InlineBlock &&
             owner.Flow?.Columns != true && style.Display is BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.Table &&
             Position(style) == BoxPosition.Static && !Floating(style) && style.Motion?.Path == null;
         if (style.Display == BoxDisplay.None || !inFlow && Position(style) != BoxPosition.Absolute && style.Motion?.Path == null)
         {
-            if (_generatedBoxes.Remove(key)) _fullDamage = true;
+            if (pseudo != null)
+            {
+                DamagePseudoBox(id, pseudo);
+                _generatedBoxes.Remove(key);
+            }
             if (!_all && pseudo?.InFlow == true) Invalidate(id);
             return;
         }
@@ -53,10 +61,18 @@ internal sealed partial class LayoutTree
         if (inFlow) MarkFlow(id, BoxPosition.Static);
         if (!_all && (pseudo.InFlow != inFlow || inFlow && GeometryKey(pseudo.Style) != GeometryKey(style)))
             Invalidate(id);
-        if (pseudo.Style != style) _fullDamage = true;
-        pseudo.InFlow = inFlow;
-        pseudo.Style = style;
-        UsesBackdrop |= style.BackdropFilter != null;
+        UpdatePseudoStyle(id, pseudo, style, inFlow);
+    }
+
+    private bool UpdatePseudoStyle(int id, PseudoBox box, in BoxStyle next, bool inFlow)
+    {
+        UsesBackdrop |= next.BackdropFilter != null;
+        if (box.InFlow == inFlow && box.Style == next) return false;
+        DamagePseudoBox(id, box);
+        box.InFlow = inFlow;
+        box.Style = next;
+        DamagePseudoBox(id, box);
+        return true;
     }
 
     private bool AdvancePseudoBoxes(double timestamp)
@@ -70,9 +86,7 @@ internal sealed partial class LayoutTree
             if (box.Playback is not { Done: false } playback) continue;
             var next = playback.Sample(timestamp);
             if (!playback.Done) _activePseudos++;
-            changed |= next != box.Style;
-            box.Style = next;
-            UsesBackdrop |= next.BackdropFilter != null;
+            changed |= UpdatePseudoStyle(key.Id, box, next, box.InFlow);
         }
         return changed;
     }
@@ -131,20 +145,39 @@ internal sealed partial class LayoutTree
             (s.ClipPath == null || s.ClipPath.Contains(rect, point));
     }
 
+    private void DamagePseudoBox(int id, PseudoBox pseudo)
+    {
+        if (_all || _fullDamage || pseudo.Style.Display == BoxDisplay.None || pseudo.Style.Opacity <= 0 || pseudo.Style.Invisible) return;
+        if (!HasEffectBox(id)) { DamageEffectBounds(id); return; }
+        var owner = Bounds(id);
+        if (!TryPseudoInk(id, pseudo, owner, out _, out _, out _, out var ink)) return;
+        if (_boxes[id].Style.Clip) ink = ink.Intersect(owner);
+        DamageInk(id, ink);
+    }
+
+    private bool TryPseudoInk(int id, PseudoBox pseudo, Rect reference, out Rect rect,
+        out Matrix3x2 matrix, out Rect bounds, out Rect ink)
+    {
+        ref readonly var s = ref pseudo.Style;
+        reference = reference.Offset(-ScrollLeft(id), -ScrollOffset(id));
+        rect = PseudoRect(pseudo, reference);
+        if (rect.IsEmpty || !rect.IsFinite) { matrix = default; bounds = ink = default; return false; }
+        matrix = BoxMatrix(s, rect);
+        if (s.Motion?.Path != null) matrix *= PathMatrix(s, rect, reference, _boxes[id].Style.Radius);
+        bounds = EffectBounds(rect, s);
+        var effectBounds = s.Filter?.Inflate(bounds) ?? bounds;
+        if (s.BackdropFilter is { } backdropFilter) effectBounds = backdropFilter.Inflate(effectBounds);
+        ink = effectBounds.TransformBounds(matrix);
+        return true;
+    }
+
     private void PaintPseudoBox(DrawingContext dc, int id, bool before, Rect reference, Rect clip)
     {
         if (_generatedBoxes.Count == 0 || !_generatedBoxes.TryGetValue((id,before), out var pseudo)) return;
         ref readonly var s = ref pseudo.Style;
         if (s.Opacity <= 0 || s.Invisible) return;
-        reference = reference.Offset(-ScrollLeft(id), -ScrollOffset(id));
-        var rect = PseudoRect(pseudo, reference);
-        if (rect.IsEmpty || !rect.IsFinite) return;
-        var matrix = BoxMatrix(s, rect);
-        if (s.Motion?.Path != null) matrix *= PathMatrix(s, rect, reference, _boxes[id].Style.Radius);
-        var bounds = EffectBounds(rect, s);
-        var effectBounds = s.Filter?.Inflate(bounds) ?? bounds;
-        if (s.BackdropFilter is { } backdropFilter) effectBounds = backdropFilter.Inflate(effectBounds);
-        if (!TryInverse(matrix, out var inverse) || !effectBounds.TransformBounds(matrix).Intersects(clip)) return;
+        if (!TryPseudoInk(id, pseudo, reference, out var rect, out var matrix, out var bounds, out var ink) ||
+            !ink.Intersects(clip) || !TryInverse(matrix, out var inverse)) return;
         var output = clip.TransformBounds(inverse);
         if (s.Mask != null) output = output.Intersect(rect);
         if (!output.IsFinite || output.IsEmpty) return;

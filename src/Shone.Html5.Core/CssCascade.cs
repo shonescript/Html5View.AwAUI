@@ -2,22 +2,14 @@ using System.Numerics;
 
 namespace Shone.Html5;
 
-// A stylesheet snapshot. Only selectors and declarations are cached, never DOM matches:
-// a class mutation or reparent is immediately visible on the next Compute for that node.
+// A stylesheet snapshot. Ancestor filters and static parent matches are only
+// reusable within a single DOM revision. State and container queries stay live.
 internal sealed partial class CssCascade
 {
     private readonly DomTree _dom;
-    private readonly Dictionary<string, List<Rule>> _ids = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<Rule>> _classes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<Rule>> _tags = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<Rule>> _attributes = new(StringComparer.Ordinal);
-    private readonly List<Rule> _universal = [];
-    private readonly Dictionary<string, List<Rule>> _pseudoIds = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<Rule>> _pseudoClasses = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<Rule>> _pseudoTags = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<Rule>> _pseudoAttributes = new(StringComparer.Ordinal);
-    private readonly List<Rule> _pseudoUniversal = [];
-    internal bool HasPseudoRules { get; private set; }
+    private readonly RuleIndex _rules = new();
+    private RuleIndex? _beforeRules, _afterRules;
+    internal bool HasPseudoRules => _beforeRules != null || _afterRules != null;
     private readonly HashSet<string> _ancestorAttributes = new(StringComparer.OrdinalIgnoreCase);
     private const string Whitespace = " \t\r\n\f";
     private const int MaxInlineLength = 65_536;
@@ -33,15 +25,13 @@ internal sealed partial class CssCascade
         return (rank & Inner) == 0 ? rank | Inner : rank & ~Inner;
     }
 
-    private sealed record HostRule(Part[] Parts, ulong Rank, VariableBlock Block);
+    private sealed record HostRule(Part[] Parts, ulong Rank, VariableBlock Block, Guard? Guard, bool Starting);
     private List<HostRule>? _hostRules;
     private readonly int _host;
     internal CssCascade? HostScope { get; set; }
     internal CssVariableEnvironment? HostVariables { get; set; }
 
     private enum PseudoTarget : byte { None, Before, After, Invalid }
-    private sealed record Rule(Part[] Parts, ulong Rank, Declaration[] Values, VariableBlock? Variables,
-        PseudoTarget Target, string? Content, bool HasContent, bool ContentImportant);
     private sealed record Part(string? Tag, Test[] Tests, bool Direct, bool Adjacent, bool General);
     internal bool Relational { get; private set; }
     private static readonly Group Anchor = new([], 0);
@@ -176,9 +166,8 @@ internal sealed partial class CssCascade
             PseudoTarget target = StripPseudoTarget(ref selector);
             if (target == PseudoTarget.Invalid || target == PseudoTarget.None && count == 0 && variables == null) continue;
             Require(++order <= 32_768);
-            if (_readingStart && target == PseudoTarget.None) (_startRules ??= []).Add(order);
-            else if (_readingStart) continue;
-            if (_guard != null) (_guards ??= []).Add(order, _guard);
+            if (_readingStart && target != PseudoTarget.None) continue;
+            HasStartingStyle |= _readingStart;
             if (selector.StartsWith(":host", StringComparison.Ordinal))
             {
                 if (_host < 0) continue;
@@ -191,7 +180,7 @@ internal sealed partial class CssCascade
                     // Compile into the outer cascade at substitution time. Handles
                     // for fonts, gradients, grid tracks, etc. are snapshot-local.
                     hostBlock ??= new(variables?.Custom ?? [], variables?.Deferred ?? declarations.ToString());
-                    (_hostRules ??= []).Add(new(parts, rank, hostBlock));
+                    (_hostRules ??= []).Add(new(parts, rank, hostBlock, _guard, _readingStart));
                     continue;
                 }
             }
@@ -261,7 +250,7 @@ internal sealed partial class CssCascade
 
     internal bool AffectsDescendants(string attributeName) => _ancestorAttributes.Contains(attributeName);
 
-    internal BoxStyle Compute(int id, BoxStyle inherited) => Compute(id, inherited, out _);
+    internal BoxStyle Compute(int id, in BoxStyle inherited) => Compute(id, inherited, out _);
 
     private Dictionary<string, int>? _svgPaintValues;
     private List<string>? _svgPaints;
@@ -272,18 +261,18 @@ internal sealed partial class CssCascade
         return paint;
     }
 
-    internal BoxStyle Compute(int id, BoxStyle inherited, out bool variablesChanged) =>
+    internal BoxStyle Compute(int id, in BoxStyle inherited, out bool variablesChanged) =>
         Compute(id, inherited, out variablesChanged, out _);
 
-    internal BoxStyle StartingStyle(int id, BoxStyle inherited) =>
+    internal BoxStyle StartingStyle(int id, in BoxStyle inherited) =>
         Compute(id, inherited, out _, out _, starting: true);
 
-    private BoxStyle Compute(int id, BoxStyle inherited, out bool variablesChanged, out SvgPaint paint, bool starting = false)
+    private BoxStyle Compute(int id, in BoxStyle inherited, out bool variablesChanged, out SvgPaint paint, bool starting = false)
     {
         paint = default;
         variablesChanged = false;
-        if (id == 0 || _dom.Tag(id) == "#document") return new() { Display = BoxDisplay.Block };
         string tag = _dom.Tag(id);
+        if (id == 0 || tag == "#document") return new() { Display = BoxDisplay.Block };
         if (tag is "#comment" or "#doctype") return new() { Display = BoxDisplay.None };
         if (tag == "#text") return new()
         {
@@ -294,6 +283,15 @@ internal sealed partial class CssCascade
             WordBreak = inherited.WordBreak, OverflowWrap = inherited.OverflowWrap, TextIndent = inherited.TextIndent,
             FontWeight = inherited.FontWeight, FontList = inherited.FontList, FontStyle = inherited.FontStyle, Family = inherited.Family, WhiteSpace = inherited.WhiteSpace
         };
+        return ComputeElement(id, tag, inherited, out variablesChanged, out paint, starting);
+    }
+
+    // Keep the large declaration scratch frame off the text-node path.
+    private BoxStyle ComputeElement(int id, string tag, in BoxStyle inherited, out bool variablesChanged,
+        out SvgPaint paint, bool starting)
+    {
+        paint = default;
+        variablesChanged = false;
         Span<Declaration> winners = stackalloc Declaration[(int)Property.Count];
         winners.Clear();
         VariableWork work = default;
@@ -305,26 +303,11 @@ internal sealed partial class CssCascade
             foreach (var rule in hosts)
             {
                 if (budget <= 0) break;
-                if (!starting && inner._startRules?.Contains((ushort)rule.Rank) == true ||
-                    !inner.ConditionsMatch(rule.Rank, id) || !Matches(_dom, rule.Parts, id, ref budget, host: id)) continue;
+                if (!starting && rule.Starting || rule.Guard != null && !inner.ConditionsMatch(rule.Guard, id) ||
+                    !Matches(_dom, rule.Parts, id, ref budget, host: id)) continue;
                 work.Add(rule.Block, rule.Rank | Inner);
             }
-        Match(_universal, id, winners, ref work, ref budget, starting);
-        if (_tags.TryGetValue(tag, out var rules)) Match(rules, id, winners, ref work, ref budget, starting);
-        if (_ids.Count != 0 && _dom.Attribute(id, "id") is { } key && _ids.TryGetValue(key, out rules))
-            Match(rules, id, winners, ref work, ref budget, starting);
-        if (_classes.Count != 0 && _dom.Attribute(id, "class") is { } names)
-        {
-            var lookup = _classes.GetAlternateLookup<ReadOnlySpan<char>>();
-            var classes = names.AsSpan();
-            foreach (var range in classes.SplitAny(Whitespace))
-                if (lookup.TryGetValue(classes[range], out rules)) Match(rules, id, winners, ref work, ref budget, starting);
-        }
-        foreach (var (name, bucket) in _attributes)
-        {
-            if (budget <= 0) break;
-            if (_dom.Attribute(id, name) != null) Match(bucket, id, winners, ref work, ref budget, starting);
-        }
+        if (_dom.IsElement(id)) MatchIndex(_rules, id, tag, winners, ref work, budget, starting);
         if (_dom.Attribute(id, "style") is { Length: > 0 } inline)
         {
             if (inline.Length <= MaxInlineLength && inline != _lastInline)
@@ -432,18 +415,6 @@ internal sealed partial class CssCascade
     private int _inlineCount;
     private string? _lastInline;
 
-    private void Match(List<Rule> rules, int id, Span<Declaration> winners, ref VariableWork work, ref int budget, bool starting)
-    {
-        foreach (var rule in rules)
-        {
-            if (budget <= 0) break;
-            if (rule.Target != PseudoTarget.None || !starting && _startRules?.Contains((ushort)rule.Rank) == true || !ConditionsMatch(rule.Rank, id)) continue;
-            if (!Matches(_dom, rule.Parts, id, ref budget, host: _host)) continue;
-            Apply(rule.Values, rule.Rank, winners);
-            if (rule.Variables != null) work.Add(rule.Variables, rule.Rank);
-        }
-    }
-
     private void Apply(ReadOnlySpan<Declaration> values, ulong rank, Span<Declaration> winners)
     {
         foreach (ref readonly var value in values)
@@ -545,10 +516,10 @@ internal sealed partial class CssCascade
 
     private static bool TestAttributes(DomTree dom, Test[] tests, int id, ref int budget, int anchor)
     {
-        foreach (var test in tests)
+        foreach (ref readonly var test in tests.AsSpan())
         {
             if (test.Op == '@' && test.Options == null) continue;
-            if (test.Options is { } group)
+            if (test.Options is { } group && test.Name != "nth-child")
             {
                 if (ReferenceEquals(group, Anchor))
                 {
@@ -594,6 +565,7 @@ internal sealed partial class CssCascade
 
     private static bool HasWord(ReadOnlySpan<char> words, string word)
     {
+        if (words.Length <= word.Length) return words.SequenceEqual(word) && !words.ContainsAny(Whitespace);
         foreach (var range in words.SplitAny(Whitespace))
             if (words[range].SequenceEqual(word)) return true;
         return false;
@@ -604,24 +576,15 @@ internal sealed partial class CssCascade
     {
         var parts = ParseSelector(selector, ref rank, out string? id, out string? cls, out string? attribute, parent);
         if (parts == null) return;
-        if (target is PseudoTarget.Before or PseudoTarget.After)
-        {
-            rank += 1UL << 16;
-            HasPseudoRules = true;
-        }
+        if (target is PseudoTarget.Before or PseudoTarget.After) rank += 1UL << 16;
         RegisterDependencies(parts, false);
-        var rule = new Rule(parts, rank, values, variables, target, content, hasContent, contentImportant);
-        bool pseudo = target != PseudoTarget.None;
-        if (id != null) Add(pseudo ? _pseudoIds : _ids, id, rule);
-        else if (cls != null) Add(pseudo ? _pseudoClasses : _classes, cls, rule);
-        else if (parts[0].Tag is { } tagKey) Add(pseudo ? _pseudoTags : _tags, tagKey.ToLowerInvariant(), rule);
-        else if (attribute != null)
+        var index = target switch
         {
-            var index = pseudo ? _pseudoAttributes : _attributes;
-            Add(index, attribute, rule);
-            Require(index.Count <= 256);
-        }
-        else (pseudo ? _pseudoUniversal : _universal).Add(rule);
+            PseudoTarget.Before => _beforeRules ??= new(),
+            PseudoTarget.After => _afterRules ??= new(),
+            _ => _rules
+        };
+        index.Add(parts, rank, values, variables, content, hasContent, contentImportant, id, cls, attribute, _guard, _readingStart);
     }
 
     private readonly HashSet<Group> _registered = new(ReferenceEqualityComparer.Instance);
@@ -643,6 +606,7 @@ internal sealed partial class CssCascade
             {
                 if (test.Options is { } group)
                 {
+                    if (test.Name == "nth-child") Structural = true;
                     Relational |= test.Op == 'H';
                     if (_registered.Add(group))
                         foreach (var option in group.Alternatives) RegisterDependencies(option, true);
@@ -764,12 +728,6 @@ internal sealed partial class CssCascade
         }
         parts.Reverse();
         return parts.ToArray();
-    }
-
-    private static void Add(Dictionary<string, List<Rule>> index, string key, Rule rule)
-    {
-        if (!index.TryGetValue(key, out var rules)) index.Add(key, rules = []);
-        rules.Add(rule);
     }
 
     private static bool ReadAttribute(ref ReadOnlySpan<char> s, string name, out Test test)

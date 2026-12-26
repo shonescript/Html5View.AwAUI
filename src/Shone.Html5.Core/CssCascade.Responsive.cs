@@ -11,17 +11,14 @@ internal sealed partial class CssCascade
     private sealed record Guard(Guard? Outer, Condition? Media, ContainerQuery? Container);
     private Guard? _guard;
     private bool _readingStart;
-    private HashSet<int>? _startRules;
-    internal bool HasStartingStyle => _startRules != null;
-    private Dictionary<int, Guard>? _guards;
+    internal bool HasStartingStyle { get; private set; }
     private int _element;
     private List<string>? _containerNames;
     internal bool UsesContainers { get; private set; }
     internal Func<int, ScrollState>? GetScrollState { get; init; }
 
-    private bool ConditionsMatch(ulong rank, int id)
+    private bool ConditionsMatch(Guard? guard, int id)
     {
-        if (_guards == null || !_guards.TryGetValue((ushort)rank, out var guard)) return true;
         for (; guard != null; guard = guard.Outer)
         {
             if (guard.Media is { Active: false }) return false;
@@ -390,16 +387,15 @@ internal sealed partial class CssCascade
             case "last-child": return ElementSibling(dom, id, false, ref budget) < 0;
             case "only-child": return ElementSibling(dom, id, true, ref budget) < 0 && ElementSibling(dom, id, false, ref budget) < 0;
             case "nth-child":
+                if (test.Options == null) return NthMatches(test.Value, dom.ElementOrdinal(id, ref budget));
+                if (!MatchesAny(dom, test.Options, id, ref budget)) return false;
                 int ordinal = 0;
-                int parent = dom.Parent(id);
-                for (int sibling = parent < 0 ? -1 : dom.FirstChild(parent); sibling >= 0; sibling = dom.NextSibling(sibling))
+                for (int sibling = dom.PreviousSibling(id); sibling >= 0; sibling = dom.PreviousSibling(sibling))
                 {
                     Require(--budget >= 0);
-                    if (!dom.IsElement(sibling) || test.Options is { } filter && !MatchesAny(dom, filter, sibling, ref budget)) continue;
-                    ordinal++;
-                    if (sibling == id) break;
+                    if (dom.IsElement(sibling) && MatchesAny(dom, test.Options, sibling, ref budget)) ordinal++;
                 }
-                return NthMatches(test.Value, ordinal);
+                return NthMatches(test.Value, ordinal + 1);
             case "empty":
                 for (int c = dom.FirstChild(id); c >= 0; c = dom.NextSibling(c))
                 {

@@ -20,6 +20,14 @@ public sealed partial class HtmlDocument
     // request.  Keep an explicit opt-out for hosts that want to tighten this
     // capability without disabling script fetches or navigation as a whole.
     private bool _allowStyleResources, _scheduleStyles;
+    private bool _collectingInitialStyles;
+    private HashSet<int>? _initialStyleErrors;
+
+    private void StyleEvent(int id, bool loaded)
+    {
+        if (_collectingInitialStyles && !loaded) (_initialStyleErrors ??= []).Add(id);
+        else _script?.FrameEvent(id, loaded);
+    }
 
     /// <summary>Retained for source compatibility. Trusted documents already allow stylesheet
     /// and CSS resource requests by default. The configured request handler still owns transport,
@@ -43,6 +51,7 @@ public sealed partial class HtmlDocument
     private void ChangeStyleLink(int id)
     {
         QueueHint(id);
+        _initialStyleErrors?.Remove(id);
         _script?.FrameEvent(id, null);
         if (_styleOwners.Remove(id, out var previous))
         {
@@ -51,7 +60,11 @@ public sealed partial class HtmlDocument
             if (transfer.Owners.Count == 0)
             {
                 _styleTransfers.Remove(previous);
-                if (transfer.Token != null) CancelHostRequest(transfer.Token);
+                if (transfer.Token != null)
+                {
+                    CancelHostRequest(transfer.Token);
+                    _scheduleStyles = _styleTransfers.Values.Any(t => t.Token == null);
+                }
             }
             if (_script != null) _script.PendingStyleLinks = _styleOwners.Count;
         }
@@ -68,7 +81,7 @@ public sealed partial class HtmlDocument
         if (!sheet) return;
         if (!_allowStyleResources || _styleGeneration >= 128 || !StyleAddress(href, out var target))
         {
-            _script?.FrameEvent(id, false);
+            StyleEvent(id, false);
             return;
         }
         if (!_styleTransfers.TryGetValue(target, out var pending)) _styleTransfers.Add(target, pending = new());
@@ -79,18 +92,24 @@ public sealed partial class HtmlDocument
         Request();
     }
 
-    private double _styleBaseRevision=-1;
+    private int _styleBaseHead;
+    private double _styleBaseRevision = -1;
     private Uri? _styleBase;
     private Uri? StyleBase()
     {
         // URL tokens in linked sheets have already been resolved against their
         // final response URL. Inline CSS and link href use the document base.
-        if(_styleBaseRevision!=_dom.QueryRevision)
+        // Only direct children of head and changes to base[href] affect this
+        // lookup. Adding body nodes while the parser runs is very common.
+        int head = _dom.Head;
+        double version = head > 0 ? _dom.ChildVersion(head) : 0;
+        if (_styleBaseHead != head || _styleBaseRevision != version)
         {
-            _styleBaseRevision=_dom.QueryRevision;
+            _styleBaseHead = head;
+            _styleBaseRevision = version;
             _styleBase=null;
-            if(_dom.Head>0)
-                for(int i=_dom.FirstChild(_dom.Head);i>0;i=_dom.NextSibling(i))
+            if(head>0)
+                for(int i=_dom.FirstChild(head);i>0;i=_dom.NextSibling(i))
                 {
                     if(_dom.Tag(i)!="base" || _dom.IsSvg(i) || _dom.Attribute(i,"href") is not {} href)continue;
                     if(href.Length<=8192 && !ContainsControl(href) && TryNavigationAddress(href.Trim(),out var basis))
@@ -120,6 +139,7 @@ public sealed partial class HtmlDocument
         if (!_scheduleStyles) return;
         _scheduleStyles = false;
         int active = _styleTransfers.Values.Count(t => t.Token != null);
+        List<(string Target, StyleTransfer Transfer)>? deferred = null;
         foreach (var (target, transfer) in _styleTransfers.ToArray())
         {
             if (transfer.Token != null || _styleTransfers.GetValueOrDefault(target) != transfer) continue;
@@ -129,6 +149,33 @@ public sealed partial class HtmlDocument
                 continue;
             }
             if (active >= 4) continue;
+            // Screen styles go first. A shared response is critical if any
+            // current owner matches. Always use spare slots for other media.
+            if (_styleTransfers.Count > 4 && !AppliesToViewport(transfer))
+            {
+                (deferred ??= []).Add((target, transfer));
+                continue;
+            }
+            Start(target, transfer);
+        }
+        if (deferred != null)
+            foreach (var (target, transfer) in deferred)
+            {
+                if (active >= 4) break;
+                if (transfer.Token == null && _styleTransfers.GetValueOrDefault(target) == transfer)
+                    Start(target, transfer);
+            }
+
+        bool AppliesToViewport(StyleTransfer transfer)
+        {
+            foreach (int id in transfer.Owners.Keys)
+                if (_dom.Attribute(id, "media")?.Trim() is not { Length: > 0 } media ||
+                    MediaQuery.Parse(media).Matches(Tree.Media)) return true;
+            return false;
+        }
+
+        void Start(string target, StyleTransfer transfer)
+        {
             try
             {
                 var token = StartScriptFetch("GET", target, default, [new("Accept", "text/css")],
@@ -165,21 +212,27 @@ public sealed partial class HtmlDocument
             }
             catch (DecoderFallbackException) { }
         }
-        bool success = _styleCache.TryGetValue(target, out var data);
+        string? resolved = null;
+        bool opaqueSheet = false;
+        if (_styleCache.TryGetValue(target, out var data))
+        {
+            opaqueSheet = data.Opaque || data.Address.GetLeftPart(UriPartial.Authority) != _address?.GetLeftPart(UriPartial.Authority);
+            try { resolved = CssCascade.ResolveSheetUrls(data.Text, data.Address); }
+            catch (InvalidOperationException) { }
+        }
         foreach (var (id, generation) in transfer.Owners)
         {
             _styleOwners.Remove(id);
             bool installed = false;
-            if (success)
+            if (resolved != null)
             {
-                bool opaque = data.Opaque || data.Address.GetLeftPart(UriPartial.Authority) != _address?.GetLeftPart(UriPartial.Authority);
-                try { _dom.InstallStyleLink(id, generation, data.Address, data.Text, opaque); installed = true; }
+                try { _dom.InstallStyleLink(id, generation, data.Address, data.Text, resolved, opaqueSheet, Tree.Media); installed = true; }
                 catch (InvalidOperationException) { }
             }
-            _script?.FrameEvent(id, installed);
+            StyleEvent(id, installed);
         }
         if (_script != null) _script.PendingStyleLinks = _styleOwners.Count;
-        _scheduleStyles = _styleTransfers.Count != 0;
+        _scheduleStyles = _styleTransfers.Values.Any(t => t.Token == null);
         Request();
     }
 
@@ -203,6 +256,7 @@ public sealed partial class HtmlDocument
         _styleTransfers.Clear();
         _styleOwners.Clear();
         _styleCache.Clear();
+        _initialStyleErrors = null;
         if (_script != null) _script.PendingStyleLinks = 0;
     }
 }

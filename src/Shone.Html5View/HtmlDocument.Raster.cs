@@ -24,7 +24,7 @@ public sealed partial class HtmlDocument
     private readonly Dictionary<int, Playback> _animatedSources = [];
     private int _animationFrames, _playingImages;
 
-    private static bool MatchesMedia(byte[] bytes,string media) => ImageDecoder.DetectFormat(bytes) switch
+    private static bool MatchesMedia(ReadOnlySpan<byte> bytes,string media) => ImageDecoder.DetectFormat(bytes) switch
     {
         ImageFormat.Png => media=="image/png",
         ImageFormat.Gif => media=="image/gif",

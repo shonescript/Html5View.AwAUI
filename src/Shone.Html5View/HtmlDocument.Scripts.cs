@@ -28,12 +28,20 @@ public sealed partial class HtmlDocument
         internal bool ModuleStarted;
         internal bool ModuleCompleted;
         internal Exception? ModuleError;
-        internal byte[]? ResponseBytes;
+        internal ReadOnlyMemory<byte>? ResponseBytes;
         internal long Generation;
         internal HtmlHostRequestToken? Token;
         internal string? Source;
         internal Uri? Address;
         internal ExternalModuleGraph? ModuleGraph;
+
+        internal void MarkExecuted()
+        {
+            Executed = true;
+            Source = null;
+            ResponseBytes = null;
+            ModuleGraph = null;
+        }
     }
 
     private sealed class ExternalModuleGraph(ScheduledScript scheduled)
@@ -270,15 +278,17 @@ public sealed partial class HtmlDocument
         bool success = error == null && response is { StatusCode: >= 200 and < 300 } &&
             withinBudget;
         scheduled.Completed = true;
-        scheduled.ResponseBytes = success && scheduled.Item.Module && response is { } raw ? raw.Body.ToArray() : null;
-        scheduled.Source = success && response is { } accepted ? DecodeExternalScript(accepted.Body.Span) : null;
+        // RegisterModuleSource decodes modules on demand, after its cache lookup.
+        // Keep only the response snapshot until then, including across suspension.
+        scheduled.ResponseBytes = success && scheduled.Item.Module ? response!.Body : null;
+        scheduled.Source = success && !scheduled.Item.Module ? DecodeExternalScript(response!.Body.Span) : null;
         if (response?.FinalUrl is { } finalUrl) scheduled.Address = finalUrl;
         if (scheduled.Item.Module)
         {
-            if (scheduled.Async && scheduled.Source != null) StartExternalModuleGraph(scheduled);
+            if (scheduled.Async && scheduled.ResponseBytes.HasValue) StartExternalModuleGraph(scheduled);
             else if (scheduled.Async)
             {
-                scheduled.Executed = true;
+                scheduled.MarkExecuted();
                 _script?.FrameEvent(scheduled.Item.Element, false);
             }
         }
@@ -288,8 +298,8 @@ public sealed partial class HtmlDocument
             {
                 EvaluateParserScript(source, $"script[{scheduled.Index + 1}]", scheduled.Item.Element);
             }
-            scheduled.Executed = true;
-            _script?.FrameEvent(scheduled.Item.Element, scheduled.Source != null);
+            scheduled.MarkExecuted();
+            _script?.FrameEvent(scheduled.Item.Element, success);
         }
         else if (scheduled.Source == null && _dom.ParserComplete)
             _script?.FrameEvent(scheduled.Item.Element, false);
@@ -315,10 +325,10 @@ public sealed partial class HtmlDocument
             {
                 ScheduledScript script = _deferredScripts[0];
                 if (!script.Completed) break;
-                if (script.Source == null)
+                if (script.Source == null && !script.ResponseBytes.HasValue)
                 {
                     _deferredScripts.RemoveAt(0);
-                    script.Executed = true;
+                    script.MarkExecuted();
                     _script?.FrameEvent(script.Item.Element, false);
                     RefreshScriptLoadCounts();
                     continue;
@@ -332,14 +342,14 @@ public sealed partial class HtmlDocument
                     }
                     if (!script.ModuleCompleted) break;
                     _deferredScripts.RemoveAt(0);
-                    script.Executed = true;
+                    script.MarkExecuted();
                     _script?.FrameEvent(script.Item.Element, script.ModuleError == null);
                     RefreshScriptLoadCounts();
                     continue;
                 }
                 _deferredScripts.RemoveAt(0);
-                EvaluateParserScript(script.Source, $"script[{script.Index + 1}]", script.Item.Element);
-                script.Executed = true;
+                EvaluateParserScript(script.Source!, $"script[{script.Index + 1}]", script.Item.Element);
+                script.MarkExecuted();
                 _script?.FrameEvent(script.Item.Element, true);
                 RefreshScriptLoadCounts();
             }
@@ -376,13 +386,13 @@ public sealed partial class HtmlDocument
 
     private void StartExternalModuleGraph(ScheduledScript scheduled)
     {
-        if (scheduled.ModuleStarted || scheduled.Source == null || scheduled.Address == null) return;
+        if (scheduled.ModuleStarted || scheduled.ResponseBytes is not { } bytes || scheduled.Address == null) return;
         scheduled.ModuleStarted = true;
         var graph = new ExternalModuleGraph(scheduled);
         scheduled.ModuleGraph = graph;
         try
         {
-            RegisterModuleSource(graph, scheduled.Address, scheduled.ResponseBytes ?? Encoding.UTF8.GetBytes(scheduled.Source), null);
+            RegisterModuleSource(graph, scheduled.Address, bytes, null);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -518,7 +528,7 @@ public sealed partial class HtmlDocument
         scheduled.ModuleError = error;
         if (scheduled.Async)
         {
-            scheduled.Executed = true;
+            scheduled.MarkExecuted();
             _script?.FrameEvent(scheduled.Item.Element, error == null);
             RefreshScriptLoadCounts();
         }
@@ -617,10 +627,11 @@ public sealed partial class HtmlDocument
 
     private void ResumeParserScriptRequest()
     {
+        if (_lifecycleRequested) return; // Parser, deferred and async entries are all settled.
         if (_pendingParserScript is { Token: null }) StartPendingParserScript();
         StartScheduledScripts();
         foreach (var scheduled in _scheduledScripts)
-            if (scheduled.Item.Module && scheduled.Async && scheduled.Completed && scheduled.Source != null && !scheduled.ModuleStarted)
+            if (scheduled.Item.Module && scheduled.Async && scheduled.Completed && scheduled.ResponseBytes.HasValue && !scheduled.ModuleStarted)
                 StartExternalModuleGraph(scheduled);
         DrainDeferredScripts();
         QueueParserLifecycle();

@@ -20,6 +20,7 @@ internal sealed partial class LayoutTree
         public int Owner, Slot, Ordinal;
         public float Available, AvailableHeight, DeferredExtent;
         public bool Measured, Dirty, Inline, Complex, AbsolutePath, Wrapped, FloatPath, IndefiniteHeightBasis;
+        public byte GeneratedText;
         public GridConstraint GridConstraint;
     }
 
@@ -32,6 +33,7 @@ internal sealed partial class LayoutTree
     private CssCascade _css;
     private readonly Dictionary<int,CssCascade> _scopes = [];
     private bool _usesFilters;
+    private bool _hasNestedWheelPort;
     internal bool UsesBackdrop { get; private set; }
     // Node numbers belong to the shared DOM arena. A small secondary document
     // may start at a large index. Allocate only pages actually used by it.
@@ -74,7 +76,6 @@ internal sealed partial class LayoutTree
     private const int MaxPseudoTextPerLayout = 1_048_576;
     private int _pseudoTextWork;
     private long _styles, _layouts, _paragraphs, _barriers, _paints, _visited, _batches;
-    private Rect _damage;
     private bool _fullDamage = true;
     internal float ScrollX { get; private set; }
     internal float ScrollY { get; private set; }
@@ -176,6 +177,7 @@ internal sealed partial class LayoutTree
         bool resized = _viewport != size;
         _viewport = size;
         Dpr = dpr;
+        if (_documentRoot == 0) _dom.ActivateLinkedStyles(Media);
         if (_css.UpdateMedia(Media)) _all = true;
         foreach (var scope in _scopes.Values)
             if (scope.UpdateMedia(Media)) _all = true;
@@ -198,7 +200,6 @@ internal sealed partial class LayoutTree
         _style.Add(id);
         _subtrees.Add(id);
         InvalidateFollowing(id);
-        if (_css.HasPseudoRules) Invalidate(_dom.FlatParent(id));
     }
 
     private void FormValueChanged(int id)
@@ -351,7 +352,6 @@ internal sealed partial class LayoutTree
                 InvalidateFollowing(id);
             }
             if (name is "width" or "height" && _dom.Tag(id) is "canvas" or "img" or "iframe" or "video") Invalidate(id);
-            if (_css.HasPseudoRules) Invalidate(_dom.FlatParent(id));
         }
         else
         {
@@ -401,20 +401,23 @@ internal sealed partial class LayoutTree
         if (!_fullDamage && (uint)id < _boxes.Length)
         {
             if (Slices(id) != null) _fullDamage = true;
-            else
-            {
-                var bounds = EffectBounds(Bounds(id), _boxes[id].Style);
-                for (int i = id; (uint)i < _boxes.Length && _boxes[i].Measured; i = _boxes[i].Owner)
-                {
-                    ref readonly var parent = ref _boxes[i];
-                    if (_usesFilters && parent.Style.Filter is { } filter) bounds = filter.Inflate(bounds);
-                    if (_usesFilters && parent.Style.BackdropFilter is { } backdropFilter) bounds = backdropFilter.Inflate(bounds);
-                    if (parent.Style.MatrixRequired) bounds = bounds.TransformBounds(LocalMatrix(i, Bounds(i)));
-                    if (i == _documentRoot || parent.Style.Fixed || parent.Owner == i) break;
-                }
-                Damage(bounds.Inflate(1));
-            }
+            else DamageInk(id, EffectBounds(Bounds(id), _boxes[id].Style));
         }
+    }
+
+    private void DamageInk(int id, Rect bounds)
+    {
+        bool overlay = false;
+        for (int i = id; (uint)i < _boxes.Length && _boxes[i].Measured; i = _boxes[i].Owner)
+        {
+            ref readonly var parent = ref _boxes[i];
+            if (_usesFilters && parent.Style.Filter is { } filter) bounds = filter.Inflate(bounds);
+            if (_usesFilters && parent.Style.BackdropFilter is { } backdropFilter) bounds = backdropFilter.Inflate(bounds);
+            if (parent.Style.MatrixRequired) bounds = bounds.TransformBounds(LocalMatrix(i, Bounds(i)));
+            if (parent.Style.Fixed) { overlay = true; break; }
+            if (i == _documentRoot || parent.Owner == i) break;
+        }
+        Damage(bounds.Inflate(1), overlay);
     }
 
     internal void Image(int id, Bitmap? image)
@@ -423,19 +426,10 @@ internal sealed partial class LayoutTree
             _dom.Attribute(id, "alt") is { Length: > 0 };
         if (image == null) _images.Remove(id);
         else _images[id] = image;
-        var s = _boxes[id].Style;
+        ref readonly var s = ref _boxes[id].Style;
         if (fallbackChanged || (s.Width ?? s.WidthFraction ?? (s.WidthSpecified ? null : Dimension(id, "width"))) is null ||
             (s.Height ?? s.HeightFraction ?? (s.HeightSpecified ? null : Dimension(id, "height"))) is null) Invalidate(id);
         else ChangedPixels(id);
-    }
-
-    private void Damage(Rect r) => _damage = _damage.Union(r);
-    internal Rect ConsumeDamage()
-    {
-        var damage = _fullDamage ? Screen : _damage.Intersect(Screen);
-        _fullDamage = false;
-        _damage = default;
-        return damage;
     }
 
     private static bool IsGrid(BoxDisplay role) => role is BoxDisplay.Grid or BoxDisplay.InlineGrid;
@@ -473,12 +467,12 @@ internal sealed partial class LayoutTree
         _refreshVisible = true;
         // An explicit clipped box cannot move later rows when only its contents change.
         if (box.Measured && box.Style.Clip && box.Style.Height.HasValue) ChangedPixels(id);
-        else _fullDamage = true;
+        else DamageSubtree(id);
     }
 
-    private static BoxStyle GeometryKey(BoxStyle style) => style with
+    private static BoxStyle GeometryKey(in BoxStyle style) => style with
     {
-        ClipPath = null, Motion = null, Radius = default,
+        ClipPath = null, Motion = null, Radius = default, MaskStack = null, ImageStack = null,
         Fit = default, Placement = default, ImportantOpacity = false, ImportantTransform = false, HasTransform = false,
         OutlineWidth = 0, OutlineOffset = 0, OutlineStyle = default, OutlineColor = default, DecorationColor = default, DecorationStyle = default, TextShadow = default,
         Invisible = false, IgnorePointer = false, Foreground = default, Background = default, Image = null, Backdrop = null, Mask = null, Filter = null, BackdropFilter = null, Animation = null, Decoration = default, Shadow = default, Opacity = 1,
@@ -505,7 +499,9 @@ internal sealed partial class LayoutTree
         if (_dom.ShadowScope(id) is >= 0 and var scope) cascadeForNode = ShadowCascade(scope);
         var hostScope = _dom.ShadowRootOf(id) is >= 0 and var root ? ShadowCascade(root) : null;
         cascadeForNode.HostScope = hostScope;
-        var after = cascadeForNode.Compute(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle(), out bool variablesChanged);
+        var after = parent >= 0
+            ? cascadeForNode.Compute(id, in _boxes[parent].Style, out bool variablesChanged)
+            : cascadeForNode.Compute(id, new BoxStyle(), out variablesChanged);
         if (hostScope != null) hostScope.HostVariables = cascadeForNode.EnvironmentAt(id);
         if (_dom.Tag(id) == "input" && InputType(id) == "hidden") after = after with { Display = BoxDisplay.None };
         bool entering = before.Display == BoxDisplay.None && after.Display != BoxDisplay.None;
@@ -558,6 +554,12 @@ internal sealed partial class LayoutTree
         bool gridChild = formattingParent >= 0 && (IsGrid(_boxes[formattingParent].Style.Display) || IsFlex(_boxes[formattingParent].Style.Display));
         if (_all) box.Complex = box.AbsolutePath = box.FloatPath = false;
         var position = Position(after);
+        _hasSticky |= position == BoxPosition.Sticky;
+        // A false positive after a removal just retains ordinary hit testing
+        // until the next complete style pass. Include non-scrolling auto boxes
+        // because overscroll-behavior can still stop the chain there.
+        if (!_hasNestedWheelPort && id != _html && id != _documentRoot)
+            _hasNestedWheelPort = after.Overflow >= OverflowMode.Auto || _dom.Tag(id) == "select" && SelectRows(id) > 1;
         bool floating = !gridChild && Floating(after);
         if ((gridChild || floating || position is BoxPosition.Absolute or BoxPosition.Fixed) &&
             after.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex && _dom.IsElement(id))
@@ -581,8 +583,14 @@ internal sealed partial class LayoutTree
             }
         }
         _styles++;
-        if (!_all && before != after)
+        bool changed = !_all && before != after;
+        bool effect = false;
+        if (changed)
         {
+            effect = before.Transform != after.Transform || before.TransformOrigin != after.TransformOrigin ||
+                before.HasTransform != after.HasTransform || before.Clip != after.Clip || before.Filter != after.Filter ||
+                before.ClipPath != after.ClipPath || before.Motion != after.Motion || before.Radius != after.Radius ||
+                before.Opacity != after.Opacity || before.Mask != after.Mask || before.MaskStack != after.MaskStack;
             if (_style.Count == 1 && _style.Contains(id) && _layout.Count == 0 && _subtrees.Count == 0 &&
                 box.Measured && !box.Inline && box.Owner == parent && parent > 0 &&
                 _boxes[parent].Flow is FragmentFlow { AtomicColumns: true } columns && (uint)box.Slot < columns.Rows.Count &&
@@ -602,17 +610,23 @@ internal sealed partial class LayoutTree
             else if (GeometryKey(before) != GeometryKey(after) ||
                 before.Clip != after.Clip && (gridChild || _hasFragments))
             {
-                _fullDamage = true;
+                DamageSubtree(id);
                 Invalidate(id);
             }
+            else if (effect) DamageEffectBounds(id);
             else ChangedPixels(id);
         }
         box.Style = after;
+        byte oldText = box.GeneratedText;
+        box.GeneratedText = 0;
         if ((cascadeForNode.HasPseudoRules || _generatedBoxes.Count != 0) && _dom.IsElement(id))
         {
             ResolvePseudoBox(cascadeForNode, id, true);
             ResolvePseudoBox(cascadeForNode, id, false);
         }
+        // Generated text lives in the surrounding paragraph. Empty generated
+        // boxes have their own damage tracking and need no paragraph reflow.
+        if (!_all && (oldText | box.GeneratedText) != 0) Invalidate(parent);
         if(after.Backdrop!=null)
         {
             BackgroundOwners.Add(id);
@@ -621,25 +635,14 @@ internal sealed partial class LayoutTree
         else if(before.Backdrop!=null && BackgroundOwners.Remove(id))BackgroundsChanged=true;
         if(before.Display!=after.Display && BackgroundOwners.Count!=0)BackgroundsChanged=true;
         if (after.Fixed) _fixed.Add(id); else _fixed.Remove(id);
-        if (!_all && before != after)
+        if (changed)
         {
-            if (before.Shadow != after.Shadow || before.TextShadow != after.TextShadow || before.OutlineExtent != after.OutlineExtent)
+            if (effect || before.Shadow != after.Shadow || before.TextShadow != after.TextShadow || before.OutlineExtent != after.OutlineExtent)
             {
                 PropagateOverflow(id);
                 _refreshVisible = true;
             }
-            if (before.Filter != after.Filter || before.ClipPath != after.ClipPath || before.Motion != after.Motion || before.Radius != after.Radius)
-            {
-                _fullDamage = _refreshVisible = true;
-                PropagateOverflow(id);
-            }
-            if (before.Transform != after.Transform || before.TransformOrigin != after.TransformOrigin || before.Clip != after.Clip)
-            {
-                PropagateOverflow(id);
-                _refreshVisible = true;
-                if (before.Clip && after.Clip) ChangedPixels(id);
-                else _fullDamage = true;
-            }
+            if (effect) DamageEffectBounds(id);
             else ChangedPixels(id);
         }
         bool reanchor = !_all && ((Position(before) != position || PositionedContainer(before) != PositionedContainer(after)) && box.AbsolutePath ||
@@ -676,6 +679,7 @@ internal sealed partial class LayoutTree
     // A geometry getter drains dirty dependencies, but never executes tasks or submits a frame.
     internal void Ensure(bool synchronous = false)
     {
+        if (_documentRoot == 0) _dom.FlushLinkedStyles();
         if (!_all && _style.Count == 0 && _layout.Count == 0)
         {
             // A paint-only animation can bring deferred text into view.
@@ -710,6 +714,8 @@ internal sealed partial class LayoutTree
             }
             RefreshFontSelection();
             _fixed.Clear();
+            _hasSticky = false;
+            _hasNestedWheelPort = false;
             _anchorCandidates.Clear();
             _usesFilters = false;
             UsesBackdrop = false;
@@ -760,7 +766,7 @@ internal sealed partial class LayoutTree
         _horizontalExtent = null;
         if (ScrollX > 0) ScrollX = ClampX(ScrollX);
         ScrollY = Math.Clamp(ScrollY, 0, Math.Max(0, ContentHeight - _viewport.Height));
-        if (previousY != ScrollY || previousX != ScrollX) { _fullDamage = _refreshVisible = true; Scrolled?.Invoke(0); }
+        if (previousY != ScrollY || previousX != ScrollX) { _viewportMoved = _refreshVisible = true; Scrolled?.Invoke(0); }
         if (_scrolled is { Count: > 0 }) ClampScrolled();
         if (_refreshVisible) RevealViewport();
         RefreshScrollQueries();
@@ -827,7 +833,7 @@ internal sealed partial class LayoutTree
         }
         ScrollX = left;
         ScrollY = next;
-        _fullDamage = true;
+        _viewportMoved = true;
         RevealViewport();
         RefreshScrollQueries();
         Scrolled?.Invoke(0);
@@ -1094,11 +1100,12 @@ internal sealed partial class LayoutTree
             flow.Seal();
         }
         else if (!replaced && !_forceEager && height.HasValue && leaf >= 0 && _dom.FlatNext(leaf) < 0 &&
-            _dom.Tag(leaf) == "#text" && _dom.TextContent(leaf).Length <= 128)
+            _dom.Tag(leaf) == "#text" && (s.Clip || _dom.TextContent(leaf).Length <= 128))
         {
             _hasDeferred = _refreshVisible = true;
             box.Flow = null;
-            box.DeferredExtent = 1 + s.PaddingTop + (1 + _dom.TextContent(leaf).Length) * Math.Max(s.LineHeight, s.FontSize * 2);
+            box.DeferredExtent = s.Clip ? Math.Max(1, childHeight + py) :
+                1 + s.PaddingTop + (1 + _dom.TextContent(leaf).Length) * Math.Max(s.LineHeight, s.FontSize * 2);
         }
         else if (!replaced && leaf >= 0) BuildRows(id, inner, childHeight);
         else box.Flow = null;
@@ -1138,6 +1145,7 @@ internal sealed partial class LayoutTree
 
     private void RevealViewport()
     {
+        _viewportRevision++;
         SampleTimelines();
         _refreshVisible = false;
         if (!_hasDeferred) return;
@@ -1524,8 +1532,7 @@ internal sealed partial class LayoutTree
         {
             ref readonly var style = ref _boxes[node].Style;
             if (style.Display == BoxDisplay.None) return;
-            if (_dom.Tag(node) == "#text" || style.Display < BoxDisplay.Block &&
-                (CascadeAt(node).PseudoContent(node, true) is { Length: > 0 } || CascadeAt(node).PseudoContent(node, false) is { Length: > 0 }))
+            if (_dom.Tag(node) == "#text" || _boxes[node].GeneratedText != 0)
             {
                 mode ??= style.WhiteSpace;
                 mixed = mode != style.WhiteSpace;
@@ -1629,9 +1636,8 @@ internal sealed partial class LayoutTree
 
         void AppendGenerated(int node, bool before, float shift)
         {
-            if (_boxes[node].Style.Display >= BoxDisplay.Block) return;
+            if ((_boxes[node].GeneratedText & (before ? 1 : 2)) == 0) return;
             var cascade = CascadeAt(node);
-            if (!cascade.HasPseudoRules || string.IsNullOrEmpty(cascade.PseudoContent(node, before))) return;
             var style = cascade.PseudoStyle(node, before, _boxes[node].Style, out var value, out _);
             if (style.Display == BoxDisplay.None || string.IsNullOrEmpty(value)) return;
             if (value.Length > MaxPseudoTextPerLayout - _pseudoTextWork)

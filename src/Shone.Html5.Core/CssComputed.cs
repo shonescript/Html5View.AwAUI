@@ -11,7 +11,7 @@ internal sealed partial class CssCascade
     internal bool FlowMayInherit { get; private set; }
     private bool _mayHaveFlow, _mayHaveEdges;
 
-    private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, Span<Declaration> values, string? listType, bool link, bool root,
+    private BoxStyle Resolve(string tag, bool hidden, in BoxStyle parent, Span<Declaration> values, string? listType, bool link, bool root,
         CssVariableEnvironment? pseudoVariables = null, bool pseudo = false)
     {
         bool special = tag is "head" or "style" or "script" or "js" or "lua" or "py" or "cs" or "lisp" or "title" or "meta" or "link" or "base" or "template";

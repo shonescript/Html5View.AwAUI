@@ -20,6 +20,7 @@ public sealed partial class HtmlDocument
     private TextEngine? _embeddedText;
     private bool _embeddedDirty = true;
     private readonly HashSet<int> _lazyFrames = [];
+    private long _frameVisibility = -1;
     private bool _sandboxForms;
     private int _depth;
     private readonly int _frameRoot;
@@ -303,19 +304,26 @@ public sealed partial class HtmlDocument
         _embeddedText=text;
         _channels?.UpdatePresentation(Tree);
         if(_depth>=4||!_dom.HasFrames)return;
-        if (!_embeddedDirty && _lazyFrames.Count > 0 && (_budget?.Count ?? 0) < 16)
+        if (!_embeddedDirty && _lazyFrames.Count > 0 && (_budget?.Count ?? 0) < 16 &&
+            _frameVisibility != Tree.VisibilityRevision)
+        {
+            _frameVisibility = Tree.VisibilityRevision;
             foreach (int pending in _lazyFrames)
                 if (NearFrame(pending)) { _embeddedDirty = true; break; }
+        }
         if(_embeddedDirty)
         {
             _embeddedDirty=false;
+            _frameVisibility = Tree.VisibilityRevision;
             _lazyFrames.Clear();
             foreach(var (id,frame) in _children)
                 if(!CurrentFrame(id,frame)) { RemoveFrame(id,frame);Tree.ChangedPixels(id); }
             _budget??=new();
-            for(int id=1;id<_dom.Count&&_budget.Count<16;id++)
+            var candidates = _dom.FrameNodes;
+            for (int i = 0; i < candidates.Count && _budget.Count < 16; i++)
             {
-                if(_dom.Tag(id)!="iframe"||_dom.IsSvg(id)||!_dom.ComposedConnected(id)||_children.ContainsKey(id))continue;
+                int id = candidates[i];
+                if(_dom.IsSvg(id)||!_dom.ComposedConnected(id)||_children.ContainsKey(id))continue;
                 if (_trusted && !_scriptsDisabled && _lazyFrames.Count < 256 &&
                     string.Equals(_dom.Attribute(id,"loading"), "lazy", StringComparison.OrdinalIgnoreCase) &&
                     !_dom.IsBlankFrame(id) && !NearFrame(id))
@@ -349,6 +357,7 @@ public sealed partial class HtmlDocument
                 if(frame.Child==null&&frame.Request==null)_script?.FrameEvent(id,false);
             }
         }
+        if (_budget?.Count >= 16) _frameVisibility = -1; // Retry when another frame releases a slot.
         foreach(var (id,frame) in _children)
         {
             if(frame.Invalid||frame.Child is not {} child)continue;

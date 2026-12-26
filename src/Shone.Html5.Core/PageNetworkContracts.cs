@@ -73,7 +73,7 @@ public sealed class HtmlHostResponse
         StatusText = statusText ?? "";
         FinalUrl = finalUrl == null ? null : new Uri(finalUrl.GetLeftPart(UriPartial.Query));
         Headers = Array.AsReadOnly(copiedHeaders);
-        Body = body.ToArray();
+        BodyBytes = body.ToArray();
     }
 
     private static bool Token(string value) => value.All(c => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c));
@@ -84,7 +84,10 @@ public sealed class HtmlHostResponse
     /// <summary>Final absolute HTTP(S) address, supplied by the host after it authorized any redirects.</summary>
     public Uri? FinalUrl { get; }
     public IReadOnlyList<HtmlHostHeader> Headers { get; }
-    public ReadOnlyMemory<byte> Body { get; }
+    // The host's buffer was copied by the constructor. Array-only image
+    // decoders can read that snapshot directly and must never mutate it.
+    internal byte[] BodyBytes { get; }
+    public ReadOnlyMemory<byte> Body => BodyBytes;
 }
 
 /// <summary>Opaque single-use host request token. Cancellation is advisory; stale completion is rejected.</summary>

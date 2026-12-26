@@ -52,11 +52,12 @@ public sealed partial class HtmlDocument
             string? symbolId=_dom.Attribute(symbol,"id");
             if(string.IsNullOrEmpty(symbolId))return null;
             root=-1;
-            for(int candidate=1;candidate<_dom.Count;candidate++)
+            string reference = "#" + symbolId;
+            foreach (int candidate in _dom.SvgUses)
             {
-                if(!_dom.Connected(candidate)||_dom.Tag(candidate)!="use")continue;
+                if(!_dom.Connected(candidate))continue;
                 string? href=_dom.Attribute(candidate,"href")??_dom.Attribute(candidate,"xlink:href");
-                if(href!="#"+symbolId)continue;
+                if(href!=reference)continue;
                 int owner=candidate;
                 while(_dom.IsSvg(_dom.Parent(owner)))owner=_dom.Parent(owner);
                 if(_dom.Tag(owner)=="svg"){root=owner;break;}
@@ -118,9 +119,12 @@ public sealed partial class HtmlDocument
             changed=_svgTracks.Count!=0;
             _svgTracks.Clear();
             _animatedAttributes.Clear();
-            for(int i=1;i<_dom.Count && _svgTracks.Count<64;i++)
-                if(_dom.IsSvg(i)&&_dom.Tag(i) is "animate" or "animatetransform"&&_dom.ComposedConnected(i)&&ReadTrack(i) is {} track)
+            foreach (int i in _dom.SvgAnimations)
+            {
+                if (_svgTracks.Count >= 64) break;
+                if(_dom.IsSvg(i)&&_dom.ComposedConnected(i)&&ReadTrack(i) is {} track)
                     _svgTracks.Add(track);
+            }
         }
         _svgPlaying=false;
         if (_svgTracks!.Count == 0) return changed;

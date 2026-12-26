@@ -75,7 +75,7 @@ internal sealed partial class DomTree
     internal void CollectStyleSheets()
     {
         var result = new StringBuilder();
-        for (int id = FirstChild(0); id >= 0; id = NextWithin(0, id))
+        foreach (int id in DocumentSheetCandidates())
         {
             if (!SheetOwner(id)) continue;
             int p = Parent(id);
@@ -86,10 +86,31 @@ internal sealed partial class DomTree
             if (result.Length > 2_097_152) throw new InvalidOperationException("Stylesheet budget exceeded.");
         }
         StyleText = FinishStyleText(result, 0);
+        // The newly compiled cascade now tracks these @media conditions itself.
+        _inactiveLinks?.Clear();
+        _pendingLinkedStyles = false;
     }
     internal int Count { get; private set; }
-    internal bool HasFrames { get; private set; }
-    internal bool HasSvgAnimations { get; private set; }
+    // Inline handlers are compiled lazily on the first dispatch. Include detached
+    // candidates so that attaching a subtree never has to scan it for handlers.
+    private HashSet<int>? _inlineWheel;
+    internal bool HasInlineWheel => _inlineWheel is { Count: > 0 };
+    private void TrackInlineWheel(int id) => (_inlineWheel ??= []).Add(id);
+    // Element names and arena handles are stable, even for detached nodes.
+    // Resource discovery can visit just candidates, then check connectivity.
+    private List<int>? _initialResources = [];
+    private readonly List<int> _frameNodes = [], _svgAnimations = [], _svgUses = [];
+    internal IReadOnlyList<int> FrameNodes => _frameNodes;
+    internal IReadOnlyList<int> SvgAnimations => _svgAnimations;
+    internal IReadOnlyList<int> SvgUses => _svgUses;
+    internal bool HasFrames => _frameNodes.Count > 0;
+    internal bool HasSvgAnimations => _svgAnimations.Count > 0;
+    internal IReadOnlyList<int> TakeInitialResources()
+    {
+        var resources = _initialResources;
+        _initialResources = null; // Later insertions use ResourceConnected.
+        return resources ?? [];
+    }
     internal IReadOnlyList<ParserScript> Scripts { get; private set; } = [];
     internal List<string>? InlineImportMaps { get; set; }
     internal List<int>? SpeculationRules { get; set; }
@@ -110,8 +131,13 @@ internal sealed partial class DomTree
         ReserveValues(text?.Length ?? 0);
         if ((Count & (PageSize - 1)) == 0) _pages.Add(new Node[PageSize]);
         At(Count) = new Node(tag, text);
-        if (tag=="iframe") HasFrames=true;
-        if (tag is "animate" or "animatetransform") HasSvgAnimations=true;
+        switch (tag)
+        {
+            case "img" or "canvas" or "video" or "audio": _initialResources?.Add(Count); break;
+            case "iframe": _frameNodes.Add(Count); break;
+            case "animate" or "animatetransform": _svgAnimations.Add(Count); break;
+            case "use": _svgUses.Add(Count); break;
+        }
         return Count++;
     }
 
@@ -234,6 +260,11 @@ internal sealed partial class DomTree
             if (attributeNamespace != null) _attributeNamespaces[(id,name)] = attributeNamespace;
         }
         node.Attributes = attributes.Length == 0 ? null : attributes;
+        if (name == "onwheel")
+        {
+            if (value == null) _inlineWheel?.Remove(id);
+            else TrackInlineWheel(id);
+        }
         _attributeRevision++;
         Mutations?.Attribute(id, name, previous, attributeNamespace);
         if (node.Tag == "input" && name == "type" && attributeNamespace == null) ChangeInputType(id, previous);
@@ -515,10 +546,14 @@ internal sealed partial class DomTree
         if (parent >= 0) ChangedList(parent);
         bool connected = Connected(parent);
         int delta = (parent < 0 ? 0 : At(parent).Depth + 1) - node.Depth;
-        if (StyleSheetsChanged != null && (node.Connected || connected))
+        if ((StyleSheetsChanged != null || _documentSheetCandidates != null) && (node.Connected || connected))
         {
             for (int i = child; i >= 0; i = NextWithin(child, i))
-                if (At(i).Tag == "style" || _linkSheets.ContainsKey(i)) { StyleSheetsChanged(); break; }
+            {
+                if (At(i).Tag is not ("style" or "link") || IsSvg(i)) continue;
+                SheetOrderChanged();
+                if (SheetOwner(i)) { StyleSheetsChanged?.Invoke(); break; }
+            }
         }
         if (delta == 0 && node.Connected == connected) return;
         for (int i = child; i >= 0; i = NextWithin(child, i))

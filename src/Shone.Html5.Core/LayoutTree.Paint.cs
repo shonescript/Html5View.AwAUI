@@ -297,10 +297,11 @@ internal sealed partial class LayoutTree
 
     private bool AcceptsPointer(int id) => !_boxes[id].Style.Inert && !_boxes[id].Style.Invisible && !_boxes[id].Style.IgnorePointer;
 
-    internal int HitTest(Point point)
+    internal int HitTest(Point point, bool wheelScrollOnly = false)
     {
         Ensure(true);
         if (!Screen.Contains(point)) return -1;
+        if (wheelScrollOnly && !_hasNestedWheelPort && ActiveModal < 0) return _documentRoot;
         int top = -1;
         foreach (int fixedId in _fixedPaint)
         {
@@ -412,7 +413,7 @@ internal sealed partial class LayoutTree
         PaintScene(dc, clip);
     }
 
-    private void PaintScene(DrawingContext dc, Rect clip)
+    private void PaintScene(DrawingContext dc, Rect clip, bool documentOnly = false, bool overlayOnly = false)
     {
         // All mutation, geometry barriers and Canvas commits precede this callback.
         _paints++;
@@ -426,37 +427,46 @@ internal sealed partial class LayoutTree
         try
         {
             dc.ClipRect(clip, false);
-            // The root background (or body when the root is transparent) covers the entire viewport.
-            int background = CanvasBackground;
-            if (background >= 0 && _boxes[background].Style.Visual?.ClipText == true) background = -1;
-            _backdrop = background >= 0 && _boxes[background].Style.Display != BoxDisplay.None
-                ? _boxes[background].Style.Background : Color.Transparent;
-            Fill(dc, Screen, _backdrop);
-            _paintedBottom = float.NegativeInfinity;
-            if (background >= 0 && _boxes[background].Style.Display != BoxDisplay.None && !Screen.IsEmpty)
+            if (!overlayOnly) PaintDocument(dc, clip, documentOnly);
+            if (!documentOnly)
             {
-                var canvasStyle = _boxes[background].Style;
-                if (canvasStyle.ImageStack is { } canvasStack)
-                {
-                    Flush(dc);
-                    for (int i = canvasStack.Layers.Length - 1; i >= 0; i--) dc.FillRect(Screen, new Paint(canvasStack.Layers[i].BrushFor(Screen), canvasStyle.Visual?.Background ?? BlendMode.SrcOver));
-                    _paintedBottom = Screen.Bottom;
-                }
-                else if (canvasStyle.Image is { } canvasImage)
-                {
-                    Flush(dc);
-                    dc.FillRect(Screen, new Paint(canvasImage.BrushFor(Screen), canvasStyle.Visual?.Background ?? BlendMode.SrcOver));
-                    _paintedBottom = Screen.Bottom;
-                }
+                _paintedBottom = float.PositiveInfinity;
+                foreach (int id in _fixedPaint)
+                    if (FixedVisible(id)) PaintBox(dc, id, 0, 0, clip);
             }
-            if(background>=0 && _boxes[background].Style.Backdrop!=null)PaintBackdrop(dc,background,Screen,clip);
-            PaintBox(dc, _documentRoot, -ScrollX, -ScrollY, clip);
-            foreach (int id in _fixedPaint)
-                if (FixedVisible(id)) PaintBox(dc, id, 0, 0, clip);
             Flush(dc);
         }
         finally { dc.Restore(); }
-        if (!clip.IsEmpty && _viewCapture == null) ObservePaint?.Invoke(_paintContent);
+        if (!clip.IsEmpty && _viewCapture == null && (!documentOnly || clip.Intersects(Screen))) ObservePaint?.Invoke(_paintContent);
+    }
+
+    private void PaintDocument(DrawingContext dc, Rect clip, bool band)
+    {
+        // The root background (or body when the root is transparent) covers the entire viewport.
+        int background = CanvasBackground;
+        if (background >= 0 && _boxes[background].Style.Visual?.ClipText == true) background = -1;
+        _backdrop = background >= 0 && _boxes[background].Style.Display != BoxDisplay.None
+            ? _boxes[background].Style.Background : Color.Transparent;
+        Fill(dc, band ? clip : Screen, _backdrop);
+        _paintedBottom = float.NegativeInfinity;
+        if (background >= 0 && _boxes[background].Style.Display != BoxDisplay.None && !Screen.IsEmpty)
+        {
+            var canvasStyle = _boxes[background].Style;
+            if (canvasStyle.ImageStack is { } canvasStack)
+            {
+                Flush(dc);
+                for (int i = canvasStack.Layers.Length - 1; i >= 0; i--) dc.FillRect(Screen, new Paint(canvasStack.Layers[i].BrushFor(Screen), canvasStyle.Visual?.Background ?? BlendMode.SrcOver));
+                _paintedBottom = Screen.Bottom;
+            }
+            else if (canvasStyle.Image is { } canvasImage)
+            {
+                Flush(dc);
+                dc.FillRect(Screen, new Paint(canvasImage.BrushFor(Screen), canvasStyle.Visual?.Background ?? BlendMode.SrcOver));
+                _paintedBottom = Screen.Bottom;
+            }
+        }
+        if(background>=0 && _boxes[background].Style.Backdrop!=null)PaintBackdrop(dc,background,Screen,clip);
+        PaintBox(dc, _documentRoot, -ScrollX, -ScrollY, clip);
     }
 
     private void Fill(DrawingContext dc, Rect rect, Color color)

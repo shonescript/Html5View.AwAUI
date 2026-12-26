@@ -345,7 +345,11 @@ internal sealed partial class DomTree
             {
                 if (count > MaxAttributes - tree._attributeCount) throw new InvalidOperationException("DOM attribute budget exceeded.");
                 int chars = 0;
-                for (int i = 0; i < count; i++) chars += _attrs[i].Value.Length;
+                for (int i = 0; i < count; i++)
+                {
+                    chars += _attrs[i].Value.Length;
+                    if (_attrs[i].Name == "onwheel") tree.TrackInlineWheel(id);
+                }
                 tree.ReserveValues(chars);
                 tree._attributeCount += count;
                 node.Attributes = _attrs[..count];

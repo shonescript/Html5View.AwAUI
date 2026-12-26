@@ -21,7 +21,7 @@ public sealed partial class Html5View : Component
     private Size _size;
     private float _zoom = 1;
     private bool _queued, _inFrame, _suppressClick;
-    private bool _drawViewport;
+    private bool _drawViewport, _drawBands;
     private long? _dragPointer;
     private (int Target, bool X, bool Y) _pan;
     private Point _panPoint;
@@ -53,7 +53,7 @@ public sealed partial class Html5View : Component
     private bool LocalPoint(Point position, out Point point)
     {
         point = default;
-        if (Root?.Pipeline is not RenderPipeline pipeline || _surface.Current is not DrawingSurfaceElement surface ||
+        if (Root?.Pipeline is not RenderPipeline pipeline || _surface.Current is not { } surface ||
             !pipeline.TryMapToElement(surface, position, out var local)) return false;
         // TryMapToElement returns layout coordinates. LastContentBox belongs to
         // the paint recording and may start at zero inside a retained layer.
@@ -92,20 +92,17 @@ public sealed partial class Html5View : Component
                 PointerButtons.X2 => 4, PointerButtons.None => -1, _ => 0 },
             (int)e.Buttons, (int)e.Modifiers, e.Pressure, e.IsPrimary, 0);
 
-    private Node BuildSurface() => new DrawingSurface
+    private Node BuildSurface() => new Div
     {
         Id = "html5-viewport",
         Ref = _surface,
-        Style = "display:block;width:100%;height:100%;flex:1 1 auto",
-        Draw = RecordScene != null ? DrawCalibration : _drawViewport ? DrawViewport : null,
-        DrawTile = RecordScene == null && !_drawViewport ? DrawTile : null,
-        TileSize = 512,
-        OnContentBoxChanged = (box, _) =>
+        Style = "position:relative;display:block;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;",
+        Children = [BuildScrollPort(), new Div
         {
-            if (_page == null || box.IsEmpty) return;
-            _size = box.Size;
-            QueueFrame();
-        },
+            // Route touch and wheel gestures through the DOM. Only the native
+            // scrollbar gutter should be picked by the host scroll manager.
+            Style = _nativeScroll ? "position:absolute;left:0;right:14px;top:0;bottom:0;" : "display:none;"
+        }],
         TabIndex = RecordScene == null ? 0 : null,
         OnWheel = e =>
         {
@@ -200,7 +197,7 @@ public sealed partial class Html5View : Component
             if (AdvanceScene != null)
             {
                 AdvanceScene();
-                (_surface.Current as DrawingSurfaceElement)?.InvalidatePaint();
+                (_drawing.Current as DrawingSurfaceElement)?.InvalidatePaint();
             }
             else if (!_suppressClick && _page is { Initialized: true } page && LocalPoint(e.Position, out var local))
             {
@@ -263,22 +260,34 @@ public sealed partial class Html5View : Component
         }
     };
 
+    private float _thumbHeight = -1, _thumbTop = -1;
+    private bool _trackVisible;
+
     private void UpdateScrollbar(HtmlDocument page, Size viewport)
     {
         if (_scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb) return;
-        float content = page.ContentHeight;
+        float content = page.Tree.ContentHeight;
         float range = Math.Max(0, content - viewport.Height);
-        if (range <= 0 || viewport.Height <= 0)
+        bool visible = !_nativeScroll && range > 0 && viewport.Height > 0;
+        if (_trackVisible != visible)
         {
-            track.SetStyleOverride("display", "none");
-            return;
+            track.SetStyleOverride("display", visible ? "block" : "none");
+            _trackVisible = visible;
         }
+        if (!visible) return;
         float trackHeight = Math.Max(0, _size.Height - 4);
         float thumbHeight = Math.Min(trackHeight, Math.Max(20, trackHeight * viewport.Height / content));
         float top = (trackHeight - thumbHeight) * Math.Clamp(page.ScrollY / range, 0, 1);
-        track.SetStyleOverride("display", "block");
-        thumb.SetStyleOverride("height", FormattableString.Invariant($"{thumbHeight}px"));
-        thumb.SetStyleOverride("top", FormattableString.Invariant($"{top}px"));
+        if (_thumbHeight != thumbHeight)
+        {
+            thumb.SetStyleOverride("height", FormattableString.Invariant($"{thumbHeight}px"));
+            _thumbHeight = thumbHeight;
+        }
+        if (_thumbTop != top)
+        {
+            thumb.SetStyleOverride("top", FormattableString.Invariant($"{top}px"));
+            _thumbTop = top;
+        }
     }
 
     protected override void OnMount()
@@ -286,6 +295,7 @@ public sealed partial class Html5View : Component
         if (Html != null && Document != null) throw new InvalidOperationException("Specify Html or Document, not both.");
         _page = Document ?? (Html == null ? null : HtmlDocument.Parse(Html));
         if (_page == null) return;
+        if (Root != null) Root.LayoutCompleted += OnViewportLayout;
         _origin = ClockMilliseconds - _page.PageTime;
         _page.Attach(QueueFrame, ScheduleTask, PageNow);
         QueueFrame();
@@ -324,7 +334,7 @@ public sealed partial class Html5View : Component
     private void Commit()
     {
         _queued = false;
-        if (_page == null || Root?.TextEngine is not { } text || _surface.Current is not DrawingSurfaceElement surface) return;
+        if (_page == null || Root?.TextEngine is not { } text || _drawing.Current is not DrawingSurfaceElement surface) return;
         if (_size.Width <= 0 || _size.Height <= 0) _size = Root.ViewportSize;
         if (_size.Width <= 0 || _size.Height <= 0) return;
         _inFrame = true;
@@ -334,7 +344,8 @@ public sealed partial class Html5View : Component
             if (_page.TakeNavigation() is { } next)
             {
                 EndDrag();
-                surface.CustomTextInputClient = null;
+                if (_surface.Current is { } input) input.CustomTextInputClient = null;
+                ReleaseDocument();
                 _page.Detach();
                 if (!ReferenceEquals(_page, Document)) _page.Dispose();
                 _page = next;
@@ -345,22 +356,11 @@ public sealed partial class Html5View : Component
             bool zoomChanged = replaced || _zoom != _page.Zoom;
             _zoom = _page.Zoom;
             var viewport = new Size(_size.Width / _zoom, _size.Height / _zoom);
-            _page.Layout(text, viewport, (Root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1) * _zoom);
+            _page.PrepareFrame(text, viewport, (Root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1) * _zoom);
             _page.AdvanceFrame(PageNow());
-            surface.CustomTextInputClient = _page.ActiveTextInputClient;
+            if (_surface.Current is { } element) element.CustomTextInputClient = _page.ActiveTextInputClient;
+            CommitPaint(_page, surface, viewport, zoomChanged);
             UpdateScrollbar(_page, viewport);
-            var damage = _page.ConsumeDamage();
-            // A backdrop can read adjacent tiles before they have been recorded. Keep
-            // a single ordered display list for these pages, without flattening to a bitmap.
-            if (_drawViewport != (_page.Tree.UsesBackdrop || _page.Tree.HasViewTransition))
-            {
-                _drawViewport = !_drawViewport;
-                InvalidateFromLayout();
-                surface.InvalidatePaint();
-            }
-            else if (zoomChanged || _drawViewport && !damage.IsEmpty) surface.InvalidatePaint();
-            else if (!damage.IsEmpty) surface.InvalidatePaint(new Rect(surface.LastContentBox.X + damage.X * _zoom,
-                surface.LastContentBox.Y + damage.Y * _zoom, damage.Width * _zoom, damage.Height * _zoom));
         }
         finally { _inFrame = false; }
         if (!_page.NeedsFrame || _nextHost != null || _fallback != null) return;
@@ -389,6 +389,10 @@ public sealed partial class Html5View : Component
         ScheduleTask(null);
         EndDrag();
         if (_surface.Current is { } element) element.CustomTextInputClient = null;
+        if (Root != null) Root.LayoutCompleted -= OnViewportLayout;
+        ReleaseDocument();
+        _bands?.Dispose();
+        _bands = null;
         _page?.Detach();
         if (!ReferenceEquals(_page, Document)) _page?.Dispose();
         _page = null;

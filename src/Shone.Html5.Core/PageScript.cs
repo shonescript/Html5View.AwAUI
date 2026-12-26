@@ -668,6 +668,9 @@ internal sealed partial class PageScript : IDisposable
           const mediaTargets = new WeakMap(), mediaLists = new Set();
           const pointerTypes=new Set(['pointerdown','pointermove','pointerup','pointercancel','pointerover','pointerout','pointerenter','pointerleave',
             'mousedown','mouseup','mousemove','mouseover','mouseout','mouseenter','mouseleave','dblclick']);
+          function watchInput(type, delta) {
+            if (type === 'wheel' || pointerTypes.has(type)) host.watchPointer(type, delta);
+          }
           let count = 0;
           function add(target, callback, type, capture, once, handler, signal, passive=false) {
             const state=signal==null?null:signals.get(signal);
@@ -695,7 +698,7 @@ internal sealed partial class PageScript : IDisposable
               state.actions.add(record.cancel);
             }
             list.push(record);
-            if(pointerTypes.has(type))host.watchPointer(type,1);
+            watchInput(type, 1);
             count++;
           }
           function drop(list, r) {
@@ -704,7 +707,7 @@ internal sealed partial class PageScript : IDisposable
             r.state?.actions.delete(r.cancel);
             if(r.media&&--r.media.listeners===0)mediaLists.delete(r.media);
             list.splice(list.indexOf(r), 1);
-            if(pointerTypes.has(r.type))host.watchPointer(r.type,-1);
+            watchInput(r.type, -1);
             count--;
           }
           let trustedActivation = false;
@@ -837,7 +840,7 @@ internal sealed partial class PageScript : IDisposable
               const targetPhase=index===0||boundaries&&current===event.target;
               if(!capture&&!bubbles&&!targetPhase)continue;
               if (current === globalThis) { if (type === 'load' && doc.body?.getAttribute('onload') != null) syncInlineHandler(doc.body, 'load'); }
-              else if (current.nodeType === 1 && current.getAttribute('on' + type) !== null) syncInlineHandler(current, type);
+              else if (current.nodeType === 1 && (type === 'wheel' || current.getAttribute('on' + type) !== null)) syncInlineHandler(current, type);
               const list = listeners.get(current);
               if (!list?.length) continue;
               event.currentTarget = current;

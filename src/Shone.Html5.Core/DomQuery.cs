@@ -134,6 +134,7 @@ internal sealed partial class DomTree
             foreach (var attr in attrs) ReserveValues(attr.Value.Length);
             _attributeCount += attrs.Length;
             At(copy).Attributes = (Attr[])attrs.Clone();
+            if (_inlineWheel?.Contains(source) == true) TrackInlineWheel(copy);
             At(copy).PendingResource = !original.Svg && original.Tag is "img" or "canvas" or "video";
         }
         if (HasShadow && ShadowRootOf(source) is >= 0 and var shadow && (ShadowFlags(shadow) & ShadowOptions.Clonable) != 0)

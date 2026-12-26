@@ -47,6 +47,7 @@ public sealed partial class HtmlDocument
     private readonly LinkedList<QueuedImageRequest> _queuedImageRequests = new();
     private readonly Dictionary<int, LinkedListNode<QueuedImageRequest>> _queuedImageById = [];
     private readonly HashSet<int> _responsive = [];
+    private long _imageVisibility = -1;
     private readonly Dictionary<int, Bitmap> _images = [];
     private readonly List<Bitmap> _borrowed = [];
     private readonly HashSet<Bitmap> _published = [];
@@ -155,7 +156,8 @@ public sealed partial class HtmlDocument
 
     private void PromoteImages()
     {
-        if (_dom.DeferredImages.Count == 0) return;
+        if (_dom.DeferredImages.Count == 0 || _imageVisibility == Tree.VisibilityRevision) return;
+        _imageVisibility = Tree.VisibilityRevision;
         ReadOnlySpan<float> margins = [256, 256, 256, 256, 0, 0, 0, 0];
         List<int>? visible = null;
         foreach (int id in _dom.DeferredImages)
@@ -189,6 +191,7 @@ public sealed partial class HtmlDocument
         {
             if (_dom.DeferredImages.Count >= 4096) throw new InvalidOperationException("Deferred image limit exceeded.");
             _dom.DeferredImages.Add(id);
+            _imageVisibility = -1;
             Tree.Image(id, null);
             return;
         }
@@ -328,7 +331,7 @@ public sealed partial class HtmlDocument
                     try { svg = new System.Text.UTF8Encoding(false, true).GetString(response.Body.Span); }
                     catch (System.Text.DecoderFallbackException) { }
             }
-            else if (mime == null || MatchesMedia(response.Body.ToArray(), mime)) bytes = response.Body.ToArray();
+            else if (mime == null || MatchesMedia(response.Body.Span, mime)) bytes = response.BodyBytes;
         }
         FinishImage(id, bytes, svg);
         SendQueuedImageRequests();

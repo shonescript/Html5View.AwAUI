@@ -107,13 +107,12 @@ internal sealed partial class DomTree
         return root;
     }
 
-    private readonly record struct ParseCheckpoint(int Nodes, int Values, int Attributes, int Names,
-        bool Frames, bool Animations);
+    private readonly record struct ParseCheckpoint(int Nodes, int Values, int Attributes, int Names);
 
     private ParseCheckpoint BeginSpeculativeParse()
     {
         _provisionalNames = [];
-        return new(Count, _valueChars, _attributeCount, _nameChars, HasFrames, HasSvgAnimations);
+        return new(Count, _valueChars, _attributeCount, _nameChars);
     }
 
     // Only handles created since this checkpoint are unpublished and reusable.
@@ -122,6 +121,7 @@ internal sealed partial class DomTree
         while (Count > start.Nodes)
         {
             int id = --Count;
+            _inlineWheel?.Remove(id);
             if (_attributeNamespaces.Count != 0 && At(id).Attributes is { } attributes)
                 foreach (var attr in attributes) _attributeNamespaces.Remove((id,attr.Name));
             _templates?.Remove(id);
@@ -136,8 +136,15 @@ internal sealed partial class DomTree
         foreach (string name in _provisionalNames!) _names.Remove(name);
         _provisionalNames!.Clear();
         _nameChars = start.Names;
-        HasFrames = start.Frames;
-        HasSvgAnimations = start.Animations;
+        if (_initialResources != null) TrimCandidates(_initialResources);
+        TrimCandidates(_frameNodes);
+        TrimCandidates(_svgAnimations);
+        TrimCandidates(_svgUses);
+
+        void TrimCandidates(List<int> candidates)
+        {
+            while (candidates.Count != 0 && candidates[^1] >= Count) candidates.RemoveAt(candidates.Count - 1);
+        }
     }
 
     internal int ParseDetached(string input, string contentType, int maxBytes = 1_048_576)
@@ -207,6 +214,7 @@ internal sealed partial class DomTree
                             _nameChars += reader.Name.Length;
                             ReserveValues(reader.Value.Length);
                             attrs[index++] = new(reader.Name, reader.Value);
+                            if (reader.Name == "onwheel") TrackInlineWheel(element);
                             if (reader.NamespaceURI.Length != 0)
                                 _attributeNamespaces.Add((element,reader.Name),reader.NamespaceURI);
                         } while (reader.MoveToNextAttribute());
