@@ -4,9 +4,8 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using Shone.Html5;
 
-namespace Shone.Html5.SiteCompare;
+namespace Shone.Html5;
 
 /// <summary>Host-equivalent network wiring for live site rendering, mirroring ShoneBrowser.</summary>
 internal sealed class LiveHost : IDisposable

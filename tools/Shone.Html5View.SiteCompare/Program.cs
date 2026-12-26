@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text.Json;
 using Jaunt;
-using Shone.Html5.Tools;
 
 namespace Shone.Html5.SiteCompare;
 

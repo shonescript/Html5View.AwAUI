@@ -59,7 +59,7 @@ try {
     $dirty = (& git -C $jaunt status --porcelain)
     if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Jaunt.X must be present and clean before release validation' }
     $jauntHead = (& git -C $jaunt rev-parse HEAD).Trim()
-    $expectedJaunt = '5c2cdcb3d35afe7ef5b5f79bd2d41f2f8f5a3905'
+    $expectedJaunt = '61d274150c98f27ff520033c2473bd24eff73bd5'
     $gitlink = (& git ls-tree HEAD external/Jaunt.X).Trim()
     if ($LASTEXITCODE -ne 0 -or $jauntHead -ne $expectedJaunt -or $gitlink -notmatch [regex]::Escape($expectedJaunt)) {
         throw "Jaunt.X must be clean at $expectedJaunt and match the committed gitlink; got $jauntHead / $gitlink"

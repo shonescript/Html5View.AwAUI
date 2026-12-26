@@ -4,9 +4,8 @@ using AwAUI.Graphics;
 using AwAUI.Imaging;
 using AwAUI.Render;
 using AwAUI.Text;
-using Shone.Html5;
 
-namespace Shone.Html5.SiteCompare;
+namespace Shone.Html5;
 
 /// <summary>Profiles the view's frame preparation, retained recording and composition.
 /// Optional offscreen GPU replay and reference software raster are timed separately.</summary>

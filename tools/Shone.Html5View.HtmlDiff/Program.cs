@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Shone.Html5.Tools;
+using Shone.Html5;
 
 namespace Shone.Html5View.HtmlDiff;
 

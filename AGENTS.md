@@ -1,30 +1,28 @@
-# Shone.Html5View 开发规则
+# Shone.Html5View 开发规则 v1.0
 
-按 [开发方案](docs/Html5View开发方案.md) v0.7 执行。v0.7 以可信网络为默认运行环境；涉及项目边界、依赖、架构主路径或验收门槛的变更，须先修订方案并获负责人批准。
+遵循[开发方案 v1.0](docs/Html5View开发方案.md)。当前阶段为 G1–G4 回归与验证。变更项目边界、依赖范围、权限基线、架构主路径或验收门槛前，先修订方案并取得负责人批准。
 
-## 约束
+## 修改范围
 
-- 只修改本仓库。`ShoneScript`、`ShoneHtml` 仅作兼容性参考，不复制、移植、链接或引用其代码、二进制、测试资产或生成物；AwAUI、SimdCodecs 源码目录只读。
-- 控件位于 `Shone` 项目，控件命名空间为 `Shone.Html5View`，其他自有类型使用 `Shone.Html5`。
-- 仅允许 .NET SDK/BCL、平台工具、AwAUI、`Sdcb.SimdCodecs.*`、`external/Jaunt.X` 及其锁定的必要依赖；禁用本地 DLL 和额外测试框架。审查还原图、发布物和许可。
-- `src/Shone.Html5View/Canvas2D/` 中已导入的 AwAUI Canvas2D 文件是唯一源码例外，本地维护并保留 MIT 声明。
+- 只修改本仓库。AwAUI、SimdCodecs 源码只读。唯一源码例外是已导入 `src/Shone.Html5View/Canvas2D/` 的 AwAUI 文件，在仓库内维护并保留 MIT 声明。
+- `ShoneScript`、`ShoneHtml` 仅作兼容性参考，禁止复制、移植、链接或引用其代码、二进制、测试资产及生成物。
+- 仅使用 .NET SDK/BCL、平台工具、AwAUI、`Sdcb.SimdCodecs.*`、`external/Jaunt.X` 及锁定的必要依赖。禁用本地 DLL 和额外测试框架。核对还原图、发布物和许可。
 
-## 实现基线
+## 构建与回归
 
-- 保持 Jaunt.X 单引擎、单一 DOM、增量布局、保序 GPU 合批、裁剪和 NativeAOT 兼容；WebView 只作独立对照，不成为运行依赖。
-- 面向可信网络时，脚本、外站资源与导航、跨域请求默认启用。宿主可显式收紧权限；文件系统、进程和其他原生能力仍须由宿主提供，进程内实现不宣称为安全沙箱。
-- 资源、任务、缓存和嵌套文档保持有界；异步结果校验代次，卸载时取消任务并释放资源。
+在 Windows x64 仓库根目录执行，使用硬件 D3D11 和 WebView2。
 
-## 验证
-
-每项行为覆盖正例、反例和动态变更；未测项目明确标为未验证。需要时记录像素差异、实际 GPU draws、断批原因、分配和尾延迟，并与同条件系统 WebView 对照。
-
-从仓库根目录执行：
-
-```sh
+```powershell
 git submodule update --init --recursive
-dotnet restore Html5View.slnx --locked-mode
-dotnet build Html5View.slnx -c Release --no-restore
+.\Verify-G4.cmd
 ```
 
-Windows x64 使用 `Verify-G4.cmd`，单项检查使用 `dotnet run -c Release --project tests/Shone.Html5.Checks -- --g4-grid` 等显式参数；不以空的 `dotnet test` 代替。NativeAOT 在隔离副本验证，避免改写锁文件。
+脚本依次执行 G1–G4，包含锁定还原和 Release 构建。单独构建或定位失败时使用显式入口。
+
+```powershell
+dotnet restore Html5View.slnx --locked-mode
+dotnet build Html5View.slnx -c Release --no-restore
+dotnet run -c Release --no-build --project tests/Shone.Html5.Checks -- --g4-grid
+```
+
+脚本遇错即停。按 `artifacts/` 中的日志区分实现缺陷、过期预期和环境问题，修复后重跑相关检查和完整链路。记录命令、环境、证据路径及未验证项。单项通过或空的 `dotnet test` 不能替代完整回归。裁剪与 NativeAOT 在隔离副本中验证，避免改写锁文件。

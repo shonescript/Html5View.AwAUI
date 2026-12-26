@@ -6,9 +6,8 @@ using AwAUI.Imaging;
 using AwAUI.Render;
 using AwAUI.Text;
 using AwAUI.Text.Testing;
-using Shone.Html5;
 
-namespace Shone.Html5.Tools;
+namespace Shone.Html5;
 
 internal static class StaticPageRenderer
 {
