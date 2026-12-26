@@ -263,7 +263,7 @@ internal sealed partial class CssCascade
             float divisor = 1;
             if (slash >= 0 && (!Number(s[(slash + 1)..].Trim(), out divisor) || divisor <= 0)) return;
             if (Number(slash < 0 ? s : s[..slash].Trim(), out float ratio) && ratio > 0 && float.IsFinite(ratio / divisor))
-                Put(block, Property.AspectRatio, rank, new() { Number = ratio / divisor });
+                Put(block, Property.AspectRatio, rank, new() { Number = ratio, Y = divisor });
             return;
         }
         if (name is "container-type")

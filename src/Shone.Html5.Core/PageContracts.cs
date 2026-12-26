@@ -179,7 +179,9 @@ internal readonly record struct BoxStyle
     internal CssTransitions? Transitions { get; init; }
     internal CssGradient? Image { get; init; }
     internal CssImageStack? ImageStack { get; init; }
-    internal float AspectRatio { get; init; }
+    // Keep both CSS numbers for computed style, including inherited ratios.
+    internal (float Numerator, float Denominator) Ratio { get; init; }
+    internal float AspectRatio => Ratio.Denominator > 0 ? Ratio.Numerator / Ratio.Denominator : 0;
     internal CssBackdrop? Backdrop { get; init; }
     internal CssGradient? Mask { get; init; }
     internal CssImageStack? MaskStack { get; init; }

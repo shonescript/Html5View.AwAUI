@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
     <Compile Include="../Shared/StaticPageRenderer.cs" Link="StaticPageRenderer.cs" />
+    <Compile Include="../../samples/Shone.Html5View.Demo/PackageAssetRetry.cs" Link="PackageAssetRetry.cs" />
     <PackageReference Include="AwAUI.Headless" Version="$(AwAUIVersion)" />
     <PackageReference Include="AwAUI.Render" Version="$(AwAUIVersion)" />
   </ItemGroup>

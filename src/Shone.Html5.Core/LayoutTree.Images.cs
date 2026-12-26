@@ -171,7 +171,8 @@ internal sealed partial class LayoutTree
         "svg" => Vector(id)?.IntrinsicSize ?? new Size(300, 150),
         "video" => _videoSizes.TryGetValue(id,out var size) ? size :
             _dom.ImageInfo(id)?.Natural is { IsEmpty:false } poster ? poster : new Size(300,150),
-        "canvas" or "iframe" => new Size(300, 150),
+        "canvas" => new Size(Dimension(id, "width") ?? 300, Dimension(id, "height") ?? 150),
+        "iframe" => new Size(300, 150),
         "audio" => new Size(300,54),
         _ => _dom.ImageInfo(id)?.Natural ?? default
     };
@@ -185,11 +186,14 @@ internal sealed partial class LayoutTree
     {
         var style = _boxes[id].Style;
         if (Alt(id) is { } fallback) return MissingIcon + fallback.Width;
-        if (!style.WidthSpecified && Dimension(id, "width") is { } attrWidth) return attrWidth;
+        bool canvas = _dom.Tag(id) == "canvas";
+        if (!canvas && !style.WidthSpecified && Dimension(id, "width") is { } attrWidth) return attrWidth;
         var size = Natural(id);
-        float? height = style.Height ?? (style.HeightSpecified ? null : Dimension(id, "height"));
+        float? height = style.Height ?? (canvas || style.HeightSpecified ? null : Dimension(id, "height"));
         if (height.HasValue && style.AspectRatio > 0) return Math.Min(16_777_216, height.Value * style.AspectRatio);
-        var ratio = NaturalRatio(id);
+        if (canvas && style.BorderBox && height.HasValue)
+            height = Math.Max(0, height.Value - style.PaddingTop - style.PaddingBottom);
+        var ratio = canvas ? size : NaturalRatio(id);
         if (height is > 0 && ratio is { Width: > 0, Height: > 0 }) return height.Value * ratio.Width / ratio.Height;
         return size.Width;
     }
@@ -197,8 +201,24 @@ internal sealed partial class LayoutTree
     private void MeasureImage(int id, ref float? width, ref float? height)
     {
         var size = Natural(id);
+        // Canvas attributes describe the bitmap, not CSS presentational hints.
+        // Its natural aspect ratio applies to the content box even when an
+        // author-specified width or height describes the border box.
+        if (_dom.Tag(id) == "canvas")
+        {
+            ref readonly var style = ref _boxes[id].Style;
+            float px = style.BorderBox ? style.PaddingLeft + style.PaddingRight : 0;
+            float py = style.BorderBox ? style.PaddingTop + style.PaddingBottom : 0;
+            if (width == null && height.HasValue && size.Height > 0)
+                width = px + Math.Min(16_777_216, Math.Max(0, height.Value - py) * size.Width / size.Height);
+            if (height == null && width.HasValue && size.Width > 0)
+                height = py + Math.Min(16_777_216, Math.Max(0, width.Value - px) * size.Height / size.Width);
+            width ??= px + size.Width;
+            height ??= py + size.Height;
+            return;
+        }
         var ratio = NaturalRatio(id);
-        if (_dom.Tag(id) is "canvas" or "iframe") { width ??= 300; height ??= 150; }
+        if (_dom.Tag(id) == "iframe") { width ??= 300; height ??= 150; }
         else if (_dom.Tag(id)=="audio") { width ??= 300; height ??= 54; }
         else if (!size.IsEmpty)
         {

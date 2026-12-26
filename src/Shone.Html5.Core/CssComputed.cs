@@ -106,6 +106,7 @@ internal sealed partial class CssCascade
                 if (_dom.Tag(p) is "ul" or "ol" or "menu") listDepth++;
             if (listDepth > 0) spacing = 0;
         }
+        if (inputType == "range") margin = 2;
         float vertical = spacing != 0 ? font * spacing : margin;
         float horizontal = tag is "blockquote" or "figure" ? 40 : tag == "fieldset" ? 2 : margin;
         MarkerType marker = listType switch
@@ -285,7 +286,7 @@ internal sealed partial class CssCascade
             if (width.Unit == SizeUnit.Auto && intrinsic.Top > 0 && display == BoxDisplay.InlineBlock)
                 width = new(intrinsic.Top, SizeUnit.Pixels);
         }
-        float ratio = Scalar(values, Property.AspectRatio, 0, parent.AspectRatio);
+        ref readonly var ratio = ref values[(int)Property.AspectRatio];
         var overflowX = (OverflowMode)Scalar(values, Property.ClipX, 0, (int)parent.OverflowX);
         var overflowY = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.OverflowY);
         if (containment is "strict" or "content" || containment?.Contains("paint", StringComparison.Ordinal) == true ||
@@ -398,7 +399,7 @@ internal sealed partial class CssCascade
                 values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
             ImageStack = forcedColors ? null : values[(int)Property.ImageLayers].Unit == Unit.Inherit ? parent.ImageStack :
                 values[(int)Property.ImageLayers].Number is > 0 ? _gradientStacks[(int)values[(int)Property.ImageLayers].Number - 1] : null,
-            AspectRatio = ratio > 0 ? ratio : 0,
+            Ratio = ratio.Unit == Unit.Inherit ? parent.Ratio : (ratio.Number, ratio.Y),
             Backdrop = ComputeBackdrop(values,parent.Backdrop),
             OverflowX = overflowX, OverflowY = overflowY, Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag is "table" or "select" || buttonControl || inputType is "checkbox" or "radio" or "search"),

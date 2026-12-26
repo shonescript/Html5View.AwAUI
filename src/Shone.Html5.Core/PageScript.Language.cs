@@ -90,14 +90,21 @@ internal sealed partial class PageScript
           }
           const plugins=Object.freeze(Object.create(PluginArray.prototype));
           const mimeTypes=Object.freeze(Object.create(MimeTypeArray.prototype));
-          Object.defineProperty(globalThis,'navigator',{configurable:true,
-            value:{ userAgent,userAgentData,platform:'Win32',appVersion:userAgent.replace(/^Mozilla\//,''),
+          class Navigator {
+            constructor(){throw new TypeError('Illegal constructor')}
+            javaEnabled(){return false}
+            get [Symbol.toStringTag](){return 'Navigator'}
+          }
+          const navigatorProperties={ userAgent,userAgentData,platform:'Win32',appVersion:userAgent.replace(/^Mozilla\//,''),
               appCodeName:'Mozilla',appName:'Netscape',product:'Gecko',productSub:'20030107',vendor:'Google Inc.',vendorSub:'',
-              plugins,mimeTypes,javaEnabled:()=>false,
+              plugins,mimeTypes,
               get onLine(){return host.environment('online')!=='false'},
               language, languages:Object.freeze([language,"zh","en"]), cookieEnabled:host.environment('cookies')==='true',
-              get hardwareConcurrency(){return Math.max(1,+host.environment('cores')||1)}, maxTouchPoints:0 }});
-          Object.assign(globalThis,{PluginArray,MimeTypeArray});
+              get hardwareConcurrency(){return Math.max(1,+host.environment('cores')||1)}, maxTouchPoints:0 };
+          for(const name of Object.keys(navigatorProperties))
+            Object.defineProperty(Navigator.prototype,name,{configurable:true,enumerable:true,get(){return navigatorProperties[name]}});
+          Object.defineProperty(globalThis,'navigator',{configurable:true,value:Object.create(Navigator.prototype)});
+          Object.assign(globalThis,{Navigator,PluginArray,MimeTypeArray});
           if (typeof Intl === 'undefined') {
             function NumberFormat(locales, opts={}) {
               if (!new.target) return new NumberFormat(locales,opts);

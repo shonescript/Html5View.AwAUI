@@ -369,8 +369,19 @@ internal sealed class LiveHost : IDisposable
                     : null;
                 CancellationToken requestCancellation = linkedCancellation?.Token ?? cancellation;
                 Interlocked.Increment(ref _requests);
-                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead,
-                    requestCancellation).ConfigureAwait(false);
+                HttpResponseMessage received;
+                try
+                {
+                    received = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead,
+                        requestCancellation).ConfigureAwait(false);
+                }
+                catch (HttpRequestException error) when (redirects == 0 && !credentials &&
+                    PackageAssetRetry.Allowed(info, address, error))
+                {
+                    address = new UriBuilder(address) { Host = "fastly.jsdelivr.net" }.Uri;
+                    continue;
+                }
+                using var response = received;
                 if (credentials) StoreCookies(address, response.Headers);
                 if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
                 {

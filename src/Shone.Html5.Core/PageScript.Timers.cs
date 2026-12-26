@@ -29,8 +29,14 @@ internal sealed partial class PageScript
           const queueRoot = Promise.resolve();
           Object.defineProperty(queueRoot, 'constructor', {value:undefined});
           const enqueue = Promise.prototype.then.bind(queueRoot);
+          // String handlers run as global code at firing time, under the same
+          // Jaunt execution limits as callbacks. Never expose the binding scope.
+          const evaluateTimerSource=globalThis.eval;
           function timer(schedule, callback, delay, args) {
-            if (typeof callback !== 'function') throw new TypeError('Expected a timer callback');
+            if (typeof callback !== 'function') {
+              const source=semanticString(callback);
+              callback=()=>{evaluateTimerSource(source)};
+            }
             const handle = schedule(args.length ? callback.bind(globalThis,...args) : callback, delay | 0);
             if (handle < 0) throw new TypeError('Configured timer quota exhausted');
             if (!handle) throw new RangeError('Page timer queue limit exceeded');
@@ -41,9 +47,15 @@ internal sealed partial class PageScript
               if (typeof callback !== 'function') throw new TypeError('Expected a microtask callback');
               enqueue(() => { try { callback(); } catch (error) { host.reportJob(error); } });
             },
-            setTimeout(callback, delay, ...args) { return timer(host.timeout, callback, delay, args); },
+            setTimeout(callback, delay, ...args) {
+              if(!arguments.length)throw new TypeError('Missing timer handler');
+              return timer(host.timeout, callback, delay, args);
+            },
             clearTimeout(handle) { host.clearTimer(handle | 0); },
-            setInterval(callback, delay, ...args) { return timer(host.interval, callback, delay, args); },
+            setInterval(callback, delay, ...args) {
+              if(!arguments.length)throw new TypeError('Missing timer handler');
+              return timer(host.interval, callback, delay, args);
+            },
             clearInterval(handle) { host.clearTimer(handle | 0); }
           });
 

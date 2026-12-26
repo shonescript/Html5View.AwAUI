@@ -179,6 +179,42 @@ internal sealed partial class PageScript
           const selection=Object.create(Selection.prototype);
           Document.prototype.getSelection=()=>selection;
           Document.prototype.createRange=()=>new Range();
+          function textCommandTarget(document){
+            const el=document.activeElement;
+            return el instanceof HTMLTextAreaElement||
+              el instanceof HTMLInputElement&&['text','search','url','tel','password'].includes(controlType(el))?el:null;
+          }
+          // Only advertise commands backed by the document selection or a
+          // writable text control. Clipboard access remains unavailable.
+          function commandEnabled(document,name,field){
+            if(document!==doc)return false;
+            if(name==='selectall')return !!(field||document.body||document.documentElement);
+            return name==='inserttext'&&!!field&&!field.readOnly&&!field.disabled;
+          }
+          let editingCommand=false;
+          Object.assign(Document.prototype,{
+            queryCommandSupported(command){return ['selectall','inserttext'].includes(semanticString(command).toLowerCase())},
+            queryCommandEnabled(command){return commandEnabled(this,semanticString(command).toLowerCase(),textCommandTarget(this))},
+            queryCommandIndeterm(){return false},
+            queryCommandState(){return false},
+            queryCommandValue(){return ''},
+            execCommand(command,showUI=false,value=''){
+              if(editingCommand)return false;
+              const name=semanticString(command).toLowerCase(),field=textCommandTarget(this);
+              if(!commandEnabled(this,name,field))return false;
+              editingCommand=true;
+              try{
+                if(name==='selectall'){
+                  if(field)field.select();else selection.selectAllChildren(this.body||this.documentElement);
+                }else{
+                  const data=semanticString(value);
+                  field.setRangeText(data,field.selectionStart,field.selectionEnd,'end');
+                  field.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'insertText',data}));
+                }
+                return true;
+              }finally{editingCommand=false}
+            }
+          });
           Object.assign(globalThis,{Range,Selection,getSelection:()=>selection});
           Object.defineProperty(Document.prototype,'activeElement',{get(){
             // The active element is scoped to the document being queried.  A

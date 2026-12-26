@@ -22,6 +22,8 @@ internal sealed partial class LayoutTree
         "none" => 0, "thin" => 8, _ => 16
     };
 
+    private static float ListScrollBarWidth(in BoxStyle style) => Math.Min(15, ScrollBarWidth(style));
+
     // Keep the outer box fixed. Only rewrap the shaped paragraph when its
     // actual height requires the scrollbar, before deriving glyph hit regions.
     private void ReserveScrollBarForText(int id, TextLayout text, ref float width, float height)
@@ -46,10 +48,11 @@ internal sealed partial class LayoutTree
     {
         if (port.IsEmpty || id == _html || id == _documentRoot) return default;
         ref readonly var box = ref _boxes[id];
-        float width = Math.Min(ScrollBarWidth(box.Style), port.Width);
+        bool select = _visibleOptions.TryGetValue(id, out var options);
+        float width = Math.Min(select ? ListScrollBarWidth(box.Style) : ScrollBarWidth(box.Style), port.Width);
         if (width <= 0) return default;
         var bar = new Rect(port.Right - width, port.Top, width, port.Height);
-        if (_visibleOptions.TryGetValue(id, out var options))
+        if (options != null)
         {
             int rows = SelectRows(id);
             if (!IsListBox(id, rows)) return default;

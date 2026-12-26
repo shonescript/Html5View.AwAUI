@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text;
 using AwAUI;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Text;
 using AwAUI.Text;
 
 namespace Shone.Html5;
@@ -124,7 +126,49 @@ internal sealed partial class LayoutTree
 
     private bool IsListBox(int id, int rows) => rows > 1 || _dom.Attribute(id, "multiple") != null;
 
-    private static float SelectRowHeight(in BoxStyle style) => Math.Max(style.LineHeight + 3, style.FontSize * 1.425f);
+    // A list option accommodates the taller fallback font and one pixel
+    // of bottom padding. Use the same pitch for paint, scroll and hit tests.
+    private static float SelectRowHeight(in BoxStyle style) => Math.Max(style.LineHeight, style.FontSize * 1.37f) + 1;
+
+    private float ControlBaseline(int id, string tag, in BoxStyle style, float height)
+    {
+        if (tag == "select" && IsListBox(id, SelectRows(id)))
+            return Math.Max(0, height - style.PaddingBottom - InlineMetrics(style).Below);
+        string type = tag == "input" ? InputType(id) : "";
+        if (tag == "input")
+        {
+            switch (type)
+            {
+                case "radio": case "checkbox": return float.NaN;
+                case "range": return height;
+                case "color": return Math.Max(0, height - 6); // bottom of the inset swatch
+            }
+        }
+        float mid = (height + style.PaddingTop - style.PaddingBottom) / 2;
+        float offset = style.FontSize * .35f;
+        if (tag == "input" && type is not ("button" or "submit" or "reset" or "file") &&
+            _controlText.TryGetValue(id, out var entry) && entry.Layout.LineCount > 0)
+        {
+            var line = entry.Layout.GetLine(0);
+            offset = line.Baseline - line.Height / 2;
+            // The editor's value can use a taller fallback face than its UA
+            // font. A placeholder is painted separately from the empty value.
+            int index = entry.Value.AsSpan().IndexOfAnyExceptInRange('\0', '\x7f');
+            if (index >= 0 && _dom.FormValue(id).Length > 0 && Rune.TryGetRuneAt(entry.Value, index, out var scalar))
+            {
+                var font = Font(style);
+                var names = font.FontFamilies.Count == 0 ? _text.DefaultFontFamilies : font.FontFamilies;
+                var query = new FontQuery(names, font.FontWeight, font.FontStyle);
+                if (_text.Fonts.Match(query)?.TryGetGlyph(scalar.Value, out _) != true &&
+                    _text.Fonts.Fallback(scalar.Value, query, font.Locale) is { } fallback)
+                {
+                    var metrics = fallback.Metrics;
+                    offset = Math.Max(offset, (metrics.Ascender + metrics.Descender) * metrics.GetScale(font.FontSize) / 2);
+                }
+            }
+        }
+        return Math.Clamp(mid + offset, 0, height);
+    }
 
     private string OptionLabel(int option) => _dom.Attribute(option,"label") ?? _dom.TextContent(option).Trim();
 
@@ -160,7 +204,7 @@ internal sealed partial class LayoutTree
             }
             if (_selectStart.TryGetValue(id, out int start))
                 _selectStart[id] = listBox ? Math.Min(start, Math.Max(0, options.Count - selectRows)) : 0;
-            width ??= longest + (listBox ? 6 + ScrollBarWidth(s) : s.Options?.Get("appearance") == "none" ? 6 : 22);
+            width ??= longest + (listBox ? 4 + ListScrollBarWidth(s) : s.Options?.Get("appearance") == "none" ? 6 : 22);
             height ??= listBox ? selectRows * SelectRowHeight(s) : Math.Max(s.LineHeight, s.FontSize * 1.23f);
             return;
         }
@@ -174,8 +218,10 @@ internal sealed partial class LayoutTree
                 case "color": width ??= 50; height ??= 27; return;
                 case "date": width ??= 9*s.FontSize; break;
                 case "file":
-                    width ??= 16*s.FontSize;
-                    height ??= s.LineHeight + 6;
+                    width ??= 19 * s.FontSize;
+                    // The file selector contains a native button, including
+                    // its two-pixel vertical padding and border on each side.
+                    height ??= Math.Max(s.LineHeight, s.FontSize * 1.17f) + 8;
                     return;
                 case "button": case "submit": case "reset":
                     width ??= ChoiceLabel(id,ButtonText(id),s).Width;
@@ -311,7 +357,7 @@ internal sealed partial class LayoutTree
                     if (selected) dc.FillRect(new Rect(x,top,w,line),accent);
                     var text = _controlText.TryGetValue(option, out var cached) && cached.Style == style
                         ? cached : ChoiceLabel(option, OptionLabel(option), style);
-                    text.Layout.Paint(dc,new Point(x+3,top+(line-text.Layout.Height)/2),
+                    text.Layout.Paint(dc,new Point(x+(listBox ? 2 : 3),top+(line-text.Layout.Height)/2),
                         new Paint(selected?Color.White:_dom.OptionDisabled(option)?ink.WithAlpha(.5f):ink));
                 }
                 if (listBox) PaintVerticalScrollBar(dc, id, box, box);

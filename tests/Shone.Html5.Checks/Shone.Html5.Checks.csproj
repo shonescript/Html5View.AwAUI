@@ -9,6 +9,7 @@
     <Compile Include="../../samples/Shone.Html5View.Demo/G3DemoPage.cs" Link="G3DemoPage.cs" />
     <Compile Include="../Shared/G4*.cs" />
     <Compile Include="../../samples/Shone.Html5View.Demo/ShoneBrowser.cs" Link="ShoneBrowser.cs" />
+    <Compile Include="../../samples/Shone.Html5View.Demo/PackageAssetRetry.cs" Link="PackageAssetRetry.cs" />
     <Compile Include="../../samples/Shone.Html5View.Demo/SiteCatalog.cs" Link="SiteCatalog.cs" />
     <Compile Include="../../samples/Shone.Html5View.Demo/DemoPage.cs" Link="DemoPage.cs" />
     <Compile Include="..\..\samples\Shone.Html5View.Demo\ShoneBrowser.Data.cs" Link="ShoneBrowser.Data.cs" />

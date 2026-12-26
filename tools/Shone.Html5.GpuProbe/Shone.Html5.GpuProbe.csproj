@@ -9,6 +9,7 @@
     <Compile Include="../../tests/Shared/G4*.cs" />
     <Compile Include="../Shared/StaticPageRenderer.cs" Link="StaticPageRenderer.cs" />
     <Compile Include="../Shone.Html5View.SiteCompare/LiveHost.cs" Link="LiveHost.cs" />
+    <Compile Include="../../samples/Shone.Html5View.Demo/PackageAssetRetry.cs" Link="PackageAssetRetry.cs" />
     <Compile Include="../Shone.Html5View.SiteCompare/PageProfile.cs" Link="PageProfile.cs" />
     <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
     <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />

@@ -208,7 +208,8 @@ internal sealed partial class LayoutTree
 
     internal void Resize(Size size, float dpr = 1)
     {
-        bool resized = _viewport != size;
+        bool resized = _viewport != size || Dpr != dpr;
+        if (Dpr != dpr) _inlineMetrics = default;
         _viewport = size;
         Dpr = dpr;
         if (_documentRoot == 0) _dom.ActivateLinkedStyles(Media);
@@ -775,7 +776,7 @@ internal sealed partial class LayoutTree
             before.OverflowX != after.OverflowX || before.OverflowY != after.OverflowY ||
             IsGrid(before.Display) != IsGrid(after.Display) || IsFlex(before.Display) != IsFlex(after.Display) ||
             before.Flow != after.Flow && _css.FlowMayInherit ||
-            before.ContainerInline != after.ContainerInline || before.WidthSize != after.WidthSize ||
+            before.ContainerInline != after.ContainerInline || before.WidthSize != after.WidthSize || before.Ratio != after.Ratio ||
             _css.GridMayInherit && before.Grid != after.Grid ||
             before.TextShadow != after.TextShadow || before.Invisible != after.Invisible || before.IgnorePointer != after.IgnorePointer || before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
             before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.FontWeight != after.FontWeight || before.FontList != after.FontList ||
@@ -1176,8 +1177,11 @@ internal sealed partial class LayoutTree
             width = Math.Min(16_777_216, height.Value * s.AspectRatio);
         if (replaced)
         {
-            if (!s.WidthSpecified) width ??= Dimension(id, "width");
-            if (!s.HeightSpecified) height ??= Dimension(id, "height");
+            if (tag != "canvas")
+            {
+                if (!s.WidthSpecified) width ??= Dimension(id, "width");
+                if (!s.HeightSpecified) height ??= Dimension(id, "height");
+            }
             if (tag == "svg")
             {
                 width ??= SvgPercentage(id, "width", available);
@@ -1721,9 +1725,13 @@ internal sealed partial class LayoutTree
         var metrics = _text.Fonts.Match(new FontQuery(names, font.FontWeight, font.FontStyle))?.Metrics ?? default;
         float scale = metrics.GetScale(font.FontSize);
         _metricStyle = s;
-        return _inlineMetrics = scale == 0 ? (.8f * font.FontSize, .2f * font.FontSize, .5f * font.FontSize) :
-            (metrics.Ascender * scale, -metrics.Descender * scale,
-                metrics.XHeight > 0 ? metrics.XHeight * scale : .5f * font.FontSize);
+        if (scale == 0) return _inlineMetrics = (.8f * font.FontSize, .2f * font.FontSize, .5f * font.FontSize);
+        // Snap ascent and descent independently to the device grid. Leading
+        // belongs to the line box, not to the inline element's border box.
+        float pixelScale = Dpr > 0 ? Dpr : 1;
+        return _inlineMetrics = (MathF.Round(metrics.Ascender * scale * pixelScale) / pixelScale,
+            MathF.Round(-metrics.Descender * scale * pixelScale) / pixelScale,
+            metrics.XHeight > 0 ? metrics.XHeight * scale : .5f * font.FontSize);
     }
 
     private Paragraph? BuildRuns(int owner, int first, int end, float width, float height, int slot, BoxStyle? runStyle = null, byte ownerText = 0)
@@ -1903,12 +1911,12 @@ internal sealed partial class LayoutTree
                 if (alignment == PlaceholderAlignment.Baseline)
                 {
                     if (tag == "button") baseline = FirstBaseline(node);
+                    else if (tag == "img" && Alt(node) is { LineCount: > 0 } alt)
+                        baseline = b.Style.PaddingTop + alt.GetLine(0).Baseline;
                     else if (b.Style.Ruby && b.Flow is FragmentFlow { Rows.Count: > 0 } ruby)
                         baseline = FirstBaseline(node) + ruby.Top(0);
-                    else if (tag == "input" && InputType(node) is not ("range" or "color" or "checkbox" or "radio") ||
-                        tag == "select" && SelectRows(node) == 1)
-                        baseline = Math.Clamp((b.Local.Height + b.Style.PaddingTop - b.Style.PaddingBottom) / 2 +
-                            b.Style.FontSize * .35f, 0, b.Local.Height);
+                    else if (tag is "input" or "select")
+                        baseline = ControlBaseline(node, tag, b.Style, b.Local.Height);
                 }
                 if (alignment == PlaceholderAlignment.Baseline && float.IsNaN(baseline) &&
                     b.Style.Display == BoxDisplay.InlineBlock && !b.Style.Clip &&

@@ -510,15 +510,16 @@ internal sealed partial class PageScript
             static redirect(url,status=302){
               status=Number(status);
               if(![301,302,303,307,308].includes(status))throw new RangeError('Invalid redirect status');
-              const location=new URL(semanticString(url),host.environment('base')).href;
+              const location=requestUrl(semanticString(url));
               const response=new Response(null,{status,headers:{location}});
               frozenHeaders.add(response.headers);
               return response;
             }
           }
           function requestUrl(value){
-            if(value.startsWith(blobPrefix))return value;
-            return new URL(value,host.environment('base')).href;
+            const parsed=new URL(value,host.environment('base'));
+            if(!['http:','https:','blob:'].includes(parsed.protocol))throw new TypeError('Unsupported request scheme');
+            return parsed.href;
           }
           Object.defineProperty(navigator,'sendBeacon',{configurable:true,enumerable:true,writable:true,
             value:function sendBeacon(url,data=null){

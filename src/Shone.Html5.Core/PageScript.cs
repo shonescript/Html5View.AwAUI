@@ -1025,6 +1025,8 @@ internal sealed partial class PageScript : IDisposable
             insertBefore(child, reference) {
               if (arguments.length < 2) throw new TypeError('Expected a reference node');
               if(!(child instanceof Node))throw new TypeError('Expected a node');
+              // The required, nullable Node argument converts explicit undefined to null.
+              if(reference===undefined)reference=null;
               if(reference!==null&&!(reference instanceof Node))throw new TypeError('Expected a reference node');
               if(reference!==null&&reference.parentNode!==this)throw new DOMException('Not a child','NotFoundError');
               if(this.nodeType===9)insertSequence(this,reference,[child]);

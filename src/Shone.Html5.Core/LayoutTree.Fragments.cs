@@ -246,10 +246,12 @@ internal sealed partial class LayoutTree
                 style.MinHeightSize.Unit is (SizeUnit.Auto or SizeUnit.Pixels) && style.MinHeightSize.Value == 0 &&
                 LastInFlowBlock(flow) is int lastChild and >= 0)
             {
-                ref readonly var lastStyle = ref _boxes[lastChild].Style;
-                if (!IsFormattingRoot(lastStyle)) y -= lastStyle.MarginBottom;
+                // UsedBlockHeight removes the collapsed margin from the content
+                // box. Keep it in the flow so OuterHeight propagates it once.
+                ref readonly var last = ref _boxes[lastChild];
+                if (!IsFormattingRoot(last.Style)) flow.CollapsedAfter = AfterMargin(last);
             }
-            float used = definite ? height : y;
+            float used = definite ? height : Math.Max(0, y - flow.CollapsedAfter);
             if (hasPositioned || box.AbsolutePath) PlacePositioned(id, flow, width, used, definite);
             FinishFragments(flow, y, used);
             if (inherited == null && floats.Reusable) _floatScratch = floats;

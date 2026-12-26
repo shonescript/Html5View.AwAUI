@@ -20,25 +20,27 @@ internal sealed partial class PageScript
           // host reports a startup error without fetching worker resources.
           const workerTasks=new WeakMap();
           if(host.environment('secure')==='true'){
-            // This host has no persistent worker registrations. A secure
-            // page can query its actual controller and select a fallback.
+            // No registration backend. Keep 'serviceWorker' out of capability
+            // checks, but allow legacy callers to read the empty controller
+            // and registration state without testing for the API first.
             class ServiceWorkerContainer extends EventTarget {
               constructor(){throw new TypeError('Illegal constructor')}
               get controller(){return null}
               get ready(){return pendingRegistration}
               async getRegistration(){return undefined}
               async getRegistrations(){return []}
-              async register(){
-                throw new DOMException('Service worker registration is unavailable','NotSupportedError');
-              }
               startMessages(){}
               get [Symbol.toStringTag](){return 'ServiceWorkerContainer'}
             }
             const pendingRegistration=new Promise(()=>{});
             installTargetHandler(ServiceWorkerContainer.prototype,'controllerchange');
             const container=Object.create(ServiceWorkerContainer.prototype);
-            Object.defineProperty(globalThis,'ServiceWorkerContainer',{value:ServiceWorkerContainer,configurable:true,writable:true});
-            Object.defineProperty(navigator,'serviceWorker',{get:()=>container,configurable:true,enumerable:true});
+            Object.defineProperty(globalThis,'navigator',{configurable:true,value:new Proxy(navigator,{
+              get(target,key,receiver){
+                if(key==='serviceWorker'&&!(key in target))return container;
+                return Reflect.get(target,key,receiver);
+              }
+            })});
           }
           let startingWorkers=0;
           class Worker extends EventTarget {
@@ -61,9 +63,9 @@ internal sealed partial class PageScript
             postMessage(data,options){
               if(!arguments.length)throw new TypeError('Expected message');
               if(!workerTasks.has(this))return;
-              const transfer=Array.isArray(options)?options:options?.transfer;
-              if(transfer?.length)throw new DOMException('Worker transfer unavailable','NotSupportedError');
-              clonePacket(data);
+              // Serialization and transfer happen synchronously even if
+              // startup later fails and the message cannot be delivered.
+              clonePacket(data,Array.isArray(options)?options:options?.transfer);
             }
             terminate(){
               const task=workerTasks.get(this);

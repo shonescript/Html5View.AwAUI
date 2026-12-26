@@ -199,7 +199,7 @@ internal sealed partial class LayoutTree
             "caret-color" => CssColor(s.Foreground),
             "zoom" => "1",
             "appearance" => _dom.Tag(id) is "input" or "button" or "select" or "textarea" or "progress" or "meter" ? "auto" : "none",
-            "aspect-ratio" => s.AspectRatio > 0 ? NumberText(s.AspectRatio) + " / 1" : "auto",
+            "aspect-ratio" => s.AspectRatio > 0 ? NumberText(s.Ratio.Numerator) + " / " + NumberText(s.Ratio.Denominator) : "auto",
             "inset" => InsetsText(s),
             "reading-flow" => "normal",
             "visibility" => s.Invisible ? "hidden" : "visible",

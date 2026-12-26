@@ -9,7 +9,8 @@ internal sealed record SiteResult(string Name, string Url, string Status, int? H
     int? Nodes, float? ContentHeight, string? Error, string? Html5ViewImage, string? DifferenceImage,
     StaticPageRenderer.Difference? PixelDifference, string? Evaluation = null,
     int? ResourceRequests = null, long? ResourceBytes = null, string? ScriptErrors = null,
-    IReadOnlyList<LiveHost.LoadReport>? Loads = null, string? SharedInterstitial = null, string? HeightDiagnostic = null);
+    IReadOnlyList<LiveHost.LoadReport>? Loads = null, string? SharedInterstitial = null, string? HeightDiagnostic = null,
+    string[]? SkippedShadowSheets = null);
 
 internal static class Program
 {
@@ -65,6 +66,7 @@ internal static class Program
             string? htmlPath = null;
             int? resourceRequests = null;
             string? heightDiagnostic = null;
+            string[]? skippedSheets = null;
             long? resourceBytes = null;
             string? scriptErrors = null;
             IReadOnlyList<LiveHost.LoadReport>? loads = null;
@@ -104,6 +106,7 @@ internal static class Program
                         }, textEngine, (doc, text) =>
                         {
                             heightDiagnostic = doc.Tree.DescribeExcessHeight();
+                            skippedSheets = doc.SkippedShadowSheets.ToArray();
                             if (profile) PageProfile.Run(site.Name, doc, text, width, height);
                         });
                     resourceRequests = host.Requests;
@@ -157,7 +160,7 @@ internal static class Program
             }
             timer.Stop();
             results.Add(new(site.Name, site.Url, status, statusCode, timer.ElapsedMilliseconds, nodes, contentHeight,
-                error, image, diffImage, difference, evaluation, resourceRequests, resourceBytes, scriptErrors, loads, interstitial, heightDiagnostic));
+                error, image, diffImage, difference, evaluation, resourceRequests, resourceBytes, scriptErrors, loads, interstitial, heightDiagnostic, skippedSheets));
             if (loads is { Count: > 0 })
             {
                 var final = loads[^1];

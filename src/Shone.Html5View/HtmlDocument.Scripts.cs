@@ -109,6 +109,7 @@ public sealed partial class HtmlDocument
                 var pending = _pendingParserScript = new(item.Element);
                 string? scriptSource = _dom.Attribute(item.Element, "src")?.Trim();
                 bool deferrable = scriptSource is { Length: > 0 and <= 4096 } &&
+                    !scriptSource.StartsWith("data:", StringComparison.OrdinalIgnoreCase) &&
                     !ContainsControl(scriptSource) && !scriptSource.Contains('\\') && TryScriptAddress(scriptSource, out _);
                 // Invalid or local sources settle at parse time. Valid HTTP(S)
                 // parser requests wait until the first frame owns the fetch turn.
@@ -185,6 +186,8 @@ public sealed partial class HtmlDocument
         }
         catch (Exception error) when (error is JsCompileException or JsException or JsLimitExceededException or TimeoutException or JsEngineFaultedException)
         {
+            if (error is JsLimitExceededException or TimeoutException or JsEngineFaultedException)
+                name += $" (scriptBytes={Encoding.UTF8.GetByteCount(source)}, element={element})";
             ReportTurnError(name, error);
         }
     }
@@ -218,6 +221,11 @@ public sealed partial class HtmlDocument
 
         long generation = pending.Generation = ++_externalScriptGeneration;
         _externalScriptRequests++;
+        if (target.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            CompleteParserScriptRequest(pending, generation, ReadDataScript(target), null);
+            return;
+        }
         if (target.StartsWith("blob:", StringComparison.Ordinal))
         {
             CompleteParserScriptRequest(pending, generation, _script?.ReadBlobScript(target, false), null);
@@ -259,6 +267,13 @@ public sealed partial class HtmlDocument
             long generation = scheduled.Generation = ++_externalScriptGeneration;
             _externalScriptRequests++;
             scheduled.Address = new Uri(target);
+            if (scheduled.Address.Scheme == "data")
+            {
+                _script?.FrameLoading(scheduled.Item.Element);
+                CompleteScheduledScript(scheduled, generation, scheduled.Item.Module ? null : ReadDataScript(target),
+                    null, scheduleMore: false);
+                continue;
+            }
             if (scheduled.Address.Scheme == "blob")
             {
                 _script?.FrameLoading(scheduled.Item.Element);
@@ -310,7 +325,9 @@ public sealed partial class HtmlDocument
         scheduled.Completed = true;
         // RegisterModuleSource decodes modules on demand, after its cache lookup.
         // Keep only the response snapshot until then, including across suspension.
-        scheduled.ResponseBytes = success && scheduled.Item.Module ? response!.Body : null;
+        // A null byte[] implicitly converts to a non-null, empty ReadOnlyMemory.
+        // Keep failure distinct from a successful zero-byte module.
+        scheduled.ResponseBytes = success && scheduled.Item.Module ? response!.Body : (ReadOnlyMemory<byte>?)null;
         scheduled.Source = success && !scheduled.Item.Module ? ClassicSource(response!, scheduled.Preparation) : null;
         if (response?.FinalUrl is { } finalUrl) scheduled.Address = finalUrl;
         if (scheduled.Inserted && !scheduled.Async)
@@ -330,13 +347,11 @@ public sealed partial class HtmlDocument
         {
             if (scheduled.Source is { } source)
             {
-                EvaluateParserScript(source, scheduled.Address?.AbsoluteUri ?? $"script[{scheduled.Index + 1}]", scheduled.Item.Element, scheduled.Preparation);
+                EvaluateParserScript(source, ScriptName(scheduled), scheduled.Item.Element, scheduled.Preparation);
             }
             scheduled.MarkExecuted();
             _script?.FrameEvent(scheduled.Item.Element, success);
         }
-        else if (scheduled.Source == null && _dom.ParserComplete)
-            _script?.FrameEvent(scheduled.Item.Element, false);
         RefreshScriptLoadCounts();
         if (!scheduled.Async && !scheduled.Inserted) DrainDeferredScripts();
         if (scheduleMore) StartScheduledScripts();
@@ -359,15 +374,8 @@ public sealed partial class HtmlDocument
             {
                 ScheduledScript script = _deferredScripts[0];
                 if (!script.Completed) break;
-                if (script.Source == null && !script.ResponseBytes.HasValue)
-                {
-                    _deferredScripts.RemoveAt(0);
-                    script.MarkExecuted();
-                    _script?.FrameEvent(script.Item.Element, false);
-                    RefreshScriptLoadCounts();
-                    continue;
-                }
-                if (script.Item.Module)
+                if (script.Item.Module && (script.ModuleStarted || script.Item.InlineModuleIndex >= 0 ||
+                    script.ResponseBytes.HasValue))
                 {
                     if (!script.ModuleStarted)
                     {
@@ -382,9 +390,11 @@ public sealed partial class HtmlDocument
                     continue;
                 }
                 _deferredScripts.RemoveAt(0);
-                EvaluateParserScript(script.Source!, script.Address?.AbsoluteUri ?? $"script[{script.Index + 1}]", script.Item.Element, script.Preparation);
+                bool loaded = script.Source != null;
+                if (script.Source is { } source)
+                    EvaluateParserScript(source, ScriptName(script), script.Item.Element, script.Preparation);
                 script.MarkExecuted();
-                _script?.FrameEvent(script.Item.Element, true);
+                _script?.FrameEvent(script.Item.Element, loaded);
                 RefreshScriptLoadCounts();
             }
         }
@@ -592,8 +602,34 @@ public sealed partial class HtmlDocument
         Request();
     }
 
+    private static string ScriptName(ScheduledScript script) =>
+        script.Address is { Scheme: not "data" } address ? address.AbsoluteUri : $"script[{script.Index + 1}]";
+
+    // Classic script data URLs use the same URL length, request and response
+    // budgets as other script sources. Never send their contents to the host.
+    private static HtmlHostResponse? ReadDataScript(string url)
+    {
+        int comma = url.IndexOf(',');
+        if (comma < 5) return null;
+        var metadata = url.AsSpan(5, comma - 5).Trim();
+        int separator = metadata.IndexOf(';');
+        string type = (separator < 0 ? metadata : metadata[..separator]).Trim().ToString().ToLowerInvariant();
+        if (type is not ("text/javascript" or "application/javascript" or "text/ecmascript" or
+            "application/ecmascript" or "application/x-javascript")) return null;
+        var data = url.AsSpan(comma + 1);
+        if (data.IndexOf('#') is >= 0 and var fragment) data = data[..fragment];
+        if (metadata.EndsWith(";base64", StringComparison.OrdinalIgnoreCase))
+            return DataUrl.TryBase64(data, MaxExternalScriptBytes, out var bytes) ? new(200, null, bytes) : null;
+        return new(200, null, Encoding.UTF8.GetBytes(Uri.UnescapeDataString(data.ToString())));
+    }
+
     private bool TryScriptAddress(string raw, out string target)
     {
+        if (raw.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            target = raw;
+            return Uri.TryCreate(raw, UriKind.Absolute, out var data) && data.AbsoluteUri.Length <= 4096;
+        }
         if (PageScript.TryBlobAddress(raw, out var blob))
         {
             target = blob.AbsoluteUri;
@@ -623,8 +659,10 @@ public sealed partial class HtmlDocument
         if (success && response is { } accepted && _script is { } runtime)
         {
             string source = ClassicSource(accepted, pending.Preparation);
-            EvaluateParserScript(source, accepted.FinalUrl?.AbsoluteUri ?? _dom.Attribute(pending.Element, "src") ??
-                $"script[{_parserScriptIndex + 1}]", pending.Element, pending.Preparation);
+            string? name = accepted.FinalUrl?.AbsoluteUri ?? _dom.Attribute(pending.Element, "src")?.Trim();
+            if (name == null || name.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                name = $"script[{_parserScriptIndex + 1}]";
+            EvaluateParserScript(source, name, pending.Element, pending.Preparation);
         }
         _script?.FrameEvent(pending.Element, success);
         FinishPendingParserScript(pending, generation);

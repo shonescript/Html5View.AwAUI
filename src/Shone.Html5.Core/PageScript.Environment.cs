@@ -120,17 +120,29 @@ internal sealed partial class PageScript
             return store;
           }
           const localStorage=createStorage(),sessionStorage=createStorage();
+          async function storageEstimate(){
+            const local=storageState(localStorage).characters*2,db=idbEvents.usage();
+            return Object.freeze({usage:local+db.bytes,quota:2097152+db.quota,
+              usageDetails:Object.freeze({localStorage:local,indexedDB:db.bytes})});
+          }
+          function queryUsageAndQuota(success,error){
+            if(typeof success!=='function'||error!=null&&typeof error!=='function')
+              throw new TypeError('Expected storage quota callback');
+            storageEstimate().then(({usage,quota})=>{success(usage,quota)},reason=>{error?.(reason)})
+              .catch(reason=>host.reportJob(reason));
+          }
           const storageManager=Object.freeze({
-            async estimate(){
-              const local=storageState(localStorage).characters*2,db=idbEvents.usage();
-              return Object.freeze({usage:local+db.bytes,quota:2097152+db.quota,
-                usageDetails:Object.freeze({localStorage:local,indexedDB:db.bytes})});
-            },
+            estimate:storageEstimate,queryUsageAndQuota,
             async persist(){return false},
             async persisted(){return false}
           });
           Object.assign(globalThis,{Storage,localStorage,sessionStorage});
-          Object.defineProperty(globalThis.navigator,'storage',{value:storageManager,enumerable:true});
+          const legacyStorage=Object.freeze({queryUsageAndQuota});
+          Object.defineProperties(Navigator.prototype,{
+            storage:{configurable:true,enumerable:true,get:()=>storageManager},
+            webkitTemporaryStorage:{configurable:true,enumerable:true,get:()=>legacyStorage},
+            webkitPersistentStorage:{configurable:true,enumerable:true,get:()=>legacyStorage}
+          });
         """ + WorkerBindings + IndexedDbBindings + """
           class BarProp {
             constructor(){throw new TypeError('Illegal constructor')}

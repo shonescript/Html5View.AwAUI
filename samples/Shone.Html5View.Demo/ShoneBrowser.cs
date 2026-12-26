@@ -340,7 +340,7 @@ internal sealed partial class BrowserPageHost : IDisposable
                 received = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
             }
             catch (HttpRequestException error) when (redirects == 0 && !credentials &&
-                CanRetryPackageAsset(requestInfo, address, error))
+                PackageAssetRetry.Allowed(requestInfo, address, error))
             {
                 // Rebuild the request for the provider's alternate endpoint.
                 // Charge a redirect and run the host policy again for this URL.
@@ -366,25 +366,6 @@ internal sealed partial class BrowserPageHost : IDisposable
                 response.ReasonPhrase);
         }
         throw new InvalidOperationException("Too many redirects.");
-    }
-
-    // Only anonymous, version-pinned public npm styles and classic scripts.
-    // HTTP failures, certificate errors, fetch/XHR and navigations never opt in.
-    private static bool CanRetryPackageAsset(HtmlHostRequest request, Uri address, HttpRequestException error)
-    {
-        if (address is not { Scheme: "https", Host: "cdn.jsdelivr.net", IsDefaultPort: true, Query: "" } ||
-            request.Method != "GET" || !request.Body.IsEmpty ||
-            request.FetchPolicy is not { SameOrigin: false, RejectRedirects: false, CorsMode: false,
-                Credentials: "same-origin", Origin: not "https://fastly.jsdelivr.net" } ||
-            request.Headers is not [{ Name: "Accept", Value: var accept }] ||
-            accept != "text/css" && !accept.StartsWith("text/javascript,", StringComparison.Ordinal))
-            return false;
-        if (error.HttpRequestError is not (HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError) &&
-            !(error.HttpRequestError == HttpRequestError.SecureConnectionError &&
-              error.GetBaseException() is System.Net.Sockets.SocketException or IOException)) return false;
-        return Regex.IsMatch(address.AbsolutePath,
-            @"^/npm/(?:@[\w.-]+/)?[\w.-]+@[0-9]+\.[0-9]+\.[0-9]+/[\w./-]+\.(?:css|js)$",
-            RegexOptions.CultureInvariant);
     }
 
     private async Task SendCorsPreflightAsync(Uri address, HtmlHostRequest requestInfo, HtmlFetchPolicy policy,

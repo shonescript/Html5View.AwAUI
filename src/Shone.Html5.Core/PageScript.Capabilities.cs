@@ -191,8 +191,22 @@ internal sealed partial class PageScript
               const raw = semanticString(input).trim();
               const baseText=base===undefined?undefined:semanticString(base).trim();
               if (raw.length > 8192) throw new RangeError('URL input exceeds 8192 characters');
-              let value = raw;
-              if (value.startsWith('#') && baseText?.startsWith(blobPrefix)) value=baseText.split('#')[0]+value;
+              let value = raw.replace(/[\t\n\r]/g,'');
+              if (value.startsWith('#') && (baseText?.startsWith(blobPrefix)||/^data:/i.test(baseText))) {
+                value=baseText.split('#')[0]+value;
+                if(value.length>8192)throw new RangeError('URL input exceeds 8192 characters');
+              }
+              // Bundlers resolve embedded resources against document.baseURI. A
+              // data URL has an opaque path, not a hierarchy of HTTP segments.
+              if (/^data:/i.test(value)) {
+                const parts=value.match(/^data:([^?#]*)(\?[^#]*)?(#[\s\S]*)?$/i);
+                this.protocol='data:';
+                this.username=this.password=this.host=this.hostname=this.port='';
+                this._pathname=parts[1].replace(/[^\x20-\x7e]+/g,part=>encodeURIComponent(part));
+                this.search=parts[2]||'';this.hash=parts[3]||'';
+                this.origin='null';
+                return;
+              }
               if (value.startsWith(blobPrefix)) {
                 const parts=value.match(/^blob:([^?#]*)(\?[^#]*)?(#.*)?$/);
                 if (!parts) throw new TypeError('Invalid blob URL');
@@ -217,7 +231,7 @@ internal sealed partial class PageScript
                 }
               }
               const match = value.match(/^(https?):\/\/([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$/i);
-              if (!match) throw new TypeError('Only absolute HTTP(S) URLs are supported');
+              if (!match) throw new TypeError('Invalid or unsupported URL');
               this.protocol = match[1].toLowerCase() + ':';
               const authority = match[2].toLowerCase();
               if (!/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?$/.test(authority)) throw new TypeError('Invalid URL authority');
@@ -235,7 +249,7 @@ internal sealed partial class PageScript
             }
             get pathname(){return this._pathname}
             set pathname(value){
-              if(this.protocol==='blob:')return;
+              if(this.protocol==='blob:'||this.protocol==='data:')return;
               let path=semanticString(value);
               if(path.length>8192)throw new RangeError('URL path limit exceeded');
               // HTTP(S) path assignment replaces the path, even when the
@@ -253,7 +267,7 @@ internal sealed partial class PageScript
               if(/\/(?:\.|%2e){1,2}$/i.test(path))segments.push('');
               this._pathname='/'+segments.join('/');
             }
-            get href() { return (this.protocol==='blob:'?'blob:':this.origin) + this.pathname + this.search + this.hash; }
+            get href() { return (this.protocol==='blob:'||this.protocol==='data:'?this.protocol:this.origin) + this.pathname + this.search + this.hash; }
             set href(value) {
               const next=new URL(value);
               Object.assign(this,next);

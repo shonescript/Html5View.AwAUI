@@ -33,6 +33,7 @@ public sealed partial class HtmlDocument : IDisposable
     private PageScript? _script;
     /// <summary>Receives errors from trusted scripts. Script errors do not stop document parsing.</summary>
     public event Action<string, Exception>? ScriptError;
+    internal IEnumerable<string> SkippedShadowSheets => _dom.SkippedShadowSheets;
     private Action? _notify;
     private Action<double?>? _taskNotify;
     private Func<double>? _clock;

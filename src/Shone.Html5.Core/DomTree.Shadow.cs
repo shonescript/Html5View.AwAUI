@@ -59,17 +59,38 @@ internal sealed partial class DomTree
         CheckAncestry(parent,child);
     }
 
+    private Dictionary<int, string>? _skippedShadowSheets;
+    internal IEnumerable<string> SkippedShadowSheets => _skippedShadowSheets?.Values ?? Enumerable.Empty<string>();
+
     internal string ShadowStyles(int root)
     {
         var css = new StringBuilder();
+        int bytes = 0;
+        bool Admit(int owner, int cost)
+        {
+            if (cost <= 1048576 - bytes)
+            {
+                bytes += cost;
+                return true;
+            }
+            // Keep the first rejection per scope, without invoking script or
+            // retaining CSS text during layout. CSSOM edits still use ScopeBytes.
+            if ((_skippedShadowSheets ??= []).Count < 64 && !_skippedShadowSheets.ContainsKey(root))
+                _skippedShadowSheets.Add(root, $"root={root} owner={owner} usedBytes={bytes} skippedBytes={cost}");
+            return false;
+        }
         for (int i=FirstChild(root); i>=0; i=NextWithin(root,i))
             if (Tag(i)=="style" && !IsSvg(i))
             {
+                string sheet = EffectiveSheetText(i);
+                int cost = SheetCost(i, sheet, _disabledSheets.Contains(i));
+                if (cost == 0 || !Admit(i, cost + (css.Length == 0 ? 0 : 1))) continue;
                 if (css.Length != 0) css.Append('\n');
-                AppendSheet(css, i, TextContent(i));
-                if (css.Length>1048576) throw new InvalidOperationException("Shadow stylesheet budget exceeded.");
+                AppendSheet(css, i, sheet);
             }
-        return FinishStyleText(css, root);
+        if (_adopted.TryGetValue(root, out var adopted) && Admit(root, ByteCount(adopted) + 1))
+            css.Append('\n').Append(adopted);
+        return css.ToString();
     }
 
     // A subtree can move between roots without changing connectedness. Track
