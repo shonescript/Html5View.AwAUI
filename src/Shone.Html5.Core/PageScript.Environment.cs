@@ -53,7 +53,7 @@ internal sealed partial class PageScript
               }
             }
           }
-          Object.assign(globalThis,{BroadcastChannel,navigation:new EventTarget(),visualViewport:new EventTarget()});
+          Object.assign(globalThis,{BroadcastChannel});
           // Storage is private to this page realm. It never opens a database or
           // file, and fixed entry/character quotas keep script writes bounded.
           const storageStates=new WeakMap(), storageKey={};
@@ -181,6 +181,7 @@ internal sealed partial class PageScript
             get availHeight(){return this.height}
           };
           Element.prototype.scroll=Element.prototype.scrollTo;
+          const viewportFrames=new WeakMap();
           function moveViewport(x,y,relative,element){
             const options = x===null || typeof x==='object';
             const left = options ? x?.left : x, top = options ? x?.top : y;
@@ -189,8 +190,31 @@ internal sealed partial class PageScript
               const n=Number(value);
               return (relative?current:0)+(Number.isFinite(n)?n:0);
             }
-            if(element)host.scrollElement(idOf(element),coordinate(left,element.scrollLeft),coordinate(top,element.scrollTop));
-            else host.scroll(coordinate(left,host.scrollX()),coordinate(top,host.scrollY()));
+            const target=element||doc.documentElement;
+            if(!target)return;
+            const behavior=String(options?x?.behavior??'auto':'auto');
+            if(!['auto','smooth','instant'].includes(behavior))throw new TypeError('Invalid scroll behavior');
+            const id=idOf(target), startX=target.scrollLeft, startY=target.scrollTop;
+            const endX=coordinate(left,startX),endY=coordinate(top,startY);
+            const frame=viewportFrames.get(target);
+            if(frame!==undefined){host.cancel(frame);viewportFrames.delete(target)}
+            if(startX===endX&&startY===endY)return;
+            if(behavior==='instant'||behavior==='auto'&&host.computed(id,'scroll-behavior',0)!=='smooth'){
+              host.scrollElement(id,endX,endY);return;
+            }
+            const duration=Math.min(500,120+Math.hypot(endX-startX,endY-startY)*.25);
+            let started,lastX=startX,lastY=startY;
+            function animateScroll(now){
+              viewportFrames.delete(target);
+              if(!target.isConnected||target.scrollLeft!==lastX||target.scrollTop!==lastY)return;
+              if(started===undefined)started=now;
+              const t=Math.max(0,Math.min(1,(now-started)/duration)),fraction=t*t*(3-2*t);
+              if(t===1){host.scrollElement(id,endX,endY);return}
+              host.scrollFrame(id,startX+(endX-startX)*fraction,startY+(endY-startY)*fraction);
+              lastX=target.scrollLeft;lastY=target.scrollTop;
+              viewportFrames.set(target,host.request(animateScroll));
+            }
+            viewportFrames.set(target,host.request(animateScroll));
           }
           const scrollWindow=(x,y)=>moveViewport(x,y,false);
           Object.assign(globalThis,{

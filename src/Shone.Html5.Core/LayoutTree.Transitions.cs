@@ -17,15 +17,27 @@ internal sealed partial class LayoutTree
         }
     }
 
+    private readonly record struct DimensionTransition(TransitionClock Clock, float From, float To, BoxSize Target)
+    {
+        internal BoxSize Sample(double time, out bool done)
+        {
+            float t = Clock.Amount(time, out done);
+            return done ? Target : new(Math.Max(0, From + (To - From) * t), SizeUnit.Pixels);
+        }
+    }
+
     private readonly record struct StyleTransition(TransitionClock Opacity, TransitionClock Transform,
         float FromOpacity, float ToOpacity,
-        CssTransform FromTransform, CssTransform ToTransform, bool TargetHasTransform);
+        CssTransform FromTransform, CssTransform ToTransform, bool TargetHasTransform,
+        TransitionClock Display, BoxDisplay FromDisplay, BoxDisplay ToDisplay,
+        TransitionClock Visibility, bool FromInvisible, bool ToInvisible, DimensionTransition Width, DimensionTransition Height);
 
     private long _animationSerial;
     private sealed class Playback
     {
         internal BoxStyle Basis;
         internal bool Done;
+        internal string? Timeline;
         internal readonly List<Track> Tracks = [];
 
         internal sealed class Track(long serial, CssAnimation animation, double start)
@@ -34,12 +46,15 @@ internal sealed partial class LayoutTree
             internal CssAnimation Animation = animation;
             internal double Start = start, Frozen;
             internal bool Finished;
+            internal float? Progress;
             internal double Time(double now) => Animation.Paused ? Frozen : now - Start;
         }
 
         internal void Sync(BoxStyle basis, double now, ref long serial)
         {
             Basis = basis;
+            Timeline = basis.Options?.Get("animation-timeline");
+            if (Timeline == "auto") Timeline = null;
             // Match duplicate names from the end. Move each surviving track into
             // the matched suffix, keeping its clock, serial and paused time.
             int unmatched = Tracks.Count;
@@ -71,15 +86,18 @@ internal sealed partial class LayoutTree
             Tracks.Insert(unmatched, new(++serial, a, now));
         }
 
-        internal BoxStyle Sample(double now)
+        internal BoxStyle Sample(double now, float? progress = null)
         {
             var result = Basis;
             var channels = Basis.Animation!.Channels;
+            string? composition = Basis.Options?.Get("animation-composition");
             Done = true;
+            if (Timeline != null && !progress.HasValue) return result;
             foreach (var track in Tracks)
             {
-                result = track.Animation.Sample(result, ref channels, track.Time(now), out track.Finished);
-                if (!track.Finished && !track.Animation.Paused) Done = false;
+                if (!track.Animation.Paused || !track.Progress.HasValue || Timeline == null) track.Progress = progress;
+                result = track.Animation.Sample(result, ref channels, track.Time(now), out track.Finished, track.Progress, composition);
+                if (Timeline == null && !track.Finished && !track.Animation.Paused) Done = false;
             }
             return result;
         }
@@ -103,19 +121,88 @@ internal sealed partial class LayoutTree
         {
             var a = track.Animation;
             if (track.Finished && (a.Fill & 1)==0) continue;
-            items.Add(c.CreateArray([(double)track.Serial,id,a.Name,track.Time(_transitionTime),
+            items.Add(c.CreateArray([(double)track.Serial,id,a.Name,track.Progress is { } p ? p * a.Duration : track.Time(_transitionTime),
                 track.Finished ? "finished" : a.Paused ? "paused" : "running",a.Duration,a.Delay,a.Iterations,
                 a.Fill,(int)a.Direction,a.Curve?.Text ?? "ease",pseudo ?? ""]));
         }
     }
 
     private readonly Dictionary<int,Playback> _animations = [];
+    private bool _hasTimelines;
+
+    // Sample after layout or scroll. A stationary scrollport needs no frame timer.
+    private void SampleTimelines()
+    {
+        if (!_hasTimelines) return;
+        _hasTimelines = false;
+        foreach (var (id, playback) in _animations)
+        {
+            if (playback.Timeline == null || !InViewportTree(id)) continue;
+            _hasTimelines = true;
+            var next = ApplyWebEffect(id, playback.Sample(_transitionTime, TimelineProgress(id, playback)));
+            ref var style = ref _boxes[id].Style;
+            var updated = style with { Opacity = next.Opacity, Transform = next.Transform, HasTransform = next.HasTransform,
+                Filter = next.Filter, BackdropFilter = next.BackdropFilter, ClipPath = next.ClipPath, Motion = next.Motion };
+            if (updated == style) continue;
+            style = updated;
+            _usesFilters |= next.Filter != null || next.BackdropFilter != null;
+            UsesBackdrop |= next.BackdropFilter != null;
+            EffectDamage(id, true);
+        }
+        foreach (var (key, box) in _generatedBoxes)
+        {
+            if (box.Playback is not { Timeline: not null } playback || !InViewportTree(key.Id)) continue;
+            _hasTimelines = true;
+            var next = playback.Sample(_transitionTime, TimelineProgress(key.Id, playback));
+            _fullDamage |= next != box.Style;
+            box.Style = next;
+        }
+    }
+
+    private float? TimelineProgress(int id, Playback playback)
+    {
+        string timeline = playback.Timeline!;
+        if (timeline is "none" || timeline.StartsWith("--", StringComparison.Ordinal)) return null;
+        bool horizontal = timeline.Contains('x') || timeline.Contains("inline", StringComparison.Ordinal);
+        int port = timeline.Contains("self", StringComparison.Ordinal) ? id : _documentRoot;
+        if (port != id && !timeline.Contains("root", StringComparison.Ordinal))
+            for (int p = _dom.FlatParent(id); p > 0 && p != _html && p != _documentRoot; p = _dom.FlatParent(p))
+                if (_boxes[p].Style.Overflow >= OverflowMode.Hidden) { port = p; break; }
+        bool root = port == _documentRoot || port == _html;
+        float progress, edge = 0;
+        if (timeline.StartsWith("view(", StringComparison.Ordinal))
+        {
+            var viewport = root ? Screen : ScrollPort(port);
+            var bounds = Bounds(id);
+            ref var style = ref _boxes[id].Style;
+            float size = horizontal ? bounds.Width : bounds.Height;
+            float extent = horizontal ? viewport.Width : viewport.Height;
+            if (size + extent <= 0) return null;
+            float offset = horizontal ? viewport.Right - bounds.Left + style.TranslateX + style.TranslateXFraction * size :
+                viewport.Bottom - bounds.Top + style.TranslateY + style.TranslateYFraction * size;
+            progress = offset / (size + extent);
+            edge = Math.Min(size, extent) / (size + extent);
+        }
+        else
+        {
+            float max = horizontal ? root ? (_horizontalExtent ??= RightEdge(_documentRoot, 0)) - _viewport.Width :
+                RightEdge(port, 0, true) - _boxes[port].Local.Width : root ? ContentHeight - _viewport.Height :
+                MeasuredScrollExtent(_boxes[port]) - _boxes[port].Local.Height;
+            if (!(max > 0)) return null;
+            progress = (horizontal ? root ? ScrollX : ScrollLeft(port) : root ? ScrollY : ScrollOffset(port)) / max;
+        }
+        if (playback.Basis.Options?.Get("animation-range") is { } range &&
+            CssCascade.AnimationRange(range, out float start, out float end, edge))
+            progress = end > start ? (progress - start) / (end - start) : progress < start ? -1 : 1;
+        return progress;
+    }
     private int _playing;
     internal bool HasTransitions => _transitions.Count != 0 || _playing != 0 || _activePseudos != 0;
     internal void ClearTransitions()
     {
         _transitions.Clear();
         _animations.Clear();
+        _hasTimelines = false;
         _generatedBoxes.Clear();
         _activePseudos = 0;
         _playing = 0;
@@ -138,18 +225,26 @@ internal sealed partial class LayoutTree
             }
             else if (!playback.Done) _playing--;
             playback.Sync(target, _transitionTime, ref _animationSerial);
+            if (playback.Timeline != null) _hasTimelines = _refreshVisible = true;
             var result = playback.Sample(_transitionTime);
             if (!playback.Done) _playing++;
             return result;
         }
         if (_animations.Remove(id, out var removed) && !removed.Done) _playing--;
-        if ((!_hasResolved && !starting) || before.Display == BoxDisplay.None || target.Display == BoxDisplay.None ||
+        if ((!_hasResolved && !starting) || before.Display == BoxDisplay.None ||
             target.Transitions is not { } config)
         {
             _transitions.Remove(id);
             return target;
         }
         if (!_transitions.TryGetValue(id, out var active) && _transitions.Count >= MaxTransitions) return target;
+        bool AllowDisplay()
+        {
+            int i = config.IndexOf(4);
+            if (i < 0 || target.Options?.Get("transition-behavior") is not { } behavior) return false;
+            var tokens = behavior.Split(',', StringSplitOptions.TrimEntries);
+            return tokens[i % tokens.Length] == "allow-discrete";
+        }
         TransitionClock Start(int channel, bool changed)
         {
             int i = config.IndexOf(channel);
@@ -158,18 +253,70 @@ internal sealed partial class LayoutTree
             float delay = config.Delay[i % config.Delay.Length];
             return delay + duration <= 0 ? default : new(_transitionTime, duration, delay, config.Curves[i % config.Curves.Length]);
         }
+        bool discrete = AllowDisplay();
+        bool keepDisplay = discrete && active.Display.Curve != null && active.ToDisplay == target.Display;
+        var display = keepDisplay ? active.Display : Start(4, discrete && before.Display != target.Display);
+        if (target.Display == BoxDisplay.None && display.Curve == null)
+        {
+            _transitions.Remove(id);
+            return target;
+        }
+        bool keepVisibility = active.Visibility.Curve != null && active.ToInvisible == target.Invisible && config.IndexOf(8) >= 0;
+        var visibility = keepVisibility ? active.Visibility : Start(8, before.Invisible != target.Invisible);
+        DimensionTransition Dimension(bool horizontal, DimensionTransition old)
+        {
+            int channel = horizontal ? 16 : 32;
+            BoxSize from = horizontal ? before.WidthSize : before.HeightSize;
+            BoxSize to = horizontal ? target.WidthSize : target.HeightSize;
+            var immediate = new DimensionTransition(default, 0, 0, to);
+            if (config.IndexOf(channel) < 0) return immediate;
+            if (old.Clock.Curve != null && old.Target == to) return old;
+            var clock = Start(channel, from != to);
+            if (clock.Curve == null) return immediate;
+            ref readonly var box = ref _boxes[id];
+            float basis = horizontal ? box.Available : box.AvailableHeight;
+            float? a = from.Resolve(basis), b = to.Resolve(basis);
+            if (a == null || b == null)
+            {
+                if (!box.Measured || a == b || target.Options?.Get("interpolate-size") != "allow-keywords")
+                    return immediate;
+                float padding = horizontal ? target.PaddingLeft + target.PaddingRight : target.PaddingTop + target.PaddingBottom;
+                float extra = target.BorderBox ? padding : 0;
+                a ??= (horizontal ? box.Local.Width : box.Local.Height) - padding + extra;
+                if (!b.HasValue)
+                {
+                    if (!horizontal) b = (box.Flow?.Total ?? 0) + extra;
+                    else
+                    {
+                        float available = basis - padding - target.MarginLeft - target.MarginRight;
+                        if (to.Unit == SizeUnit.Auto) b = available + extra;
+                        else
+                        {
+                            var (min, max) = IntrinsicChildren(id);
+                            b = IntrinsicWidth(to.Unit, min, max, available) + extra;
+                        }
+                    }
+                }
+            }
+            return float.IsFinite(a.Value) && float.IsFinite(b.Value) ? new(clock, a.Value, b.Value, to) : immediate;
+        }
+        var width = Dimension(true, active.Width);
+        var height = Dimension(false, active.Height);
         bool keepOpacity = active.Opacity.Curve != null && active.ToOpacity == target.Opacity && config.IndexOf(1) >= 0;
         bool keepTransform = active.Transform.Curve != null && active.ToTransform == target.Transform &&
             active.TargetHasTransform == target.HasTransform && config.IndexOf(2) >= 0;
         var opacity = keepOpacity ? active.Opacity : Start(1, before.Opacity != target.Opacity);
         var transform = keepTransform ? active.Transform : Start(2, before.Transform != target.Transform);
-        if (opacity.Curve == null && transform.Curve == null)
+        if (opacity.Curve == null && transform.Curve == null && display.Curve == null && visibility.Curve == null &&
+            width.Clock.Curve == null && height.Clock.Curve == null)
         {
             _transitions.Remove(id);
             return target;
         }
         var transition = new StyleTransition(opacity, transform, keepOpacity ? active.FromOpacity : before.Opacity,
-            target.Opacity, keepTransform ? active.FromTransform : before.Transform, target.Transform, target.HasTransform);
+            target.Opacity, keepTransform ? active.FromTransform : before.Transform, target.Transform, target.HasTransform,
+            display, keepDisplay ? active.FromDisplay : before.Display, target.Display,
+            visibility, keepVisibility ? active.FromInvisible : before.Invisible, target.Invisible, width, height);
         _transitions[id] = transition;
         return Sample(target, transition, _transitionTime, out _);
     }
@@ -210,10 +357,25 @@ internal sealed partial class LayoutTree
             ref var box = ref _boxes[id];
             var style = ApplyWebEffect(id, Sample(box.Style, pair.Value, timestamp, out bool done));
             bool geometry = style.Transform != box.Style.Transform || style.HasTransform != box.Style.HasTransform;
-            if (geometry || style.Opacity != box.Style.Opacity)
+            bool display = style.Display != box.Style.Display;
+            bool size = style.WidthSize != box.Style.WidthSize || style.HeightSize != box.Style.HeightSize;
+            bool visibility = style.Invisible != box.Style.Invisible;
+            if (geometry || style.Opacity != box.Style.Opacity || display || size || visibility)
             {
                 box.Style = style;
-                EffectDamage(id, geometry);
+                if (display)
+                {
+                    box.Measured = false;
+                    Invalidate(_dom.FlatParent(id));
+                }
+                else if (size) Invalidate(id);
+                else EffectDamage(id, geometry);
+                if (visibility)
+                {
+                    _style.Add(id);
+                    _subtrees.Add(id);
+                    _fullDamage = true;
+                }
                 changed = true;
             }
             if (done) (completed ??= []).Add(id);
@@ -247,9 +409,18 @@ internal sealed partial class LayoutTree
     {
         float alpha = transition.Opacity.Amount(timestamp, out bool opacityDone);
         float amount = transition.Transform.Amount(timestamp, out bool transformDone);
-        done = opacityDone && transformDone;
+        float display = transition.Display.Amount(timestamp, out bool displayDone);
+        float visibility = transition.Visibility.Amount(timestamp, out bool visibilityDone);
+        var width = transition.Width.Sample(timestamp, out bool widthDone);
+        var height = transition.Height.Sample(timestamp, out bool heightDone);
+        done = opacityDone && transformDone && displayDone && visibilityDone && widthDone && heightDone;
         return target with
         {
+            WidthSize = width, HeightSize = height,
+            Display = displayDone || transition.ToDisplay != BoxDisplay.None && display >= .5f ?
+                transition.ToDisplay : transition.FromDisplay,
+            Invisible = visibilityDone ? transition.ToInvisible : visibility <= 0 ? transition.FromInvisible :
+                visibility >= 1 ? transition.ToInvisible : transition.FromInvisible && transition.ToInvisible,
             Opacity = opacityDone ? transition.ToOpacity :
                 Math.Clamp(transition.FromOpacity + (transition.ToOpacity - transition.FromOpacity) * alpha, 0, 1),
             HasTransform = transition.TargetHasTransform || !transformDone,

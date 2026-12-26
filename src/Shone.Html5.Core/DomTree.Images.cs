@@ -3,7 +3,7 @@ using AwAUI;
 
 namespace Shone.Html5;
 
-internal readonly record struct ImageCandidate(string Source, float Density)
+internal readonly record struct ImageCandidate(string Source, float Density, CssPaintImage? Paint = null)
 {
     // A data URL's comma is part of the URL. Only trailing commas separate descriptorless entries.
     internal static ImageCandidate Select(DomTree dom, int id, MediaViewport media)

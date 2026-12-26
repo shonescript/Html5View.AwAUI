@@ -55,26 +55,43 @@ internal sealed record CssAnimation(string Name, CssFrame[] Frames, float Durati
         return Sample(basis, ref channels, elapsed, out done);
     }
 
-    internal BoxStyle Sample(BoxStyle basis, ref TransformChannels channels, double elapsed, out bool done)
+    internal BoxStyle Sample(BoxStyle basis, ref TransformChannels channels, double elapsed, out bool done,
+        float? timeline = null, string? composition = null)
     {
         elapsed -= Delay;
         double cycle = elapsed < 0 ? 0 : Duration == 0 ? float.IsFinite(Iterations) ? Iterations : 1 :
             Math.Min(Iterations, elapsed / Duration);
         done = elapsed >= 0 && (Duration == 0 || cycle >= Iterations);
+        if (timeline is { } fraction)
+        {
+            elapsed = fraction;
+            done = fraction > 1 || Iterations == 0;
+            cycle = Math.Clamp(fraction, 0, 1) * (float.IsFinite(Iterations) ? Iterations : 1);
+        }
         if ((done && (Fill & 1) == 0) || (elapsed < 0 && (Fill & 2) == 0)) return basis;
         float t = (float)(cycle - Math.Floor(cycle));
         double iteration = Math.Floor(cycle);
-        if (done && cycle > 0 && t == 0) { t = 1; iteration--; }
+        if ((done || timeline >= 1) && cycle > 0 && t == 0) { t = 1; iteration--; }
         bool reverse = Direction is CssDirection.Reverse or CssDirection.AlternateReverse;
         if (Direction is CssDirection.Alternate or CssDirection.AlternateReverse && iteration % 2 == 1) reverse = !reverse;
         if (reverse) t = 1-t;
         int properties = Tracks & ~(ImportantChannels | (basis.ImportantTransform ? 1 : 0));
+        bool additive = composition is "add" or "accumulate";
+        CssTransform Compose(int channel, CssTransform current)
+        {
+            if ((properties & channel) == 0) return current;
+            if (!additive) return SampleMatrix(channel, current, t);
+            var delta = SampleMatrix(channel, CssTransform.Identity, t);
+            if (composition == "accumulate" && current.Spatial == null && delta.Spatial == null &&
+                current.Pixels.M12 == 0 && current.Pixels.M21 == 0 && delta.Pixels.M12 == 0 && delta.Pixels.M21 == 0)
+                return new(current.Pixels + delta.Pixels - System.Numerics.Matrix3x2.Identity,
+                    current.Width + delta.Width, current.Height + delta.Height);
+            return delta.Then(current);
+        }
         if ((properties & 15) != 0)
         {
-            channels = new((properties & 1) == 0 ? channels.Matrix : SampleMatrix(1, channels.Matrix, t),
-                (properties & 2) == 0 ? channels.Scale : SampleMatrix(2, channels.Scale, t),
-                (properties & 4) == 0 ? channels.Rotate : SampleMatrix(4, channels.Rotate, t),
-                (properties & 8) == 0 ? channels.Translate : SampleMatrix(8, channels.Translate, t));
+            channels = new(Compose(1, channels.Matrix), Compose(2, channels.Scale),
+                Compose(4, channels.Rotate), Compose(8, channels.Translate));
         }
         return basis with
         {
@@ -85,7 +102,8 @@ internal sealed record CssAnimation(string Name, CssFrame[] Frames, float Durati
             ClipPath = (properties & 32) == 0 ? basis.ClipPath :
                 SampleEffect(basis.ClipPath, t, static frame => (frame.HasClip, frame.Clip), CssClip.Blend),
             Motion = (properties & 64) == 0 ? basis.Motion : SampleMotion(basis.Motion ?? CssMotion.Initial, t),
-            Opacity = basis.ImportantOpacity ? basis.Opacity : Math.Clamp(Interpolate(basis.Opacity, t),0,1)
+            Opacity = basis.ImportantOpacity ? basis.Opacity : Math.Clamp(additive ?
+                basis.Opacity + Interpolate(0, t) : Interpolate(basis.Opacity, t),0,1)
         };
     }
 
@@ -345,6 +363,7 @@ internal sealed partial class CssCascade
                 if (slot == 1 && part[0]=='-') return false;
                 value = part[0]=='-' ? -ms : ms;
             }
+            else if (component is -1 or 1 && token == "auto") { slot = 1; value = 0; }
             else if (component is -1 or 2 && (token == "infinite" || Number(part,out _) ))
             {
                 slot = 2;

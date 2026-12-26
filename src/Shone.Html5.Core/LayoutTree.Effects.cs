@@ -44,12 +44,14 @@ internal sealed partial class LayoutTree
         ref readonly var box = ref _boxes[id];
         float range = MeasuredScrollExtent(box) - box.Local.Height;
         if (range <= 0 && box.Style.OverflowY != OverflowMode.Scroll) return;
-        float width = Math.Min(16, port.Width);
+        var options = box.Style.Options;
+        if (options?.Get("scrollbar-width") == "none") return;
+        float width = Math.Min(options?.Get("scrollbar-width") == "thin" ? 8 : 16, port.Width);
         var bar = new Rect(port.Right - width, port.Top, width, port.Height);
         if (!bar.Intersects(clip)) return;
         _paintedBottom = Math.Max(_paintedBottom, bar.Bottom);
-        Fill(dc, bar, Color.FromRgb(240, 240, 240));
-        var ink = Color.FromRgb(139, 139, 139);
+        Fill(dc, bar, options?.Ink("scrollbar-color",1) ?? Color.FromRgb(240, 240, 240));
+        var ink = options?.Ink("scrollbar-color") ?? Color.FromRgb(139, 139, 139);
         float button = Math.Min(width, bar.Height / 3);
         float center = bar.Left + width / 2;
         float unit = button / 16;

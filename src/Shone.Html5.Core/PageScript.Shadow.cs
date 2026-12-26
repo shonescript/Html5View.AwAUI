@@ -25,6 +25,9 @@ internal sealed partial class PageScript
           class ShadowRoot extends DocumentFragment {
             constructor(){throw new TypeError('Illegal constructor')}
             get mode(){return shadowInfo.get(this).mode}
+            get delegatesFocus(){return !!(shadowInfo.get(this).flags&2)}
+            get clonable(){return !!(shadowInfo.get(this).flags&4)}
+            get serializable(){return !!(shadowInfo.get(this).flags&8)}
             get activeElement(){return hitTarget(this,host.active())}
             get host(){return shadowInfo.get(this).host}
             get innerHTML(){return host.html(idOf(this))}
@@ -33,13 +36,23 @@ internal sealed partial class PageScript
           function registerRoot(owner,id,mode,declarative){
             const root=node(id);
             Object.setPrototypeOf(root,ShadowRoot.prototype);
-            shadowInfo.set(root,{host:owner,mode,declarative});shadowRoots.set(owner,root);
+            shadowInfo.set(root,{host:owner,mode,declarative,flags:host.shadowFlags(id)});shadowRoots.set(owner,root);
             hasShadow=true;
             watchSlots(owner,root);
             observeComponents(root);
             return root;
           }
           host.receiveRoot((owner,id,mode)=>registerRoot(node(owner),id,mode,true));
+          function cloneInto(owner,input,deep){
+            const result=host.clone(idOf(input),!!deep);
+            if(typeof result==='number')return ownedNode(owner,result);
+            const copy=ownedNode(owner,result[0]);
+            for(let i=1;i<result.length;i+=2){
+              const root=result[i+1];
+              registerRoot(node(result[i]),root,host.shadowFlags(root)&1?'closed':'open',false);
+            }
+            return copy;
+          }
           Element.prototype.attachShadow=function(options){
             const mode=options?.mode;
             if(mode!=='open'&&mode!=='closed')throw new TypeError('Invalid shadow mode');
@@ -49,7 +62,8 @@ internal sealed partial class PageScript
               existing.replaceChildren();return existing;
             }
             if(existing||!host.canHostShadow(idOf(this)))throw new DOMException('Unsupported shadow host','NotSupportedError');
-            return registerRoot(this,host.attachShadow(idOf(this)),mode,false);
+            const flags=(mode==='closed'?1:0)|(options.delegatesFocus?2:0)|(options.clonable?4:0)|(options.serializable?8:0);
+            return registerRoot(this,host.attachShadow(idOf(this),flags),mode,false);
           };
           Object.defineProperty(Element.prototype,'shadowRoot',{get(){
             const root=shadowRoots.get(this);return root?.mode==='open'?root:null;

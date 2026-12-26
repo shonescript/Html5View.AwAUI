@@ -49,14 +49,14 @@ internal sealed partial class CssCascade
         if (text[^1] != ')') return false;
         bool oklab = text.StartsWith("oklab(") || text.StartsWith("oklch(");
         bool polar = text.StartsWith("oklch(") || text.StartsWith("lch(");
-        var args = text[6..^1].Trim();
-        if (!oklab) args = text[(polar ? 4 : 4)..^1].Trim();
+        if (text.Length <= (oklab ? 7 : 5)) return false;
+        var args = text[(oklab ? 6 : 4)..^1].Trim();
         float alpha = 1;
         if (!ColorArguments(args, out var values, out alpha) || values.Length != 3) return false;
         if (!oklab)
         {
-            if (!Number(values[0], out float light)) return false;
-            if (values[0].EndsWith('%')) light *= .01f;
+            if (!Axis(values[0], 1, out float light)) return false;
+            light = Math.Clamp(light, 0, 100);
             if (polar)
             {
                 if (!Number(values[1].AsSpan().TrimEnd('%'), out float chroma)) return false;
@@ -209,13 +209,15 @@ internal sealed partial class CssCascade
     }
 
     private List<string>? _currentColors;
+    private bool _usesColorScheme;
     private static bool ParseInk(ReadOnlySpan<char> text, CssCascade? owner, out Declaration result)
     {
         result = default;
         if (text is "currentcolor") { result.Unit = Unit.CurrentColor; return true; }
         if (!TryColor(text, out result.Color, current: Color.Black)) return false;
-        if (owner != null && text.Contains("currentcolor", StringComparison.Ordinal))
+        if (owner != null && (text.Contains("currentcolor", StringComparison.Ordinal) || text.Contains("light-dark(", StringComparison.Ordinal)))
         {
+            owner._usesColorScheme |= text.Contains("light-dark(", StringComparison.Ordinal);
             var expressions = owner._currentColors ??= [];
             string key = text.ToString();
             int slot = expressions.IndexOf(key);
@@ -233,11 +235,11 @@ internal sealed partial class CssCascade
     private Color Ink(Declaration value, Color foreground)
     {
         if (value.Unit == Unit.CurrentColor) return foreground;
-        return value.FractionX > 0 && TryColor(_currentColors![(int)value.FractionX - 1], out var color, current: foreground)
+        return value.FractionX > 0 && TryColor(_currentColors![(int)value.FractionX - 1], out var color, current: foreground, dark: _viewport.Dark)
             ? color : value.Color;
     }
 
-    private static bool MixColors(ReadOnlySpan<char> text, int depth, out Color result, Color? current)
+    private static bool MixColors(ReadOnlySpan<char> text, int depth, out Color result, Color? current, bool dark)
     {
         result = default;
         if (text[^1] != ')') return false;
@@ -245,7 +247,7 @@ internal sealed partial class CssCascade
         int comma = FindTopLevel(args, ",");
         if (comma == args.Length) return false;
         var mode = args[..comma].Trim();
-        if (mode is not ("in srgb" or "in srgb-linear" or "in oklab")) return false;
+        if (mode is not ("in srgb" or "in srgb-linear" or "in oklab" or "in oklch")) return false;
         args = args[(comma + 1)..].Trim();
         comma = FindTopLevel(args, ",");
         if (comma == args.Length || !Stop(args[..comma].Trim(), depth, out var a, out float x) ||
@@ -257,13 +259,7 @@ internal sealed partial class CssCascade
         x *= a.A;
         y *= b.A;
         if (x + y <= 0) return true;
-        Vector3 left = new(a.R, a.G, a.B), right = new(b.R, b.G, b.B);
-        if (mode is "in oklab") { left = ToLab(left); right = ToLab(right); }
-        if (mode is "in srgb-linear") { left = ToLinear(left); right = ToLinear(right); }
-        var mixed = (left * x + right * y) / (x + y);
-        if (mode is "in oklab") mixed = FromLab(mixed);
-        if (mode is "in srgb-linear") mixed = ToSrgb(mixed);
-        result = Srgb(mixed, (x + y) / Math.Max(1, total));
+        result = InterpolateColor(mode[3..], a, b, y / (x + y), (x + y) / Math.Max(1, total));
         return true;
 
         bool Stop(ReadOnlySpan<char> text, int depth, out Color color, out float weight)
@@ -279,7 +275,97 @@ internal sealed partial class CssCascade
                 weight /= 100;
                 text = text[..at];
             }
-            return TryColor(text, out color, depth + 1, current);
+            return TryColor(text, out color, depth + 1, current, dark);
+        }
+    }
+
+    private static Vector3 ToPolar(Vector3 lab) =>
+        new(lab.X, float.Hypot(lab.Y, lab.Z), (MathF.Atan2(lab.Z, lab.Y) * 180 / MathF.PI + 360) % 360);
+
+    private static Vector3 FromPolar(Vector3 lch)
+    {
+        var (s, c) = MathF.SinCos(lch.Z * MathF.PI / 180);
+        return new(lch.X, lch.Y * c, lch.Y * s);
+    }
+
+    // AwAUI interpolates stops in RGB. Use the same premultiplied weights for
+    // gradient subdivisions and color-mix, unwrapping the shorter hue arc first.
+    private static Color InterpolateColor(ReadOnlySpan<char> mode, Color a, Color b, float t, float alpha)
+    {
+        Vector3 left = new(a.R, a.G, a.B), right = new(b.R, b.G, b.B);
+        if (mode is "oklab" or "oklch")
+        {
+            left = ToLab(left);
+            right = ToLab(right);
+            if (mode is "oklch")
+            {
+                left = ToPolar(left);
+                right = ToPolar(right);
+                if (left.Y < 1e-6f) left.Z = right.Z;
+                if (right.Y < 1e-6f) right.Z = left.Z;
+                if (left.Z - right.Z > 180) right.Z += 360;
+                else if (right.Z - left.Z > 180) left.Z += 360;
+            }
+            var lab = Vector3.Lerp(left, right, t);
+            return Srgb(FromLab(mode is "oklch" ? FromPolar(lab) : lab), alpha);
+        }
+        return Srgb(mode is "srgb-linear" ? ToSrgb(Vector3.Lerp(ToLinear(left), ToLinear(right), t)) :
+            Vector3.Lerp(left, right, t), alpha);
+    }
+
+    private static bool RelativeColor(ReadOnlySpan<char> s, int depth, Color? current, bool dark, out Color color)
+    {
+        color = default;
+        if (!s.EndsWith(")")) return false;
+        bool polar = s.StartsWith("oklch("), rgb = s.StartsWith("rgb(");
+        var rest = s[(rgb ? 9 : 11)..^1].Trim();
+        int split = FindTopLevel(rest, Whitespace);
+        if (split == rest.Length || !TryColor(rest[..split], out var source, depth + 1, current, dark)) return false;
+        rest = rest[split..].Trim();
+        Vector3 original = new(source.R, source.G, source.B);
+        original = rgb ? original * 255 : polar ? ToPolar(ToLab(original)) : ToLab(original);
+        string channels = rgb ? "rgb" : polar ? "lch" : "lab";
+        Span<float> components = stackalloc float[4];
+        components[3] = source.A;
+        for (int i = 0; i < 4; i++)
+        {
+            if (i == 3)
+            {
+                if (rest.IsEmpty) break;
+                if (rest[0] != '/') return false;
+                rest = rest[1..].TrimStart();
+            }
+            int end = FindTopLevel(rest, Whitespace + "/");
+            var token = rest[..end];
+            rest = rest[end..].TrimStart();
+            float scale = i == 3 ? 1 : rgb ? 255 : i == 0 ? 1 : polar && i == 2 ? 360 : .4f;
+            if (token.StartsWith("calc(") && token.EndsWith(")"))
+            {
+                var args = token[5..^1].Trim().ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (args.Length != 3 || !Read(args[0], scale, out float lhs) || !Read(args[2], scale, out float rhs)) return false;
+                components[i] = args[1] switch
+                {
+                    "+" => lhs + rhs, "-" => lhs - rhs, "*" => lhs * rhs, "/" when rhs != 0 => lhs / rhs, _ => float.NaN
+                };
+                if (!float.IsFinite(components[i])) return false;
+            }
+            else if (!Read(token, scale, out components[i])) return false;
+        }
+        if (!rest.IsEmpty) return false;
+        Vector3 target = new(components[0], components[1], components[2]);
+        color = Srgb(rgb ? target / 255 : FromLab(polar ? FromPolar(target) : target), Math.Clamp(components[3], 0, 1));
+        return true;
+
+        bool Read(ReadOnlySpan<char> token, float scale, out float v)
+        {
+            if (token is "alpha") { v = source.A; return true; }
+            if (token is "none") { v = 0; return true; }
+            if (token.Length == 1 && channels.IndexOf(token[0]) is int index && index >= 0)
+            { v = original[index]; return true; }
+            if (!token.EndsWith("%")) return Number(token, out v);
+            if (!Number(token[..^1], out v)) return false;
+            v *= scale / 100;
+            return true;
         }
     }
 }

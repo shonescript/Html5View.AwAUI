@@ -6,6 +6,23 @@ internal sealed partial class PageScript
 {
     private PageChannels? _channels;
     private JsFunction? _channelEvent;
+    private readonly HashSet<int> _mediaLoads = [];
+    internal void QueueMedia(int id)
+    {
+        if (_channels?.Media == null || _imageDom == null || _mediaLoads.Count >= 64) return;
+        if (_imageDom.Tag(id) == "source") id = _imageDom.Parent(id);
+        if (id > 0 && _imageDom.Tag(id) is "video" or "audio" && _imageDom.ComposedConnected(id) &&
+            _mediaLoads.Add(id) && _mediaLoads.Count == 1) _requestFrame?.Invoke();
+    }
+
+    private void StartMedia(JsEngine engine)
+    {
+        if (_mediaLoads.Count == 0) return;
+        var ids = _mediaLoads.ToArray();
+        _mediaLoads.Clear();
+        foreach (int id in ids)
+            if (_imageDom?.ComposedConnected(id) == true) DispatchEvent(engine, "@media", id);
+    }
     private void BindChannels(JsEngine engine, PageChannels? channels)
     {
         _channels=channels;
@@ -13,6 +30,14 @@ internal sealed partial class PageScript
         engine.SetFunction<int,string,int>("__page_channelStart",(id,source)=>channels?.Start(id,source)??0);
         engine.SetFunction<int,bool>("__page_channelActive",id=>channels?.IsActive(id)==true);
         engine.SetFunction<bool>("__page_mediaBackend",()=>channels?.Media!=null);
+        engine.SetFunction<bool>("__page_videoWindows",()=>channels?.Media!=null && channels.AllowPictureInPicture);
+        engine.SetFunction("__page_videoWindow",(ref JsCallContext c)=>
+        {
+            if (channels?.PictureInPicture(c.GetInt32(0), c.GetBoolean(1)) is not { } size) return default;
+            return c.CreateArray([size.Width,size.Height]);
+        });
+        engine.SetFunction<string,int>("__page_mediaType",type=>channels?.AcceptsType is { } accepts
+            ? type.Length<=512 && accepts(type) ? 1 : 0 : -1);
         engine.SetFunction("__page_channelCommand",(ref JsCallContext c)=>
             channels?.Command(c.GetInt32(0),c.GetString(1)!,c.GetString(2)!,c.GetNumber(3))==true);
     }
@@ -73,7 +98,36 @@ internal sealed partial class PageScript
             }
           }
           for(const obj of [WebSocket,WebSocket.prototype])Object.assign(obj,{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3});
+          function prepareMedia(media){
+            if(!(media instanceof HTMLMediaElement)||!media.isConnected)return;
+            if(media._id&&host.channelActive(media._id)){
+              host.channelCommand(media._id,'loop','',+media.loop);
+              host.channelCommand(media._id,'volume',media.muted?'muted':'',media.volume);
+              if(media.autoplay&&!media._playRequested)media.play().catch(()=>{});
+              return;
+            }
+            if(!media.src&&!media.querySelector('source[src]'))return;
+            if(media.autoplay)media.play().catch(()=>{});
+            else if(media.preload!=='none'&&(media.controls||media.preload==='auto'||media.preload==='metadata'))media.load();
+          }
+          function activateMedia(media,event){
+            if(!(media instanceof HTMLMediaElement)||!media.controls)return false;
+            const rect=media.getBoundingClientRect(),x=event.clientX-rect.left;
+            if(event.clientY>=rect.bottom-32&&rect.width>=96&&x>=32){
+              if(x>rect.width-32)media.muted=!media.muted;
+              else if(Number.isFinite(media.duration))media.currentTime=media.duration*(x-32)/(rect.width-64);
+            }else if(media.paused)media.play().catch(()=>{});
+            else media.pause();
+            return true;
+          }
+          function mediaRange(end){
+            function check(i){if(Number(i)!==0||!(end>0))throw new DOMException('Range unavailable','IndexSizeError')}
+            return {length:end>0?1:0,start(i){check(i);return 0},end(i){check(i);return end}};
+          }
           class HTMLMediaElement extends HTMLElement {
+            get buffered(){return mediaRange(this.duration*(this._buffered??0))}
+            get seekable(){return mediaRange(this.readyState?this.duration:0)}
+            fastSeek(value){this.currentTime=value}
             get volume(){return this._volume??1}
             set volume(value){
               value=Number(value);
@@ -115,6 +169,8 @@ internal sealed partial class PageScript
             canPlayType(type){
               const mime=String(type).split(';')[0].trim().toLowerCase();
               if(!host.mediaBackend())return '';
+              const support=host.mediaType(String(type));
+              if(support>=0)return support?'maybe':'';
               return ['audio/wav','audio/x-wav','audio/mpeg','audio/mp4','audio/ogg','audio/webm','video/webm','video/mp4','video/ogg'].includes(mime)?'maybe':'';
             }
             get src(){return this.getAttribute('src')??''}
@@ -142,11 +198,13 @@ internal sealed partial class PageScript
               const nodeId=idOf(this);
               if(host.svg(nodeId)||!['audio','video'].includes(host.tag(nodeId)))throw new TypeError('Illegal invocation');
               if(this._id){
+                if(this===activeVideoWindow)endVideoWindow();
                 channels.delete(this._id);host.channelCommand(this._id,'release','',0);
                 this._reject(new DOMException('Source changed','AbortError'));
               }
               const generation=this._loadGeneration=(this._loadGeneration??0)+1;
-              this._width=this._height=0;this._mediaError=null;
+              this._width=this._height=0;this._mediaError=null;this._buffered=0;this._dataLoaded=false;
+              this._playRequested=false;this._waiting=false;
               this._paused=true;this._ready=0;this._time=0;this._ended=false;this._seeking=false;this._duration=NaN;
               this._id=0;this._source='';
               const choices=this.hasAttribute('src')?[this]:this.children;
@@ -156,6 +214,7 @@ internal sealed partial class PageScript
                 if(++count>32)break;
                 const source=child.getAttribute('src')?.trim();
                 if(!source)continue;
+                if(child!==this&&child.type&&host.mediaType(child.type)===0)continue;
                 const mime=child===this?'':child.getAttribute('type')?.split(';')[0].trim().toLowerCase();
                 if(mime&&['application/vnd.apple.mpegurl','application/x-mpegurl','audio/x-mpegurl','audio/mpegurl','application/dash+xml'].includes(mime))continue;
                 this._id=host.channelStart(nodeId,source);
@@ -163,6 +222,7 @@ internal sealed partial class PageScript
                 this._source=source;channels.set(this._id,this);
                 if(this._frameCallbacks?.size)host.channelCommand(this._id,'frames','',this._frameSerial);
                 host.channelCommand(this._id,'volume',this.muted?'muted':'',this.volume);
+                host.channelCommand(this._id,'loop','',+this.loop);
                 if(this.playbackRate!==1)host.channelCommand(this._id,'rate','',this.playbackRate);
                 emit(this,'loadstart');return;
               }
@@ -188,7 +248,7 @@ internal sealed partial class PageScript
                 if(this._pending)return this._pending.promise;
               }
               if(!host.channelCommand(this._id,'play','',0))return Promise.reject(new DOMException('Playback unavailable','NotSupportedError'));
-              this._ended=false;this._paused=false;
+              this._ended=false;this._paused=false;this._playRequested=true;
               const pending=this._pending={};
               pending.promise=new Promise((resolve,reject)=>{pending.resolve=resolve;pending.reject=reject});
               emit(this,'play');return pending.promise;
@@ -196,11 +256,14 @@ internal sealed partial class PageScript
             pause(){
               const id=idOf(this);
               if(host.svg(id)||!['audio','video'].includes(host.tag(id)))throw new TypeError('Illegal invocation');
+              this._playRequested=true;
               if(this.paused)return;
               host.channelCommand(this._id,'pause','',0);this._paused=true;
               this._reject(new DOMException('Paused','AbortError'));emit(this,'pause');
             }
             _event(type,text,n,width,height){
+              if(type==='leavepictureinpicture'){if(this===activeVideoWindow)endVideoWindow();return}
+              if((type==='error'||type==='abort')&&this===activeVideoWindow)endVideoWindow();
               if(type==='videoframe'){
                 const pending=this._frameCallbacks;
                 if(!pending?.size)return;
@@ -214,6 +277,20 @@ internal sealed partial class PageScript
                 return;
               }
               const session=this._id,previous=this.readyState;
+              if(type==='progress')this._buffered=n;
+              if(type==='waiting'){
+                if(this._waiting)return;
+                this._waiting=true;this._ready=Math.min(previous,2);
+              }
+              if(type==='ready'){
+                this._ready=4;
+                if(this._waiting&&!this.paused)type='playing';
+                this._waiting=false;
+              }
+              if(type==='pause'){
+                if(this.paused)return;
+                this._paused=true;this._reject(new DOMException('Paused','AbortError'));
+              }
               const resized=width>0&&(width!==this._width||height!==this._height);
               if(resized){this._width=width;this._height=height}
               if(type==='loadedmetadata'){
@@ -221,6 +298,7 @@ internal sealed partial class PageScript
                 this._duration=n;this._ready=Math.max(this.readyState,1);
                 if(changed)emit(this,'durationchange');
                 if(this._id!==session)return;
+                if(previous>=1){if(resized)emit(this,'resize');return}
               }
               if(type==='playing'){
                 if(this.paused)return;
@@ -242,7 +320,8 @@ internal sealed partial class PageScript
                 if(host.channelCommand(this._id,'play','',0))return;
               }
               if(type==='ended'){this._ended=true;this._paused=true;this._reject(new DOMException('Ended','AbortError'))}
-              if(previous<2&&this.readyState>=2){
+              if(!this._dataLoaded&&this.readyState>=2){
+                this._dataLoaded=true;
                 emit(this,'loadeddata');
                 if(this._id!==session)return;
               }
@@ -250,6 +329,11 @@ internal sealed partial class PageScript
                 emit(this,'canplay');
                 if(this._id!==session)return;
               }
+              if(previous<4&&this.readyState===4){
+                emit(this,'canplaythrough');
+                if(this._id!==session)return;
+              }
+              if(type==='ready')return;
               if(type==='error'||type==='abort'){
                 this._id=0;this._paused=true;this._ready=0;this._seeking=false;
                 this._width=this._height=0;this._duration=NaN;this._time=0;this._source='';
@@ -265,7 +349,7 @@ internal sealed partial class PageScript
           function Audio(source){
             const element=doc.createElement('audio');
             element.preload='auto';
-            if(source!==undefined)element.setAttribute('src',String(source));
+            if(source!==undefined)element.src=String(source);
             return element;
           }
           Audio.prototype=HTMLAudioElement.prototype;

@@ -178,7 +178,7 @@ internal sealed partial class LayoutTree
         {
             foreach (ref var item in items) Contribute(ref item);
         }
-        else for (int n = _dom.FlatFirst(id); n >= 0; n = _dom.FlatNext(n))
+        else for (int n = NextFormattingItem(id, -1); n >= 0; n = NextFormattingItem(id, n))
         {
             ref readonly var s = ref _boxes[n].Style;
             if (s.Display == BoxDisplay.None || Position(s) is BoxPosition.Absolute or BoxPosition.Fixed) continue;
@@ -486,6 +486,7 @@ internal sealed partial class LayoutTree
     {
         ref readonly var parent = ref _boxes[id].Style;
         ref var box = ref _boxes[child];
+        box.Owner = id;
         var origin = MeasurePositioned(child, width + parent.PaddingLeft + parent.PaddingRight,
             height + parent.PaddingTop + parent.PaddingBottom, parent.PaddingLeft, parent.PaddingTop);
         box.Local = new Rect(origin.X - parent.PaddingLeft + box.Style.MarginLeft,

@@ -13,6 +13,19 @@
           "AwAUI.Win32": "0.2.25"
         }
       },
+      "AwAUI.Media.Win32": {
+        "type": "Direct",
+        "requested": "[0.2.25, )",
+        "resolved": "0.2.25",
+        "contentHash": "RpcwqdOukAzB5/axOz6eNpu5K2bNlydUUzjvJOG9nFjV0qSLwoFPXGL9A24+YrmXhCNoZX4skWIaQjP3lp5a0A==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Media": "0.2.25",
+          "AwAUI.Platform": "0.2.25",
+          "AwAUI.Win32": "0.2.25"
+        }
+      },
       "Acornima": {
         "type": "Transitive",
         "resolved": "1.9.1",
@@ -84,6 +97,17 @@
           "AwAUI.Foundation": "0.2.25",
           "AwAUI.Graphics": "0.2.25",
           "AwAUI.Platform": "0.2.25"
+        }
+      },
+      "AwAUI.Media": {
+        "type": "Transitive",
+        "resolved": "0.2.25",
+        "contentHash": "svoTMLr8hapv4fD205K9T/VsUIaIBXyXe8fiKCm6Z26NbAtYYLitROYxISzEJXBu2aqGccgId2um1ULri+0Dkw==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.2.25",
+          "AwAUI.Graphics": "0.2.25",
+          "AwAUI.Platform": "0.2.25",
+          "AwAUI.UI": "0.2.25"
         }
       },
       "AwAUI.Platform": {

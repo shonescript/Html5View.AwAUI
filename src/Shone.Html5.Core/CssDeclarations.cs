@@ -126,7 +126,7 @@ internal sealed partial class CssCascade
     {
         Span<char> key = stackalloc char[32];
         int n = name.AsSpan().ToLowerInvariant(key);
-        if (n <= 0 || key[..n] is not ("float" or "clear" or "position" or "inset" or "left" or "right" or "top" or "bottom" or
+        if (n <= 0 || VisualProperty(key[..n]) == Property.Count && key[..n] is not ("float" or "clear" or "position" or "inset" or "left" or "right" or "top" or "bottom" or
             "word-break" or "word-wrap" or "overflow-wrap" or "resize" or
             "columns" or "column-count" or "column-width" or "column-fill" or "column-span" or "break-before" or "break-after" or "break-inside")) return true;
         StripPriority(ref text);
@@ -419,7 +419,7 @@ internal sealed partial class CssCascade
             }
             if (key.StartsWith("background") && ParseBackground(key,value,rank,buffer,this)) continue;
             if (value.Length > valueBuffer.Length) continue;
-            if (key.StartsWith("animation"))
+            if (key.StartsWith("animation") && key is not ("animation-timeline" or "animation-range" or "animation-composition"))
             {
                 ParseAnimation(key, value, rank, buffer);
                 continue;
@@ -458,6 +458,26 @@ internal sealed partial class CssCascade
                 continue;
             }
             int nv = value.ToLowerInvariant(valueBuffer);
+            if (nv == value.Length && (key is "anchor-name" or "position-anchor" or "top" or "right" or "bottom" or "left" ||
+                key.StartsWith("inset-")))
+            {
+                // Dashed identifiers retain case even inside an anchor() function.
+                for (int i = 0; i + 1 < nv; i++)
+                {
+                    if (value[i] != '-' || value[i + 1] != '-') continue;
+                    while (i < nv && !char.IsWhiteSpace(value[i]) && value[i] is not (',' or ')'))
+                    {
+                        valueBuffer[i] = value[i];
+                        i++;
+                    }
+                }
+            }
+            if (nv > 0 && key is "offset-path" && valueBuffer[..nv].Contains("path(", StringComparison.Ordinal))
+            {
+                // SVG command case distinguishes absolute and relative coordinates.
+                ParseDeclaration(key, value, rank, buffer, this);
+                continue;
+            }
             if (nv > 0 && key is "filter" or "backdrop-filter")
             {
                 ParseFilter(valueBuffer[..nv], rank, buffer, key.SequenceEqual("backdrop-filter") ? Property.BackdropFilter : Property.Filter);

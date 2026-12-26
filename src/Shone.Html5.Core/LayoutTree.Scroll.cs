@@ -107,13 +107,13 @@ internal sealed partial class LayoutTree
     internal bool ScrollElement(int id, float y) =>
         ScrollElement(id, id == _html || id == _documentRoot ? ScrollX : ScrollLeft(id), y);
 
-    internal bool ScrollElement(int id, float x, float y)
+    internal bool ScrollElement(int id, float x, float y, bool snap = true, bool directional = false)
     {
         Ensure(true);
         if (id == _html || id == _documentRoot)
         {
             float oldX = ScrollX, oldY = ScrollY;
-            Scroll(x,y);
+            Scroll(x, y, snap, directional);
             return oldX != ScrollX || oldY != ScrollY;
         }
         if (!InViewportTree(id)) return false;
@@ -124,12 +124,15 @@ internal sealed partial class LayoutTree
         }
         Point current = _scrolled?.GetValueOrDefault(id) ?? default;
         var next = ClampScroll(id, new Point(x,y));
+        if (snap && next != current && _boxes[id].Style.Options?.Get("scroll-snap-type") is { } type and not "none")
+            next = ClampScroll(id, SnapPoint(id, current, next, type, directional));
         if (next == current) return false;
         _scrolled ??= [];
         if (current == default && _scrolled.Count >= 4096) throw new InvalidOperationException("Active scroll container limit exceeded.");
         if (next != default) _scrolled[id] = next; else _scrolled.Remove(id);
         ChangedPixels(id);
         RevealViewport();
+        RefreshScrollQueries();
         Scrolled?.Invoke(id);
         return true;
     }
@@ -151,27 +154,166 @@ internal sealed partial class LayoutTree
             var port = pages ? ScrollPort(id) : default;
             float dx = style.OverflowX < OverflowMode.Auto ? 0 : pages ? horizontal * port.Width * .875f : horizontal;
             float dy = style.OverflowY < OverflowMode.Auto ? 0 : pages ? delta * port.Height * .875f : delta;
-            if (ScrollElement(id, ScrollLeft(id) + dx, ScrollOffset(id) + dy)) return true;
+            if (ScrollElement(id, ScrollLeft(id) + dx, ScrollOffset(id) + dy, directional: true)) return true;
+            if (style.Options?.Get("overscroll-behavior") is { } behavior)
+            {
+                var (x, y) = AxisTokens(behavior);
+                if (dx != 0 && x != "auto") horizontal = 0;
+                if (dy != 0 && y != "auto") delta = 0;
+                if (horizontal == 0 && delta == 0) return true;
+            }
         }
         return ScrollElement(_documentRoot, ScrollX + (pages ? horizontal * _viewport.Width * .875f : horizontal),
-            ScrollY + (pages ? delta * _viewport.Height * .875f : delta));
+            ScrollY + (pages ? delta * _viewport.Height * .875f : delta), directional: true);
+    }
+
+    internal (int Target, bool X, bool Y) TouchPan(Point point)
+    {
+        int hit = HitTest(point);
+        bool x = hit >= 0, y = x;
+        // The permitted gesture is fixed at pointerdown, through the nearest scroll port.
+        for (int id = hit; id > 0 && id != _documentRoot; id = _dom.FlatParent(id))
+        {
+            ref readonly var style = ref _boxes[id].Style;
+            switch (style.Options?.Get("touch-action"))
+            {
+                case "none" or "pinch-zoom": return (hit, false, false);
+                case "pan-x": y = false; break;
+                case "pan-y": x = false; break;
+            }
+            if (style.Overflow >= OverflowMode.Auto) break;
+        }
+        return (hit, x, y);
+    }
+
+    private static (string First, string Second) AxisTokens(string token)
+    {
+        int split = token.IndexOfAny([' ', '\t', '\r', '\n', '\f']);
+        return split < 0 ? (token, token) : (token[..split], token[split..].Trim());
+    }
+
+    private Rect SnapPort(int id)
+    {
+        var port = id == _html ? Screen : ScrollPort(id);
+        var inset = _boxes[id].Style.Options?.Sides("scroll-padding") ?? default;
+        return new Rect(port.Left + inset.Left, port.Top + inset.Top,
+            Math.Max(0, port.Width - inset.Left - inset.Right), Math.Max(0, port.Height - inset.Top - inset.Bottom));
+    }
+
+    private Rect SnapArea(int id)
+    {
+        var target = Bounds(id);
+        if (target == default) return target;
+        var margin = _boxes[id].Style.Options?.Sides("scroll-margin") ?? default;
+        return new Rect(target.Left - margin.Left, target.Top - margin.Top,
+            Math.Max(0, target.Width + margin.Left + margin.Right), Math.Max(0, target.Height + margin.Top + margin.Bottom));
+    }
+
+    private Point SnapPoint(int id, Point current, Point next, string type, bool directional)
+    {
+        var port = SnapPort(id);
+        var (axis, behavior) = AxisTokens(type);
+        bool vertical = _boxes[id].Style.Visual?.Get("writing-mode")?.StartsWith("vertical", StringComparison.Ordinal) == true;
+        bool x = axis is "both" or "x" || axis == (vertical ? "block" : "inline");
+        bool y = axis is "both" or "y" || axis == (vertical ? "inline" : "block");
+        float bestX = behavior == "mandatory" ? float.MaxValue : port.Width * .25f;
+        float bestY = behavior == "mandatory" ? float.MaxValue : port.Height * .25f;
+        float left = next.X, top = next.Y;
+        // Descend through wrappers, but not into another scroll container.
+        int budget = 8192;
+        for (int child = _dom.FlatFirst(id); child > 0 && budget-- > 0;)
+        {
+            ref readonly var style = ref _boxes[child].Style;
+            if (style.Display != BoxDisplay.None && !style.Fixed)
+            {
+                if (style.Options?.Get("scroll-snap-align") is { } align && align != "none" && _dom.IsElement(child))
+                {
+                    var area = SnapArea(child);
+                    if (area != default)
+                    {
+                        var (block, inline) = AxisTokens(align);
+                        if (x) Choose(vertical ? block : inline, area.Left - port.Left, area.Right - port.Right,
+                            current.X, next.X, ref left, ref bestX);
+                        if (y) Choose(vertical ? inline : block, area.Top - port.Top, area.Bottom - port.Bottom,
+                            current.Y, next.Y, ref top, ref bestY);
+                    }
+                }
+                if (style.Overflow < OverflowMode.Hidden && _dom.FlatFirst(child) is > 0 and var inner)
+                {
+                    child = inner;
+                    continue;
+                }
+            }
+            while (child > 0 && child != id && _dom.FlatNext(child) <= 0) child = _dom.FlatParent(child);
+            if (child <= 0 || child == id) break;
+            child = _dom.FlatNext(child);
+        }
+        return new Point(left, top);
+
+        void Choose(string align, float start, float end, float from, float to, ref float result, ref float best)
+        {
+            if (align == "none" || to == from) return;
+            float delta = end > start ? Math.Clamp(to - from, start, end) :
+                align == "start" ? start : align == "end" ? end : (start + end) / 2;
+            if (directional && delta * (to - from) <= 0) return;
+            float distance = Math.Abs(from + delta - to);
+            if (distance > best) return;
+            best = distance;
+            result = from + delta;
+        }
     }
 
     internal void RevealElement(int id, bool alignTop)
     {
+        foreach (var (port, x, y) in RevealOffsets(id, alignTop ? "start" : "nearest", "nearest", false))
+            ScrollElement(port, x, y);
+    }
+
+    internal List<(int Port, float Left, float Top)> RevealOffsets(int id, string block, string inline, bool nearest)
+    {
         Ensure(true);
-        if (id <= 0 || !HasBox(id)) return;
-        for (int p = id; p > 0 && p != _documentRoot;)
+        List<(int, float, float)> offsets = [];
+        if (id <= 0 || !HasBox(id)) return offsets;
+        var target = SnapArea(id);
+        if (target == default) return offsets;
+        int budget = 256;
+        for (int p = id; p > 0 && p != _documentRoot && budget-- > 0;)
         {
-            if (_boxes[p].Style.Fixed) return;
+            if (_boxes[p].Style.Fixed) break;
             int owner = _boxes[p].Owner;
-            if (owner == p || owner < 0) return;
+            if (owner == p || owner < 0) break;
             p = owner == _html ? _documentRoot : owner;
-            if (p != _documentRoot && _boxes[p].Style.Overflow < OverflowMode.Hidden) continue;
-            var port = p == _documentRoot ? Screen : ScrollPort(p);
-            var target = Bounds(id);
-            float delta = alignTop || target.Top < port.Top ? target.Top - port.Top : Math.Max(0, target.Bottom - port.Bottom);
-            if (delta != 0) ScrollElement(p, (p == _documentRoot ? ScrollY : ScrollOffset(p)) + delta);
+            bool document = p == _documentRoot;
+            if (!document && _boxes[p].Style.Overflow < OverflowMode.Hidden) continue;
+            int container = document && _html > 0 ? _html : p;
+            var port = document && _html <= 0 ? Screen : SnapPort(container);
+            var style = _boxes[container].Style;
+            bool rtl = style.Options?.Get("direction") == "rtl";
+            string? writing = style.Visual?.Get("writing-mode");
+            bool vertical = writing is "vertical-rl" or "vertical-lr";
+            float dx = Distance(target.Left - port.Left, target.Right - port.Right, vertical ? block : inline,
+                vertical ? writing == "vertical-rl" : rtl);
+            float dy = Distance(target.Top - port.Top, target.Bottom - port.Bottom, vertical ? inline : block, vertical && rtl);
+            var current = document ? new Point(ScrollX, ScrollY) : new Point(ScrollLeft(p), ScrollOffset(p));
+            var desired = new Point(current.X + dx, current.Y + dy);
+            var next = document ? new Point(ClampX(desired.X),
+                Math.Clamp(desired.Y, 0, Math.Max(0, ContentHeight - _viewport.Height))) : ClampScroll(p, desired);
+            if (next != current)
+            {
+                offsets.Add((container, next.X, next.Y));
+                target = target.Offset(current.X - next.X, current.Y - next.Y);
+            }
+            if (nearest) break;
         }
+        return offsets;
+
+        static float Distance(float start, float end, string align, bool reverse) => align switch
+        {
+            "center" => (start + end) / 2,
+            "start" => reverse ? end : start,
+            "end" => reverse ? start : end,
+            _ when start < 0 && end < 0 || start > 0 && end > 0 => Math.Abs(start) < Math.Abs(end) ? start : end,
+            _ => 0
+        };
     }
 }

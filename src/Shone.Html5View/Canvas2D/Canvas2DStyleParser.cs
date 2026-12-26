@@ -92,7 +92,8 @@ internal static class Canvas2DStyleParser
         if (s_colorCache.TryGetValue(trimmed, out color))
             return true;
 
-        if (!TryParseColorCore(trimmed, out color) || !float.IsFinite(color.R) || !float.IsFinite(color.G) ||
+        if (!(TryParseColorCore(trimmed, out color) || CssCascade.TryCanvasColor(trimmed, out color)) ||
+            !float.IsFinite(color.R) || !float.IsFinite(color.G) ||
             !float.IsFinite(color.B) || !float.IsFinite(color.A))
             return false;
 

@@ -4,6 +4,7 @@ namespace Shone.Html5;
 internal enum BackgroundRepeat { Both=0, StopX=1, StopY=2, None=3 }
 internal readonly record struct BackgroundSize(ObjectFit Fit,float Width,float Height,bool RelativeX,bool RelativeY);
 internal sealed record CssBackdrop(ImageCandidate Candidate,ObjectPlacement Position,BackgroundSize Size,BackgroundRepeat Repeat);
+internal sealed record CssPaintImage(string Name, string[] Arguments);
 
 internal sealed partial class CssCascade
 {
@@ -16,6 +17,7 @@ internal sealed partial class CssCascade
 
     private static bool IsPicture(ReadOnlySpan<char> token) =>
         token.StartsWith("url(",StringComparison.OrdinalIgnoreCase) ||
+        token.StartsWith("paint(",StringComparison.OrdinalIgnoreCase) ||
         token.StartsWith("image-set(",StringComparison.OrdinalIgnoreCase) ||
         token.StartsWith("-webkit-image-set(",StringComparison.OrdinalIgnoreCase) ||
         token.StartsWith("-moz-image-set(",StringComparison.OrdinalIgnoreCase);
@@ -28,6 +30,31 @@ internal sealed partial class CssCascade
         if (owner != null && owner._imageSetIds.TryGetValue(key,out int slot)) return slot;
         int bytes=System.Text.Encoding.UTF8.GetByteCount(key);
         if (owner != null && (owner._imageSets.Count>=1024 || bytes>2097152-owner._imageSetBytes)) return 0;
+        if (token.StartsWith("paint(", StringComparison.OrdinalIgnoreCase))
+        {
+            if (token.Length > 8192) return 0;
+            var input = token[6..^1].Trim();
+            int cut = FindTopLevel(input, ",");
+            var name = input[..cut].Trim();
+            if (name.IsEmpty || name.Length > 128 || char.IsAsciiDigit(name[0]) || name.SequenceEqual("-") ||
+                name.Length > 1 && name[0] == '-' && char.IsAsciiDigit(name[1])) return 0;
+            foreach (char c in name)
+                if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-') && c < 128) return 0;
+            if (name.ToString().ToLowerInvariant() is "none" or "default" or "initial" or "inherit" or "unset" or "revert" or "revert-layer") return 0;
+            List<string> args = [];
+            while (cut < input.Length)
+            {
+                input = input[(cut+1)..].Trim();
+                cut = FindTopLevel(input, ",");
+                var part = input[..cut].Trim();
+                if (part.IsEmpty || args.Count >= 32) return 0;
+                args.Add(part.ToString());
+            }
+            if (owner == null) return -1;
+            owner._imageSets.Add([new ImageCandidate(key, 1, new(name.ToString(), args.ToArray()))]);
+            owner._imageSetBytes += bytes;
+            return owner._imageSetIds[key] = -owner._imageSets.Count;
+        }
         bool single=token.StartsWith("url(",StringComparison.OrdinalIgnoreCase);
         var items=single ? token : token[(token.IndexOf('(')+1)..^1];
         List<ImageCandidate> options=[];
@@ -98,6 +125,7 @@ internal sealed partial class CssCascade
         if(key is "background")
         {
             if(value.Length<=512 && !value.Contains("url(",StringComparison.OrdinalIgnoreCase) &&
+                !value.Contains("paint(",StringComparison.OrdinalIgnoreCase) &&
                 !value.Contains("image-set(",StringComparison.OrdinalIgnoreCase))
             {
                 var text=value.ToString().ToLowerInvariant().AsSpan();

@@ -14,7 +14,7 @@ internal sealed partial class LayoutTree
         internal readonly GridAxis X = new(), Y = new();
     }
 
-    private bool _hasGrids;
+    private bool _hasGrids, _hasContents;
     private int _gridDepth, _gridWork;
     private GridScratch? _gridScratch;
 
@@ -78,7 +78,7 @@ internal sealed partial class LayoutTree
         _refreshVisible = true;
     }
 
-    private float MeasureGrid(int id, ref float width, float? height, float availableHeight)
+    private float MeasureGrid(int id, ref float width, float? height, float availableHeight, GridStyle? subgrid)
     {
         if (_gridDepth >= 32) throw new InvalidOperationException("Grid nesting budget exceeded.");
         if (_gridDepth++ == 0) _gridWork = 8_000_000;
@@ -88,7 +88,9 @@ internal sealed partial class LayoutTree
         try
         {
             ref var box = ref _boxes[id];
-            var style = box.Style.Grid ?? GridStyle.Default;
+            var style = subgrid ?? box.Style.Grid ?? GridStyle.Default;
+            bool stackRows = style.Rows?.Masonry == true, stackColumns = style.Columns?.Masonry == true && !stackRows;
+            if (stackRows || stackColumns) style = style with { ColumnFlow = stackColumns };
             var flow = box.Flow as GridFlow ?? new GridFlow();
             box.Flow = flow;
             var x = scratch.X;
@@ -104,9 +106,15 @@ internal sealed partial class LayoutTree
                 if ((_gridWork -= item.ColumnSpan + item.RowSpan) < 0) throw new InvalidOperationException("Grid sizing budget exceeded.");
             x.Initialize(placement.Columns, placement.ColumnOffset, style.AutoColumns, items, true);
             y.Initialize(placement.Rows, placement.RowOffset, style.AutoRows, items, false);
-            flow.Independent = !x.NeedsContent && !y.NeedsContent && !shrink && _gridDepth == 1 && _tableDepth == 0;
-            SizeGridColumns(items, x, style);
-            if (shrink)
+            flow.Independent = !stackRows && !stackColumns && !x.NeedsContent && !y.NeedsContent && !shrink && _gridDepth == 1 && _tableDepth == 0;
+            if (stackColumns)
+            {
+                x.Resolve();
+                float packedWidth = PackMasonry(items, style, x, placement.Rows, width, availableHeight, vertical: false);
+                if (shrink) width = packedWidth;
+            }
+            else SizeGridColumns(items, x, style);
+            if (shrink && !stackColumns)
             {
                 width = Math.Min(width, x.Extent);
                 x.Rebase(width, style.ColumnGap);
@@ -114,9 +122,21 @@ internal sealed partial class LayoutTree
                 SizeGridColumns(items, x, style, reuse: true);
                 width = Math.Max(width, x.Extent);
             }
-            SizeGridRows(items, y, style, availableHeight);
-            float naturalHeight = y.Extent;
-            if (!height.HasValue && y.CyclicPercentage)
+            float naturalHeight;
+            if (stackRows)
+            {
+                y.Resolve();
+                naturalHeight = PackMasonry(items, style, x, placement.Columns, width, height ?? availableHeight,
+                    vertical: true, gap: y.Gap);
+            }
+            else
+            {
+                if (!stackColumns)
+                    foreach (ref var item in items) BindSubgrid(ref item, style.Columns, x, columns: true);
+                SizeGridRows(items, y, style, availableHeight, reuse: stackColumns);
+                naturalHeight = y.Extent;
+            }
+            if (!stackRows && !height.HasValue && y.CyclicPercentage)
             {
                 // Percent tracks and gaps count as auto / zero for intrinsic height,
                 // then use that height as their basis without growing the container.
@@ -124,6 +144,8 @@ internal sealed partial class LayoutTree
                 y.Initialize(placement.Rows, placement.RowOffset, style.AutoRows, items, false);
                 SizeGridRows(items, y, style, availableHeight, reuse: true);
             }
+            if (!stackRows)
+                foreach (ref var item in items) BindSubgrid(ref item, style.Rows, y, columns: false);
             if (scratch.Positioned.Count > 0)
             {
                 // Out-of-flow items never occupy a track or contribute to sizing.
@@ -138,10 +160,10 @@ internal sealed partial class LayoutTree
             {
                 float end = Position(_boxes[item.Id].Style) == BoxPosition.Absolute
                     ? PlaceGridOverlay(id, item, scratch, width, height ?? naturalHeight, flow)
-                    : PositionGridItem(id, ref item, style, x, y, flow);
+                    : PositionGridItem(id, ref item, style, x, y, flow, stackRows, stackColumns, naturalHeight);
                 bottom = Math.Max(bottom, end);
             }
-            flow.Complete(y.Extent, bottom);
+            flow.Complete(stackRows ? naturalHeight : y.Extent, bottom);
             if (_dom.Scripting) flow.CaptureTracks(x, placement.Columns, y, placement.Rows);
             return naturalHeight;
         }
@@ -152,6 +174,76 @@ internal sealed partial class LayoutTree
             scratch.Positioned.Clear();
             if (scratch.Items.Capacity <= 65_536) _gridScratch = scratch;
         }
+    }
+
+    private void BindSubgrid(ref GridItem item, GridTemplate? parent, GridAxis axis, bool columns)
+    {
+        var own = item.Subgrid ?? item.Style;
+        var template = columns ? own.Columns : own.Rows;
+        if (template?.Subgrid != true) return;
+        ref readonly var child = ref _boxes[item.Id].Style;
+        if (!IsGrid(child.Display)) return;
+        var s = child.Flow?.Edges?.Resolve(child, item.Width) ?? child;
+        int first = columns ? item.Column : item.Row, count = columns ? item.ColumnSpan : item.RowSpan;
+        float before = columns ? s.MarginLeft + s.PaddingLeft : s.MarginTop + s.PaddingTop;
+        float after = columns ? s.MarginRight + s.PaddingRight : s.MarginBottom + s.PaddingBottom;
+        var specified = columns ? own.ColumnGap : own.RowGap;
+        float gap = specified.Unit == GridUnit.Auto ? axis.Gap :
+            FlexGap(specified, s.FontSize, Math.Max(0, axis.Size(first, count) - before - after));
+        var tracks = template.Bind(axis, parent, first, count, gap, before, after);
+        var usedGap = new GridBreadth(GridUnit.Px, gap);
+        item.Subgrid = columns ? own with { Columns = tracks, ColumnGap = usedGap }
+            : own with { Rows = tracks, RowGap = usedGap };
+    }
+
+    // Place in order-modified document order. Explicit grid lines select a lane
+    // directly. An automatic span uses the first range with the lowest maximum end.
+    private float PackMasonry(Span<GridItem> items, GridStyle style, GridAxis x, int lanes, float width,
+        float availableHeight, bool vertical, float gap = 0)
+    {
+        var ends = new float[lanes];
+        if (!vertical) gap = x.Gap;
+        float extent = 0;
+        foreach (ref var item in items)
+        {
+            var start = vertical ? item.Style.ColumnStart : item.Style.RowStart;
+            var end = vertical ? item.Style.ColumnEnd : item.Style.RowEnd;
+            int span = vertical ? item.ColumnSpan : item.RowSpan;
+            int lane = vertical ? item.Column : item.Row;
+            bool auto = (start == default || start.Span) && (end == default || end.Span);
+            int last = auto ? lanes - span : lane;
+            float best = float.PositiveInfinity;
+            for (int i = auto ? 0 : lane; i <= last; i++)
+            {
+                if ((_gridWork -= span) < 0) throw new InvalidOperationException("Masonry sizing budget exceeded.");
+                float offset = 0;
+                foreach (float pos in ends.AsSpan(i, span)) offset = Math.Max(offset, pos);
+                if (offset >= best) continue;
+                lane = i;
+                best = offset;
+                if (best == 0) break;
+            }
+            item.StackOffset = best;
+            ref var b = ref _boxes[item.Id];
+            if (vertical)
+            {
+                item.Column = lane;
+                item.Width = GridItemWidth(item, x, b.Style, style);
+                BindSubgrid(ref item, style.Columns, x, columns: true);
+            }
+            else
+            {
+                item.Row = lane;
+                GridIntrinsic(ref item, b.Style);
+                item.Width = b.Style.WidthSize.Unit == SizeUnit.Auto
+                    ? Math.Clamp(width, item.MinContent, item.MaxContent) : width;
+            }
+            MeasureGridChild(ref item, availableHeight, GridConstraint.Intrinsic);
+            float size = vertical ? OuterHeight(b) : b.Local.Width + b.Style.MarginLeft + b.Style.MarginRight;
+            extent = Math.Max(extent, best + size);
+            ends.AsSpan(lane, span).Fill(best + size + gap);
+        }
+        return extent;
     }
 
     private static int CompareOrder(GridItem a, GridItem b)
@@ -198,12 +290,12 @@ internal sealed partial class LayoutTree
         }
     }
 
-    // A shadow slot normally has no principal box. Preserve its place in
-    // composed order while passing the assigned boxes to the flex/grid owner.
-    private int NextFormattingItem(int owner, int previous)
+    // Contents wrappers remain style and DOM parents, but have no principal box.
+    // Slots in flex/grid have the same behavior unless explicitly styled.
+    private int NextFormattingItem(int owner, int previous, bool slots = true)
     {
         int next = previous < 0 ? _dom.FlatFirst(owner) : _dom.FlatNext(previous);
-        if (!_dom.HasShadow) return next;
+        if (!_hasContents && (!slots || !_dom.HasShadow)) return next;
         for (;;)
         {
             if (next < 0)
@@ -212,8 +304,9 @@ internal sealed partial class LayoutTree
                 next = _dom.FlatNext(previous);
                 continue;
             }
-            if (_dom.Tag(next) != "slot" || _dom.ShadowScope(next) < 0 || _boxes[next].Style.Display == BoxDisplay.None ||
-                _dom.Attribute(next, "style") is { } inline && CssCascade.GetProperty(inline, "display") != null) return next;
+            if (_boxes[next].Style.Display != BoxDisplay.Contents &&
+                (!slots || _dom.Tag(next) != "slot" || _dom.ShadowScope(next) < 0 || _boxes[next].Style.Display == BoxDisplay.None ||
+                _dom.Attribute(next, "style") is { } inline && CssCascade.GetProperty(inline, "display") != null)) return next;
             previous = next;
             next = _dom.FlatFirst(previous);
             if (next < 0) next = _dom.FlatNext(previous);
@@ -305,13 +398,15 @@ internal sealed partial class LayoutTree
                 if (item.ColumnSpan > 1) axis.Contribute(item.Column, item.ColumnSpan, item.MinContent, item.MaxContent,
                     _boxes[item.Id].Style.Clip || item.Style.ZeroMinWidth);
         axis.Resolve();
-        foreach (ref var item in items)
-        {
-            float area = axis.Size(item.Column, item.ColumnSpan);
-            var align = ItemAlignment(_boxes[item.Id].Style, style, true);
-            item.Width = align is GridAlign.Normal or GridAlign.Stretch || _boxes[item.Id].Style.WidthSize.Unit != SizeUnit.Auto
-                ? area : Math.Clamp(area, item.MinContent, item.MaxContent);
-        }
+        foreach (ref var item in items) item.Width = GridItemWidth(item, axis, _boxes[item.Id].Style, style);
+    }
+
+    private static float GridItemWidth(in GridItem item, GridAxis axis, in BoxStyle child, GridStyle parent)
+    {
+        float area = axis.Size(item.Column, item.ColumnSpan);
+        var align = ItemAlignment(child, parent, true);
+        return align is GridAlign.Normal or GridAlign.Stretch || child.WidthSize.Unit != SizeUnit.Auto
+            ? area : Math.Clamp(area, item.MinContent, item.MaxContent);
     }
 
     private void GridIntrinsic(ref GridItem item, in BoxStyle s)
@@ -400,7 +495,7 @@ internal sealed partial class LayoutTree
         ref var box = ref _boxes[item.Id];
         if (!item.Anonymous)
         {
-            Measure(item.Id, item.Width, height, constraint, item.Text);
+            Measure(item.Id, item.Width, height, constraint, item.Text, subgrid: item.Subgrid);
             return;
         }
         // The anonymous grid item has no DOM element or separate JS wrapper.
@@ -421,23 +516,27 @@ internal sealed partial class LayoutTree
         _layouts++;
     }
 
-    private float PositionGridItem(int owner, ref GridItem item, GridStyle style, GridAxis x, GridAxis y, GridFlow flow)
+    private float PositionGridItem(int owner, ref GridItem item, GridStyle style, GridAxis x, GridAxis y, GridFlow flow,
+        bool stackRows, bool stackColumns, float naturalHeight)
     {
         ref var b = ref _boxes[item.Id];
         ref readonly var s = ref b.Style;
-        float width = x.Size(item.Column, item.ColumnSpan), height = y.Size(item.Row, item.RowSpan);
+        float width = stackColumns ? item.Width : x.Size(item.Column, item.ColumnSpan);
+        float height = stackRows ? OuterHeight(b) : y.Size(item.Row, item.RowSpan);
         var horizontal = ItemAlignment(s, style, true);
         var vertical = ItemAlignment(s, style, false);
         bool stretch = vertical is GridAlign.Normal or GridAlign.Stretch && s.HeightSize.Unit == SizeUnit.Auto &&
             _dom.Tag(item.Id) is not ("img" or "canvas" or "svg" or "iframe" or "video") && s.Display != BoxDisplay.Table;
-        bool provisional = y.NeedsContent || vertical == GridAlign.Baseline;
-        if (!provisional || s.HeightFraction.HasValue || stretch && OuterHeight(b) != height)
+        bool provisional = stackColumns || y.NeedsContent || vertical == GridAlign.Baseline;
+        if (!stackRows && (!provisional || item.Subgrid?.Rows?.Bound == true || s.HeightFraction.HasValue || stretch && OuterHeight(b) != height))
             MeasureGridChild(ref item, height, stretch ? GridConstraint.Stretch : GridConstraint.Area);
         float spaceX = width - b.Local.Width - s.MarginLeft - s.MarginRight, spaceY = height - OuterHeight(b);
         if ((s.AutoMargins & (AutoMargin.Left | AutoMargin.Right)) != 0) spaceX = Math.Max(0, spaceX);
         if ((s.AutoMargins & (AutoMargin.Top | AutoMargin.Bottom)) != 0) spaceY = Math.Max(0, spaceY);
-        float left = x.Start(item.Column) + s.MarginLeft + AlignOffset(horizontal, spaceX);
-        float top = y.Start(item.Row) + s.MarginTop + (vertical == GridAlign.Baseline ? y.Baseline(item.Row) - item.Baseline :
+        float left = stackColumns ? item.StackOffset + s.MarginLeft :
+            x.Start(item.Column) + s.MarginLeft + AlignOffset(horizontal, spaceX);
+        float top = stackRows ? item.StackOffset + s.MarginTop :
+            y.Start(item.Row) + s.MarginTop + (vertical == GridAlign.Baseline ? y.Baseline(item.Row) - item.Baseline :
             AlignOffset(vertical, spaceY));
         if (s.Flow is { Position: BoxPosition.Relative } relative)
         {
@@ -449,7 +548,7 @@ internal sealed partial class LayoutTree
         b.Owner = owner;
         b.Inline = false;
         b.Slot = flow.Rows.Count;
-        var range = FlexRange(b, y.Extent);
+        var range = FlexRange(b, stackRows ? naturalHeight : y.Extent);
         flow.AddItem(item.Id, range.Top, range.Bottom);
         return range.Bottom;
     }

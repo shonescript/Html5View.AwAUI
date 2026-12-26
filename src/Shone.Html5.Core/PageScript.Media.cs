@@ -16,7 +16,7 @@ internal sealed partial class PageScript
         {
             if (!queries.TryGetValue(query, out var parsed))
             {
-                if (queries.Count >= 1024) throw new InvalidOperationException("Media query limit exceeded.");
+                if (queries.Count >= 1024) queries.Remove(queries.Keys.First());
                 queries.Add(query, parsed = MediaQuery.Parse(query));
             }
             return parsed.Matches(_mediaViewport);
@@ -52,7 +52,6 @@ internal sealed partial class PageScript
     }
 
     private const string MediaBindings = """
-          const mediaLists = [];
           class MediaQueryList extends EventTarget {
             constructor() { throw new TypeError('Illegal constructor'); }
             get onchange() { return listeners.get(this)?.find(r => r.type === 'change' && r.handler)?.callback ?? null; }
@@ -93,14 +92,14 @@ internal sealed partial class PageScript
           Object.assign(globalThis, { MediaQueryList, MediaQueryListEvent, matchMedia(query) {
             if (!arguments.length) throw new TypeError('Expected a media query');
             const media = semanticString(query).trim();
-            if (media.length > 4096 || mediaLists.length >= 1024) throw new RangeError('Media query limit exceeded');
+            if (media.length > 4096) throw new RangeError('Media query limit exceeded');
             const target = Object.create(MediaQueryList.prototype);
-            const item = { media, target, matches: host.mediaMatch(media) };
+            const item = { media, target, matches:false, listeners:0 };
+            mediaTargets.set(target,item);
             Object.defineProperties(target, {
-              media: {value:media, enumerable:true}, matches: {get() { return item.matches; }, enumerable:true}
+              media: {value:media, enumerable:true},
+              matches: {get() { return item.listeners ? item.matches : host.mediaMatch(media); }, enumerable:true}
             });
-            if (!mediaLists.length) host.watchMedia(updateMedia);
-            mediaLists.push(item);
             return target;
           }});
           Object.defineProperties(globalThis, {

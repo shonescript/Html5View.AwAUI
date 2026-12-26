@@ -11,7 +11,7 @@ namespace Shone.Html5;
 
 // The page arena remains authoritative. Only an immutable AwAUI vector drawing is
 // cached per root, never a second scriptable document or a rasterized page.
-internal sealed class SvgImage : PageSvg
+internal sealed partial class SvgImage : PageSvg
 {
     private const int MaxChars = 131072;
     private readonly SvgDocument drawing;
@@ -92,7 +92,7 @@ internal sealed class SvgImage : PageSvg
         "text", "tspan"
     };
     private SvgRenderOptions? _options;
-    private (SvgDocument Art, Filter? Effect)[]? _layers;
+    private (SvgDocument? Art, Filter? Effect, DisplayList? Content)[]? _layers;
     internal override Size IntrinsicSize => intrinsicSize;
     internal override Size AspectRatioSize => aspectRatioSize;
     private int _missing;
@@ -123,10 +123,17 @@ internal sealed class SvgImage : PageSvg
         if (_layers == null) { drawing.Draw(dc, bounds, _options); return; }
         dc.Save();
         dc.ClipRect(bounds);
-        foreach (var (art, effect) in _layers)
+        foreach (var (art, effect, content) in _layers)
         {
             if (effect != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, null, effect));
-            art.Draw(dc, bounds, _options);
+            if (content != null)
+            {
+                dc.Save();
+                dc.Transform(drawing.PreserveAspectRatio.GetTransform(drawing.ViewBox, bounds));
+                dc.DrawDisplayList(content);
+                dc.Restore();
+            }
+            else art!.Draw(dc, bounds, _options);
             if (effect != null) dc.PopLayer();
         }
         dc.Restore();
@@ -137,7 +144,7 @@ internal sealed class SvgImage : PageSvg
         var limits = Options(text);
         var xml = new StringBuilder();
         int nodes = 0, start = 0, missing = 0;
-        List<(int Begin, int End, Filter? Effect)>? slices = null;
+        List<(int Begin, int End, Filter? Effect, int Foreign)>? slices = null;
         var definitions = new StringBuilder();
         var references = new HashSet<int>();
         var imports = new Queue<int>();
@@ -151,15 +158,21 @@ internal sealed class SvgImage : PageSvg
             // Retain document order and isolate the filter to the affected root child.
             // Bound the total input across layers, including repeated definitions.
             int budget = MaxChars * 4;
-            var layers = new List<(SvgDocument, Filter?)>();
+            var layers = new List<(SvgDocument?, Filter?, DisplayList?)>();
             string prefix = xml.ToString(0, start) + definitions;
-            foreach (var (begin, end, effect) in slices)
+            foreach (var (begin, end, effect, foreign) in slices)
             {
                 budget -= prefix.Length + end - begin + 6;
                 if (budget < 0 || layers.Count == 32) return null;
+                if (foreign > 0)
+                {
+                    if (ForeignContent(dom, css, text, foreign, drawing.ViewBox) is { } content)
+                        layers.Add((null, effect, content));
+                    continue;
+                }
                 string part = prefix + xml.ToString(begin, end - begin) + "</svg>";
                 if (!SvgDocument.TryParse(part, out var art, out _, limits) || art == null) return null;
-                layers.Add((art, effect));
+                layers.Add((art, effect, null));
             }
             image._layers = layers.ToArray();
         }
@@ -210,7 +223,7 @@ internal sealed class SvgImage : PageSvg
                 return xml.Length <= MaxChars;
             }
             if (!dom.IsSvg(id) || !Elements.Contains(tag))
-                return true; // Skip unsupported subtrees, including script, image and foreignObject.
+                return true; // Foreign content is recorded separately, never passed to the SVG resource parser.
             if (tag == "use")
             {
                 string? href = (dom.Attribute(id, "href") ?? dom.Attribute(id, "xlink:href"))?.Trim();
@@ -252,15 +265,20 @@ internal sealed class SvgImage : PageSvg
             {
                 start = xml.Length;
                 for (int i = dom.FirstChild(id); i >= 0; i = dom.NextSibling(i))
-                    if (dom.Attribute(i, "filter") != null) { slices = []; break; }
+                    if (dom.Attribute(i, "filter") != null || dom.Tag(i) == "foreignobject") { slices = []; break; }
                 for (int i = dom.FirstChild(id); i >= 0; i = dom.NextSibling(i))
                 {
                     int begin = xml.Length;
+                    if (dom.Tag(i) == "foreignobject" && dom.IsSvg(i))
+                    {
+                        slices!.Add((begin, begin, Effect(i), i));
+                        continue;
+                    }
                     if (!Write(i, depth + 1)) return false;
                     if (slices == null || xml.Length == begin) continue;
                     if (dom.Tag(i) is "defs" or "symbol" or "filter")
                         definitions.Append(xml, begin, xml.Length - begin);
-                    else slices.Add((begin, xml.Length, Effect(i)));
+                    else slices.Add((begin, xml.Length, Effect(i), 0));
                 }
                 // Only include local definitions reached from this root, so a large
                 // unrelated sprite cannot exhaust another icon's parse budget.

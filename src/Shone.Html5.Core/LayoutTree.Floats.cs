@@ -6,7 +6,7 @@ namespace Shone.Html5;
 internal sealed partial class LayoutTree
 {
     private readonly record struct Band(float Left, float Right, float Next);
-    private readonly record struct Edge(bool Left, float X, float Top, float Bottom);
+    private readonly record struct Edge(bool Left, float X, float Top, float Bottom, RoundRect? Shape);
 
     // Keep float margin boxes separate from normal block advances. A float that
     // dropped to a later band need not push the following line down with it.
@@ -35,7 +35,7 @@ internal sealed partial class LayoutTree
             FloatSide.Both => Math.Max(y, Math.Max(_left, _right) - Y), _ => y
         };
 
-        internal void Add(bool left, float x, float top, float bottom, float cursor)
+        internal void Add(bool left, float x, float top, float bottom, float cursor, float width, CssClip? shape)
         {
             x += X;
             top += Y;
@@ -51,14 +51,15 @@ internal sealed partial class LayoutTree
             }
             if (left) _left = Math.Max(_left, bottom);
             else _right = Math.Max(_right, bottom);
-            var edge = new Edge(left, x, top, bottom);
+            var edge = new Edge(left, x, top, bottom, shape?.Resolve(new Rect(left ? x - width : x, top, width, bottom - top)));
             // A row of equal-height tiles needs one edge rather than a scan of all tiles.
-            if (_edges.Count > 0 && _edges[^1] is var last && last.Left == left && last.Top == top && last.Bottom == bottom)
+            if (shape == null && _edges.Count > 0 && _edges[^1] is var last && last.Shape == null &&
+                last.Left == left && last.Top == top && last.Bottom == bottom)
                 _edges[^1] = edge;
             else _edges.Add(edge);
         }
 
-        internal Band Fit(ref float y, float required, ref int work, bool floating = false)
+        internal Band Fit(ref float y, float required, ref int work, bool floating = false, float lineHeight = 0)
         {
             // If exclusion scanning exceeds its independent budget, continue with
             // the full formatting width. Text and floats remain placeable and the
@@ -81,8 +82,27 @@ internal sealed partial class LayoutTree
                     var edge = _edges[i];
                     if (edge.Bottom <= y + Y) continue;
                     if (edge.Top > y + Y) { next = Math.Min(next, edge.Top - Y); break; }
-                    if (edge.Left) left = Math.Max(left, edge.X - X);
-                    else right = Math.Min(right, edge.X - X);
+                    float boundary = edge.X;
+                    if (!floating && lineHeight > 0 && edge.Shape is { } shape)
+                    {
+                        // Keep floats on their rectangular margin boxes. For text use
+                        // the widest horizontal chord touched by this line's band.
+                        var rect = shape.Rect;
+                        if (rect.IsEmpty || y + Y >= rect.Bottom) continue;
+                        if (y + Y + lineHeight <= rect.Top) { next = Math.Min(next, rect.Top - Y); continue; }
+                        var radius = shape.TopLeft;
+                        float delta = 0;
+                        if (radius.Height > 0)
+                        {
+                            float d = Math.Max(rect.Top + radius.Height - y - Y - lineHeight, y + Y - rect.Bottom + radius.Height);
+                            float ratio = Math.Clamp(d / radius.Height, 0, 1);
+                            delta = radius.Width * (1 - MathF.Sqrt(1 - ratio * ratio));
+                        }
+                        boundary = edge.Left ? Math.Min(edge.X, rect.Right - delta) : Math.Max(edge.X, rect.Left + delta);
+                        next = Math.Min(next, y + Math.Max(1, lineHeight));
+                    }
+                    if (edge.Left) left = Math.Max(left, boundary - X);
+                    else right = Math.Min(right, boundary - X);
                     next = Math.Min(next, edge.Bottom - Y);
                 }
                 if (right - left >= required || (left == 0 && right == Width)) return new(left, right, next);
@@ -104,7 +124,7 @@ internal sealed partial class LayoutTree
         int sourceStart = 0;
         do
         {
-            var band = floats.Fit(ref cursor, Math.Min(width, .01f), ref _floatWork);
+            var band = floats.Fit(ref cursor, Math.Min(width, .01f), ref _floatWork, lineHeight: style.LineHeight);
             float left = Math.Max(0, band.Left - dx);
             float available = Math.Max(0, Math.Min(width, band.Right - dx) - left);
             if (text == null)

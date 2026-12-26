@@ -40,7 +40,7 @@ internal sealed partial class CssCascade
 
     private readonly record struct Formula(Term Value, Term Min, Term Max, bool Clamp, bool Minimum, bool Maximum);
 
-    private bool Expression(ReadOnlySpan<char> text, Property key, out Declaration result)
+    private static bool Expression(ReadOnlySpan<char> text, Property key, CssCascade? owner, out Declaration result)
     {
         result = default;
         bool clamp = text.StartsWith("clamp(");
@@ -61,6 +61,13 @@ internal sealed partial class CssCascade
                 if (!Clampable(main, low, high, clamp, min, max)) return false;
             }
         }
+        if (owner == null) return true;
+        return owner.StoreExpression(main, low, high, clamp, min, max, out result);
+    }
+
+    private bool StoreExpression(Term main, Term low, Term high, bool clamp, bool min, bool max, out Declaration result)
+    {
+        result = default;
         var formula = new Formula(main, low, high, clamp, min, max);
         if (main.Container != 0 || low.Container != 0 || high.Container != 0) UsesContainers = _usesViewport = true;
         _formulas ??= [];
@@ -116,6 +123,36 @@ internal sealed partial class CssCascade
     {
         value = default;
         text = text.TrimStart();
+        if (text.StartsWith("pow(") || text.StartsWith("sqrt(") || text.StartsWith("sin(") ||
+            text.StartsWith("tan(") || text.StartsWith("cos("))
+        {
+            int open = text.IndexOf('(');
+            var name = text[..open];
+            text = text[(open + 1)..].TrimStart();
+            float number;
+            if (name is "sin" or "cos" or "tan")
+            {
+                int close = text.IndexOf(')');
+                if (close < 0) return false;
+                var argument = text[..close].Trim();
+                if (!Number(argument, out var radians) && !RotationAngle(argument, out radians)) return false;
+                number = name is "sin" ? MathF.Sin(radians) : name is "cos" ? MathF.Cos(radians) : MathF.Tan(radians);
+                text = text[(close + 1)..];
+            }
+            else
+            {
+                if (!Sum(ref text, depth + 1, out var x) || !x.Scalar) return false;
+                if (name is "sqrt") number = MathF.Sqrt(x.Lengths.X);
+                else
+                {
+                    if (!Take(ref text, ',') || !Sum(ref text, depth + 1, out var y) || !y.Scalar) return false;
+                    number = MathF.Pow(x.Lengths.X, y.Lengths.X);
+                }
+                if (!Take(ref text, ')')) return false;
+            }
+            value = new(Vector4.UnitX * number, default, true);
+            return value.Valid;
+        }
         if (text.StartsWith("calc(")) text = text[4..];
         if (Take(ref text, '(')) return Sum(ref text, depth + 1, out value) && Take(ref text, ')');
         int n = text.IndexOfAny(" \t\n\r\f*/,)");

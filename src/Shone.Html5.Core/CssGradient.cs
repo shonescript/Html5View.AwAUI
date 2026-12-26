@@ -125,10 +125,10 @@ internal sealed partial class CssCascade
         {
             Declaration reset = new() { Unit = value is "inherit" ? Unit.Inherit : Unit.Initial };
             Put(block, property, rank, reset);
-            if (property == Property.Image) Put(block, Property.ImageLayers, rank, reset);
+            Put(block, property == Property.Image ? Property.ImageLayers : Property.MaskLayers, rank, reset);
             return true;
         }
-        if (property == Property.Image && FindTopLevel(value, ",") != value.Length)
+        if (FindTopLevel(value, ",") != value.Length)
         {
             List<int>? ids = owner == null ? null : [];
             StringBuilder? text = owner == null ? null : new StringBuilder();
@@ -159,14 +159,14 @@ internal sealed partial class CssCascade
                 owner._gradientStacks.Add(new CssImageStack(gradientLayers, text!.ToString()));
                 stack = owner._gradientStackIds[stackKey] = owner._gradientStacks.Count;
             }
-            Put(block, Property.ImageLayers, rank, new() { Number = stack });
-            Put(block, Property.Image, rank, new());
+            Put(block, property == Property.Image ? Property.ImageLayers : Property.MaskLayers, rank, new() { Number = stack });
+            Put(block, property, rank, new());
             return true;
         }
         if (!ParseGradient(value, owner, out int id, out _)) return false;
         if (owner == null) return true;
         Put(block, property, rank, new() { Number = id });
-        if (property == Property.Image) Put(block, Property.ImageLayers, rank, new());
+        Put(block, property == Property.Image ? Property.ImageLayers : Property.MaskLayers, rank, new());
         return true;
     }
 
@@ -196,6 +196,7 @@ internal sealed partial class CssCascade
         RadialExtent extent = default;
         var computed = owner == null ? null : new StringBuilder().Append(value[..(value.IndexOf('(') + 1)]);
         Span<GradientStop> stops = stackalloc GradientStop[32];
+        ReadOnlySpan<char> interpolation = default;
         int count = 0, anchor = -1;
         bool first = true;
         while (true)
@@ -204,7 +205,13 @@ internal sealed partial class CssCascade
             var part = args[..comma].Trim();
             bool last = comma == args.Length;
             if (part.IsEmpty || count == stops.Length) return false;
-            if (first && !last && radial && TryRadialPrelude(part, out var radialKind, out var radialCenter, out var radialExtent))
+            if (first && !last && part.StartsWith("in "))
+            {
+                interpolation = part[3..].Trim();
+                if (interpolation is not ("oklab" or "oklch" or "srgb" or "srgb-linear")) return false;
+                computed?.Append(part);
+            }
+            else if (first && !last && radial && TryRadialPrelude(part, out var radialKind, out var radialCenter, out var radialExtent))
             {
                 kind = radialKind;
                 center = radialCenter;
@@ -322,7 +329,29 @@ internal sealed partial class CssCascade
         }
         if (owner == null) return true;
         string resolved = computed!.Append(')').ToString();
-        owner._gradients.Add(new(angle, kind, stops[..count].ToArray(), period, center, resolved, extent, pixelUnits, periodPx));
+        GradientStop[] resolvedStops;
+        if (interpolation.IsEmpty || interpolation is "srgb") resolvedStops = stops[..count].ToArray();
+        else
+        {
+            // Bound the stop count even if an author supplies many color stops.
+            int steps = Math.Min(16, 31 / (count - 1));
+            resolvedStops = new GradientStop[steps * (count - 1) + 1];
+            resolvedStops[0] = stops[0];
+            for (int i = 1; i < count; i++)
+            {
+                var a = stops[i - 1];
+                var b = stops[i];
+                for (int k = 1; k < steps; k++)
+                {
+                    float t = (float)k / steps;
+                    float alpha = float.Lerp(a.Color.A, b.Color.A, t);
+                    var color = InterpolateColor(interpolation, a.Color, b.Color, alpha > 0 ? b.Color.A * t / alpha : t, alpha);
+                    resolvedStops[(i - 1) * steps + k] = new(float.Lerp(a.Offset, b.Offset, t), color);
+                }
+                resolvedStops[i * steps] = b;
+            }
+        }
+        owner._gradients.Add(new(angle, kind, resolvedStops, period, center, resolved, extent, pixelUnits, periodPx));
         id = owner._gradients.Count;
         owner._gradientIds.Add(key, id);
         computedText = resolved;

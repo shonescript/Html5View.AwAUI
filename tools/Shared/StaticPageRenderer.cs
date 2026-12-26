@@ -46,7 +46,7 @@ internal static class StaticPageRenderer
     /// <summary>Renders with host-supplied network, cookies and script/subresource loading on one owner thread.</summary>
     internal static (Result Result, string? Evaluation) RenderLive(string html, int width, int height,
         Action<HtmlDocument> configure, Func<HtmlDocument, HtmlDocument> pump, string? evaluate = null,
-        Action<HtmlDocument>? onCreate = null, TextEngine? textEngine = null)
+        Action<HtmlDocument>? onCreate = null, TextEngine? textEngine = null, Action<HtmlDocument, TextEngine>? inspect = null)
     {
         using var readback = new SoftwareRenderBackend();
         HtmlDocument initial = HtmlDocument.Parse(html);
@@ -89,7 +89,9 @@ internal static class StaticPageRenderer
                 onCreate?.Invoke(active);
                 active.Layout(textEngine ?? new TestTextEngine(), viewport);
             }
-            return (Paint(active, width, height, evaluate, out string? evaluation), evaluation);
+            var painted = Paint(active, width, height, evaluate, out string? evaluation);
+            inspect?.Invoke(active, textEngine ??= new TestTextEngine());
+            return (painted, evaluation);
         }
         finally
         {

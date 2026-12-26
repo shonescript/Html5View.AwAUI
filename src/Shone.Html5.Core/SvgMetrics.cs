@@ -5,8 +5,15 @@ namespace Shone.Html5;
 
 // Geometry in the queried element's user space. Descendant transforms are
 // applied before measuring. No rendering, layout or external resource lookup.
-internal sealed class SvgMetrics(DomTree dom, double distance)
+internal sealed class SvgMetrics(DomTree? dom, double distance)
 {
+    private CssTrajectory? _trajectory;
+    internal static bool TraceMotion(ReadOnlySpan<char> data, CssTrajectory trajectory)
+    {
+        var parser = new SvgMetrics(null, 0) { _trajectory = trajectory, _remaining = 1024 };
+        return parser.Path(data, Matrix3x2.Identity) && trajectory.Valid;
+    }
+
     private PagePath? _pathOutput;
     internal static void CopyPathData(DomTree dom,string input,PagePath target)
     {
@@ -29,7 +36,7 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
 
     private void Visit(int id, Matrix3x2 matrix, int depth)
     {
-        if (--_nodes < 0 || depth > 32 || !dom.IsSvg(id)) return;
+        if (dom == null || --_nodes < 0 || depth > 32 || !dom.IsSvg(id)) return;
         string tag = dom.Tag(id);
         if (depth != 0)
         {
@@ -114,6 +121,7 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
 
     private void Move(Vector2 p)
     {
+        _trajectory?.AddPoint(p, true);
         _last=p;
         _pathOutput?.Command(CanvasAction.MoveTo,[p.X,p.Y]);
     }
@@ -121,6 +129,7 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
     private void Line(Vector2 p)
     {
         if (_remaining-- <= 0 || !float.IsFinite(p.X + p.Y) || !float.IsFinite(_last.X + _last.Y)) return;
+        _trajectory?.AddPoint(p, false);
         if (_pathOutput!=null)
         {
             _pathOutput.Command(CanvasAction.LineTo,[p.X,p.Y]);
@@ -199,7 +208,7 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
         _last = Vector2.Transform(to, matrix);
     }
 
-    private void Path(ReadOnlySpan<char> data, Matrix3x2 matrix)
+    private bool Path(ReadOnlySpan<char> data, Matrix3x2 matrix)
     {
         char command = ' ', last = ' ';
         Vector2 current = default, first = default, control = default;
@@ -208,23 +217,23 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
         {
             if (char.IsAsciiLetter(data[0])) { command = data[0]; data = data[1..]; }
             char code = char.ToUpperInvariant(command);
-            if (last == ' ' && code != 'M') break;
+            if (last == ' ' && code != 'M') return false;
             int count = code switch
             {
                 'M' or 'L' or 'T' => 2, 'H' or 'V' => 1, 'S' or 'Q' => 4,
                 'C' => 6, 'Z' => 0, 'A' => 7, _ => -1
             };
-            if (count < 0) break;
+            if (count < 0) return false;
             for (int i=0; i<count; i++)
             {
                 if (code == 'A' && i is 3 or 4)
                 {
                     data = data.TrimStart(" ,\r\n\t");
-                    if (data.IsEmpty || data[0] is not ('0' or '1')) return;
+                    if (data.IsEmpty || data[0] is not ('0' or '1')) return false;
                     args[i] = data[0] - '0';
                     data = data[1..];
                 }
-                else if (!Number(ref data, out args[i])) return;
+                else if (!Number(ref data, out args[i])) return false;
             }
             Vector2 origin = char.IsAsciiLetterLower(command) ? current : default;
             Vector2 next = code switch
@@ -267,6 +276,7 @@ internal sealed class SvgMetrics(DomTree dom, double distance)
             last = code;
             current = next;
         }
+        return data.IsEmpty && _remaining > 0;
     }
 
     private static Matrix3x2 Transform(ReadOnlySpan<char> text)

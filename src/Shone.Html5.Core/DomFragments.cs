@@ -245,7 +245,7 @@ internal sealed partial class DomTree
     internal string InnerHtml(int id) => Serialize(id, false);
     internal string OuterHtml(int id) => Serialize(id, true);
 
-    private string Serialize(int id, bool outer)
+    internal string Serialize(int id, bool outer, bool serializable = false, HashSet<int>? roots = null)
     {
         var output = new StringBuilder();
         WriteChildren(outer ? Parent(id) : id, 0, outer ? id : -1);
@@ -255,6 +255,21 @@ internal sealed partial class DomTree
         {
             if (depth > MaxDepth) throw new InvalidOperationException("Serialization depth exceeded.");
             string context = parent < 0 ? "" : Tag(parent);
+            if (only < 0 && (serializable || roots != null) && ShadowRootOf(parent) is >= 0 and var shadow)
+            {
+                var options = ShadowFlags(shadow);
+                if (serializable && (options & ShadowOptions.Serializable) != 0 || roots?.Contains(shadow) == true)
+                {
+                    output.Append("<template shadowrootmode=\"")
+                        .Append((options & ShadowOptions.Closed) != 0 ? "closed" : "open").Append('"');
+                    if ((options & ShadowOptions.DelegatesFocus) != 0) output.Append(" shadowrootdelegatesfocus=\"\"");
+                    if ((options & ShadowOptions.Clonable) != 0) output.Append(" shadowrootclonable=\"\"");
+                    if ((options & ShadowOptions.Serializable) != 0) output.Append(" shadowrootserializable=\"\"");
+                    output.Append('>');
+                    WriteChildren(shadow, depth + 1);
+                    output.Append("</template>");
+                }
+            }
             if (context == "template") parent = TemplateContent(parent);
             for (int i = only >= 0 ? only : FirstChild(parent); i >= 0; i = only >= 0 ? -1 : NextSibling(i))
             {

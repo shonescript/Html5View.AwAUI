@@ -34,6 +34,7 @@ public sealed partial class HtmlDocument
     // nodes are in the parent's arena, with an independent viewport and CSS.
     private LayoutTree? BlankLayout(int root)
     {
+        if (_pictureDocument?._frameRoot == root) return _pictureDocument._layout;
         int id = _dom.FrameForDocument(root);
         if (id < 0 || _embeddedText == null || _disposed) return null;
         if (!_children.TryGetValue(id,out var frame) || !CurrentFrame(id,frame))
@@ -68,8 +69,14 @@ public sealed partial class HtmlDocument
 
     private void ChildChanged(int id,DomChange kind,string? name)
     {
-        if (_children.Count == 0 || _dom.Connected(id)) return;
+        if ((_children.Count == 0 && _pictureDocument == null) || _dom.Connected(id)) return;
         int root = _dom.Tag(id) == "#document" ? id : _dom.DocumentOwner(id);
+        if (_pictureDocument?._frameRoot == root)
+        {
+            _pictureDocument._layout?.FrameChanged(id, kind, name);
+            _pictureDocument.Request();
+            return;
+        }
         if (_children.GetValueOrDefault(_dom.FrameForDocument(root)) is { Invalid:false, Child:{ } child } &&
             child._frameRoot == root)
         {
@@ -139,11 +146,15 @@ public sealed partial class HtmlDocument
     /// <summary>Host approval and platform playback for each untrusted source. Return null for
     /// unapproved assets. The host enforces authorization, response and container limits, and
     /// cancellation of pending work on disposal. Never inherited by child documents.</summary>
-    public void SetMediaHandler(Func<HtmlMediaSession,IHtmlMediaPlayer?> handler)
+    public void SetMediaHandler(Func<HtmlMediaSession,IHtmlMediaPlayer?> handler) => SetMediaHandler(handler, null);
+
+    /// <summary>Optionally limit type negotiation to formats understood by the configured player.</summary>
+    public void SetMediaHandler(Func<HtmlMediaSession,IHtmlMediaPlayer?> handler, Func<string,bool>? acceptsType)
     {
         Check();
         if(Initialized)throw new InvalidOperationException("Configure playback before layout.");
         Channels.Media=handler??throw new ArgumentNullException(nameof(handler));
+        Channels.AcceptsType=acceptsType;
     }
 
     /// <summary>Borrow the current child until its source changes or its parent detaches.</summary>
@@ -302,7 +313,7 @@ public sealed partial class HtmlDocument
         {
             if(frame.Invalid||frame.Child is not {} child)continue;
             var rect=Tree.Geometry(id);
-            child.SetMediaPreferences(_reducedMotion, _darkScheme);
+            child.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
             if(!rect.IsEmpty)child.Layout(text,rect.Size,Tree.Dpr);
             if(!frame.Notified)
             {
@@ -322,9 +333,10 @@ public sealed partial class HtmlDocument
     private void PaintEmbedded(int id,DrawingContext dc,Rect bounds)
     {
         if(bounds.IsEmpty)return;
-        if(_dom.Tag(id)=="video")
+        if(_dom.Tag(id) is "video" or "audio")
         {
-            Tree.PaintVideo(id,dc,bounds,_channels?.PresentVideo(id));
+            if (_dom.Tag(id)=="video") Tree.PaintVideo(id,dc,bounds,Tree.CapturingView ? null : _channels?.PresentVideo(id));
+            if (_dom.Attribute(id,"controls")!=null) PaintMediaControls(id,dc,bounds);
             return;
         }
         if(_children.GetValueOrDefault(id) is not {Invalid:false,Child:{Initialized:true} child})return;
@@ -334,6 +346,43 @@ public sealed partial class HtmlDocument
             dc.ClipRect(bounds);
             dc.Translate(bounds.X,bounds.Y);
             child.Paint(dc,new Rect(0,0,bounds.Width,bounds.Height));
+        }
+        finally { dc.Restore(); }
+    }
+
+    private void PaintMediaControls(int id, DrawingContext dc, Rect bounds)
+    {
+        var state = _channels?.ControlState(id) ?? default;
+        var bar = new Rect(bounds.Left, Math.Max(bounds.Top,bounds.Bottom-32), bounds.Width, Math.Min(32,bounds.Height));
+        float x = bounds.Left + 16, y = bar.Top + bar.Height / 2;
+        dc.Save();
+        try
+        {
+            dc.ClipRect(bar);
+            dc.FillRect(bar, Color.FromRgb(36,39,44));
+            void Mark(float left,float top,float width,float height) =>
+                dc.FillRect(new Rect(left,top,width,height),Color.White);
+            if (state.Playing)
+            {
+                Mark(x-5,y-7,4,14);
+                Mark(x+1,y-7,4,14);
+            }
+            else for (int i=0;i<11;i++) Mark(x-4+i,y-6+i*.5f,1,12-i);
+            if (bounds.Width < 96) return;
+            float start = bar.Left+32, width = bar.Width-64;
+            dc.FillRect(new Rect(start,y-2,width,4),Color.FromRgb(85,92,102));
+            if (state.Buffered>0) dc.FillRect(new Rect(start,y-2,width*state.Buffered,4),Color.FromRgb(146,153,163));
+            if (state.Position>0) dc.FillRect(new Rect(start,y-2,width*state.Position,4),Color.FromRgb(92,185,243));
+            Mark(start+width*state.Position-2,y-5,4,10);
+            x = bar.Right-16;
+            Mark(x-7,y-3,4,6);
+            for (int i=0;i<5;i++) Mark(x-3+i,y-3-i,1,6+2*i);
+            if (state.Muted)
+            {
+                dc.DrawLine(new Point(x+4,y-3),new Point(x+10,y+3),Color.White,new Stroke(1.5f));
+                dc.DrawLine(new Point(x+4,y+3),new Point(x+10,y-3),Color.White,new Stroke(1.5f));
+            }
+            else { Mark(x+4,y-3,1.5f,6); Mark(x+8,y-5,1.5f,10); }
         }
         finally { dc.Restore(); }
     }

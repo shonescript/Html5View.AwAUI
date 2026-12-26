@@ -35,6 +35,7 @@ internal sealed partial class PageScript
 {
     private void BindStyles(JsEngine engine, DomTree dom, LayoutTree layout)
     {
+        BindTypedStyles(engine, dom, layout);
         engine.SetFunction<int, string, int, string>("__page_computed", (id,key,pseudo) => layout.ViewFor(id).ComputedValue(id,key,pseudo));
         engine.SetFunction<int, int, int>("__page_offset", (id,key) => layout.ViewFor(id).OffsetMetric(id,key));
         LayoutTree? View(int root) => root == 0 ? layout : layout.FrameLayout?.Invoke(root);
@@ -171,12 +172,20 @@ internal sealed partial class PageScript
           };
           Element.prototype.checkVisibility=function(options={}){
             if(!this.isConnected||this.getClientRects().length===0)return false;
-            const checkOpacity=!!options?.checkOpacity,checkCSS=!!options?.checkVisibilityCSS;
-            for(let element=this;element instanceof Element;element=element.parentElement){
-              const style=getComputedStyle(element);
-              if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse')return false;
-              if(checkOpacity&&Number(style.opacity)===0)return false;
-              if(checkCSS&&style.contentVisibility==='hidden')return false;
+            const checkOpacity=!!(options?.checkOpacity||options?.opacityProperty);
+            const checkCSS=!!(options?.checkVisibilityCSS||options?.visibilityProperty);
+            if(checkCSS&&['hidden','collapse'].includes(host.computed(idOf(this),'visibility',0)))return false;
+            for(let element=this;element instanceof Element;element=element.parentElement||element.getRootNode()?.host){
+              const id=idOf(element);
+              if(host.computed(id,'display',0)==='none')return false;
+              if(checkOpacity&&Number(host.computed(id,'opacity',0))===0)return false;
+              if(element===this)continue;
+              const visibility=host.computed(id,'content-visibility',0);
+              if(visibility==='hidden')return false;
+              if(visibility==='auto'&&options?.contentVisibilityAuto){
+                const r=element.getBoundingClientRect();
+                if(r.right<0||r.bottom<0||r.left>innerWidth||r.top>innerHeight)return false;
+              }
             }
             return true;
           };
@@ -226,5 +235,5 @@ internal sealed partial class PageScript
               return result;
             }
           };
-        """ + SheetBindings;
+        """ + SheetBindings + TypedStyleBindings;
 }

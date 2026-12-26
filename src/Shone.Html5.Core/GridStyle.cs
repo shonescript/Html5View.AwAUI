@@ -160,6 +160,37 @@ internal sealed class GridTemplate : IEquatable<GridTemplate>
     private bool _usesEm;
     private float? _inheritedEm;
     private GridTemplate(string text) => _text = text;
+    internal bool Subgrid { get; private init; }
+    internal bool Masonry { get; private init; }
+    internal string? Keyword => Subgrid || Masonry ? _text : null;
+    private GridTemplate? _parent;
+    private int _parentFirst, _parentCount;
+    internal bool Bound => Subgrid && _minimum > 0;
+
+    // Capture only the used parent span. The parent's axis is scratch storage and can be
+    // recycled as soon as the parent's layout returns.
+    internal GridTemplate Bind(GridAxis axis, GridTemplate? parent, int first, int count, float gap, float before, float after)
+    {
+        var bound = new GridTemplate(_text)
+        {
+            Subgrid = true, _minimum = count, _names = _names,
+            _parent = parent, _parentFirst = first - axis.Offset, _parentCount = axis.ExplicitCount
+        };
+        var tracks = new GridTrack[count];
+        for (int i = 0; i < count; i++)
+        {
+            int index = first + i;
+            float size = axis.Size(index, 1);
+            if (i == 0) size -= before;
+            else size += (axis.Start(index) - axis.Start(index - 1) - axis.Size(index - 1, 1) - gap) * .5f;
+            if (i == count - 1) size -= after;
+            else size += (axis.Start(index + 1) - axis.Start(index) - axis.Size(index, 1) - gap) * .5f;
+            var breadth = new GridBreadth(GridUnit.Px, Math.Max(0, size));
+            tracks[i] = new(breadth, breadth);
+        }
+        bound._groups.Add(new(tracks, 1));
+        return bound;
+    }
     public bool Equals(GridTemplate? other) => other != null && _text == other._text && _inheritedEm == other._inheritedEm;
     public override bool Equals(object? obj) => Equals(obj as GridTemplate);
     public override int GetHashCode() => HashCode.Combine(_text, _inheritedEm);
@@ -182,6 +213,7 @@ internal sealed class GridTemplate : IEquatable<GridTemplate>
 
     internal bool HasName(int line, ReadOnlySpan<char> name, int expandedTrackCount, ref int budget)
     {
+        if (_parent != null && _parent.HasName(_parentFirst + line, name, _parentCount, ref budget)) return true;
         if (_names == null || !_names.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out var entries)) return false;
         int extra = _autoSize == 0 ? 0 : Math.Max(0, expandedTrackCount - _minimum);
         foreach (var entry in entries)
@@ -235,6 +267,31 @@ internal sealed class GridTemplate : IEquatable<GridTemplate>
         if (text.Length > MaxLength) return null;
         var result = new GridTemplate(text);
         var input = text.AsSpan().Trim();
+        if (input.Equals("masonry", StringComparison.OrdinalIgnoreCase)) return new GridTemplate("masonry") { Masonry = true };
+        if (input.StartsWith("subgrid", StringComparison.OrdinalIgnoreCase))
+        {
+            input = input[7..].TrimStart();
+            var subgrid = new GridTemplate("subgrid" + (input.IsEmpty ? "" : " " + input.ToString())) { Subgrid = true };
+            int line = 0;
+            while (!input.IsEmpty)
+            {
+                int close = input.IndexOf(']');
+                if (line > GridStyle.MaxTracks || input[0] != '[' || close < 0) return null;
+                var names = input[1..close];
+                foreach (var range in names.SplitAny(" \t\r\n\f"))
+                {
+                    if (names[range].IsEmpty) continue;
+                    if (!ValidName(names[range])) return null;
+                    string key = names[range].ToString();
+                    subgrid._names ??= new(StringComparer.Ordinal);
+                    if (!subgrid._names.TryGetValue(key, out var entries)) subgrid._names[key] = entries = [];
+                    entries.Add(new(line, 1, 1, false));
+                }
+                input = input[(close+1)..].TrimStart();
+                line++;
+            }
+            return subgrid;
+        }
         bool fixedSizes = true;
         while (!input.IsEmpty)
         {

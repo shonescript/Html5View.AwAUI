@@ -18,7 +18,20 @@ internal sealed partial class PageScript
         engine.SetFunction<int>("__page_body", () => dom.Body);
         engine.SetFunction<int>("__page_head", () => dom.Head);
         engine.SetFunction<int>("__page_doctype", () => dom.Doctype);
-        engine.SetFunction<int, bool, int>("__page_clone", dom.Clone);
+        engine.SetFunction("__page_clone", (ref JsCallContext c) =>
+        {
+            List<(int Owner, int Root)>? roots = dom.HasShadow ? [] : null;
+            int copy = dom.Clone(c.GetInt32(0), c.GetBoolean(1), roots);
+            if (roots is not { Count: > 0 }) return copy;
+            var ids = new JsValue[1 + 2 * roots.Count];
+            ids[0] = copy;
+            for (int i = 0; i < roots.Count; i++)
+            {
+                ids[i * 2 + 1] = roots[i].Owner;
+                ids[i * 2 + 2] = roots[i].Root;
+            }
+            return c.CreateArray(ids);
+        });
         engine.SetFunction<int, int, bool>("__page_equal", dom.EqualNode);
         engine.SetFunction<int, int, bool>("__page_insertionCycle", dom.InsertionCycle);
         engine.SetFunction<int, int, string, JsValue>("__page_markup", (parent, before, html) => { dom.InsertMarkup(parent, before, html); return default; });
@@ -26,6 +39,13 @@ internal sealed partial class PageScript
         engine.SetFunction<int, string, int>("__page_scopedId", dom.ScopedId);
         engine.SetFunction<int, string, bool>("__page_matches", dom.Matches);
         engine.SetFunction<int, string>("__page_html", dom.InnerHtml);
+        engine.SetFunction("__page_shadowHtml", (ref JsCallContext c) =>
+        {
+            if (c.ArgumentCount > 66) throw c.TypeError("Too many shadow roots.");
+            HashSet<int>? roots = c.ArgumentCount > 2 ? [] : null;
+            for (int i = 2; i < c.ArgumentCount; i++) roots!.Add(c.GetInt32(i));
+            return dom.Serialize(c.GetInt32(0), false, c.GetBoolean(1), roots);
+        });
         engine.SetFunction<int, string>("__page_outerHtml", dom.OuterHtml);
         engine.SetFunction<int, string, JsValue>("__page_setOuterHtml", (id, html) => { dom.SetOuterHtml(id, html); return default; });
         engine.SetFunction<int, string, JsValue>("__page_setHtml", (id, html) => { dom.SetInnerHtml(id, html); return default; });
@@ -152,9 +172,12 @@ internal sealed partial class PageScript
           const xlink='http://www.w3.org/1999/xlink';
           Object.assign(Element.prototype,{
             getHTML(options={}){
-              if(options?.serializableShadowRoots||options?.shadowRoots?.length)
-                throw new DOMException('Shadow root serialization is unavailable','NotSupportedError');
-              return this.innerHTML;
+              const roots=new Set();
+              for(const root of options?.shadowRoots??[]){
+                if(!shadowInfo.has(root))throw new TypeError('Expected a ShadowRoot');
+                roots.add(idOf(root));
+              }
+              return host.shadowHtml(idOf(this),!!options?.serializableShadowRoots,...roots);
             },
             insertAdjacentHTML(position,html){
               if(arguments.length<2)throw new TypeError('Missing markup');
@@ -171,7 +194,15 @@ internal sealed partial class PageScript
           });
           class HTMLTemplateElement extends HTMLElement {
             get content() { return node(host.content(idOf(this))); }
+            get shadowRootMode() {
+              const mode=this.getAttribute('shadowrootmode')?.toLowerCase();
+              return mode==='open'||mode==='closed'?mode:'';
+            }
+            set shadowRootMode(value){this.setAttribute('shadowrootmode',value)}
           }
+          for(const prop of ['shadowRootDelegatesFocus','shadowRootClonable','shadowRootSerializable'])
+            semanticProperty(HTMLTemplateElement,prop,id=>host.attr(id,prop.toLowerCase())!==null,
+              (id,value)=>host.setAttr(id,prop.toLowerCase(),value?'':null));
           class HTMLTitleElement extends HTMLElement {
             get text() { return this.textContent; }
             set text(value) { this.textContent = String(value); }
@@ -182,6 +213,7 @@ internal sealed partial class PageScript
             get currentScript(){return this===doc?node(host.currentScript()):null}
             write(...values){
               const markup=values.map(semanticString).join('');
+              if(this===doc)publishReport('deprecation','DocumentWrite','Prefer DOM insertion to document.write().');
               if(this===doc)host.write(markup);
               else {
                 if(this instanceof XMLDocument)throw new DOMException('XML document','InvalidStateError');

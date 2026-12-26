@@ -1,10 +1,11 @@
 namespace Shone.Html5;
 
-/// <summary>Same-document fragment history. Full-document navigation remains host-owned.</summary>
+/// <summary>Same-document history. Full-document navigation remains host-owned.</summary>
 public sealed partial class HtmlDocument
 {
     private const int MaxHistoryEntries = 128, MaxFragmentChars = 4096;
-    private readonly record struct HistoryEntry(string Fragment, float X = 0, float Y = 0);
+    private readonly record struct HistoryEntry(string Fragment, float X = 0, float Y = 0, Uri? Address = null, long Key = 0);
+    private long _nextHistoryKey;
     private readonly List<HistoryEntry> _fragmentHistory = [new("")];
     private int _historyIndex;
 
@@ -33,22 +34,54 @@ public sealed partial class HtmlDocument
         if (decoded == old) { RevealFragment(decoded); return true; }
         if (replace)
         {
-            _fragmentHistory[_historyIndex] = new(decoded);
+            _fragmentHistory[_historyIndex] = _fragmentHistory[_historyIndex] with { Fragment = decoded };
             RevealFragment(decoded);
             _script?.QueueHashChange(Hash(old), Hash(decoded));
             return true;
         }
-        _fragmentHistory[_historyIndex] = new(old, ScrollX, ScrollY);
+        CommitHistory(new(decoded, Address: _address, Key: ++_nextHistoryKey));
+        RevealFragment(decoded);
+        _script?.QueueHashChange(Hash(old), Hash(decoded));
+        return true;
+    }
+
+    private void CommitHistory(HistoryEntry entry)
+    {
+        _fragmentHistory[_historyIndex] = _fragmentHistory[_historyIndex] with { X = ScrollX, Y = ScrollY };
         if (_historyIndex + 1 < _fragmentHistory.Count) _fragmentHistory.RemoveRange(_historyIndex + 1, _fragmentHistory.Count - _historyIndex - 1);
         if (_fragmentHistory.Count == MaxHistoryEntries)
         {
             _fragmentHistory.RemoveAt(0);
             _historyIndex--;
         }
-        _fragmentHistory.Add(new(decoded));
+        _fragmentHistory.Add(entry);
         _historyIndex = _fragmentHistory.Count - 1;
-        RevealFragment(decoded);
-        _script?.QueueHashChange(Hash(old), Hash(decoded));
+    }
+
+    private bool WriteHistory(string url, bool replace)
+    {
+        Check();
+        if (url.Length > 8192 || url.Any(char.IsControl)) return false;
+        var target = _address;
+        var fragment = _fragmentHistory[_historyIndex].Fragment;
+        if (url.Length > 0)
+        {
+            if (url.StartsWith('#')) fragment = Uri.UnescapeDataString(url[1..]);
+            else
+            {
+                if (_address == null || !Uri.TryCreate(StyleBase() ?? _address, url, out var address) ||
+                    address.UserInfo.Length != 0 || address.AbsoluteUri.Length > 8192 ||
+                    address.GetLeftPart(UriPartial.Authority) != _address.GetLeftPart(UriPartial.Authority)) return false;
+                target = new Uri(address.GetLeftPart(UriPartial.Query));
+                fragment = address.Fragment.Length == 0 ? "" : Uri.UnescapeDataString(address.Fragment[1..]);
+            }
+        }
+        if (fragment.Length > MaxFragmentChars || fragment.Any(char.IsControl)) return false;
+        var entry = new HistoryEntry(fragment, ScrollX, ScrollY, target, replace ? _fragmentHistory[_historyIndex].Key : ++_nextHistoryKey);
+        if (replace) _fragmentHistory[_historyIndex] = entry;
+        else CommitHistory(entry);
+        _address = target;
+        _styleBaseRevision = -1;
         return true;
     }
 
@@ -62,12 +95,14 @@ public sealed partial class HtmlDocument
         if ((uint)next >= (uint)_fragmentHistory.Count) return false;
         _navigation = null;
         _nextHtml = null;
-        string old = _fragmentHistory[_historyIndex].Fragment;
-        _fragmentHistory[_historyIndex] = new(old, ScrollX, ScrollY);
+        string old = Hash(_fragmentHistory[_historyIndex].Fragment);
+        _fragmentHistory[_historyIndex] = _fragmentHistory[_historyIndex] with { X = ScrollX, Y = ScrollY };
         _historyIndex = next;
         var entry = _fragmentHistory[next];
+        _address = entry.Address;
+        _styleBaseRevision = -1;
         Tree.Scroll(entry.X, entry.Y);
-        _script?.QueueHashChange(Hash(old), Hash(entry.Fragment));
+        _script?.QueueHashChange(old, Hash(entry.Fragment), traverse: true);
         return true;
     }
 
@@ -76,7 +111,24 @@ public sealed partial class HtmlDocument
 
     private void RevealFragment(string fragment)
     {
-        if (fragment.Length == 0) Tree.Scroll(0, 0);
-        else Tree.RevealElement(_dom.ById(fragment), true);
+        _script?.QueueFragmentReveal(-1);
+        if (fragment.Length == 0) { Tree.Scroll(0, 0); return; }
+        int target = _dom.ById(fragment);
+        for (int id = target; id > 0; id = _dom.Parent(id))
+        {
+            bool hidden = string.Equals(_dom.Attribute(id, "hidden"), "until-found", StringComparison.OrdinalIgnoreCase);
+            bool closed = id != target && _dom.Tag(id) == "details" && _dom.Attribute(id, "open") == null;
+            if (!hidden && !closed) continue;
+            if (_script != null)
+            {
+                // Fragment navigation can be called from a running script. Fire beforematch
+                // before changing visibility on the next owner turn, never re-entering it.
+                _script.QueueFragmentReveal(target);
+                return;
+            }
+            if (hidden) _dom.SetAttribute(id, "hidden", null);
+            if (closed) _dom.SetAttribute(id, "open", "");
+        }
+        if (target > 0) Tree.RevealElement(target, true);
     }
 }

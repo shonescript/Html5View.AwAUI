@@ -13,6 +13,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
     private readonly TextEngine _text;
     private readonly Action<int> _invalidate;
     private readonly Dictionary<int, Surface> _surfaces = [];
+    private int _paintSurfaces;
     private readonly Dictionary<int, Bitmap> _images = [];
     private readonly HashSet<Bitmap> _patternImages = [];
     private readonly Queue<Surface> _dirty = new();
@@ -113,7 +114,13 @@ internal sealed partial class RetainedCanvas : PageCanvas
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_surfaces.TryGetValue(id, out var surface)) return surface;
-        if (_surfaces.Count >= MaxCanvases)
+        // Negative surface keys are private to the paint worklet, never DOM IDs.
+        if (id < 0)
+        {
+            if (id < -MaxPaintSurfaces) throw new InvalidOperationException("CSS paint surface budget exceeded.");
+            _paintSurfaces++;
+        }
+        else if (_surfaces.Count - _paintSurfaces >= MaxCanvases)
             throw new InvalidOperationException($"Canvas {id}: page canvas budget {MaxCanvases} exceeded.");
         _surfaces.Add(id, surface = new Surface(id, _text));
         return surface;
@@ -124,7 +131,14 @@ internal sealed partial class RetainedCanvas : PageCanvas
         if (surface.Dirty) return;
         surface.Dirty = true;
         _dirty.Enqueue(surface);
-        _invalidate(surface.Id);
+        if (surface.Id >= 0) _invalidate(surface.Id);
+    }
+
+    internal override void TransferCanvas(int id)
+    {
+        var surface = Get(id);
+        surface.ReplaceContent(resize: false);
+        Changed(surface);
     }
 
     internal override void Resize(int id, int width, int height)
@@ -341,8 +355,9 @@ internal sealed partial class RetainedCanvas : PageCanvas
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (bounds.IsEmpty || !bounds.IsFinite || !_surfaces.TryGetValue(id, out var surface) || surface.Segments.Count == 0) return;
         CheckImages(id, surface.CommittedImages);
-        if (Published != null)
-            foreach (var image in surface.CommittedImages.Keys) Published(image);
+        foreach (var image in surface.CommittedImages.Keys)
+            if (_snapshots.Contains(image)) _publishedSnapshots.Add(image);
+            else Published?.Invoke(image);
         var size = surface.CommittedSize;
         target.Save();
         target.ClipRect(bounds);
@@ -364,5 +379,6 @@ internal sealed partial class RetainedCanvas : PageCanvas
         _images.Clear();
         _patternImages.Clear();
         _surfaces.Clear();
+        ReleaseSnapshots(disposing: true);
     }
 }

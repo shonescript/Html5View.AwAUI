@@ -21,6 +21,7 @@ internal static class Program
         if (Console.IsOutputRedirected) Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         if (args is ["--g2"]) return G2Window.Run();
         if (args is ["--g3-demo"]) return G3DemoWindow.Run();
+        if (args is ["--site-profile", var siteUrl]) return SiteProfile.Run(siteUrl);
         var scenario = G3ProbeCase.Select(args);
         bool grid = args is ["--g4-grid"];
         bool flow = args is ["--g4-flow"];

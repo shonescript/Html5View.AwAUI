@@ -8,6 +8,19 @@ internal sealed partial class LayoutTree
     internal readonly HashSet<int> BackgroundOwners=[];
     internal bool BackgroundsChanged;
     internal readonly Dictionary<int,(Bitmap? Image,PageSvg? Art)> BackgroundImages=[];
+    internal readonly Dictionary<int,(int Slot, CssPaintImage Image)> PaintTiles = [];
+
+    internal Size PaintTileSize(int id)
+    {
+        var rect = id == CanvasBackground ? Screen : _boxes[id].Local;
+        var size = _boxes[id].Style.Backdrop!.Size;
+        if (size.Fit != ObjectFit.None) return new(rect.Width, rect.Height);
+        float w = size.Width < 0 ? rect.Width : size.RelativeX ? size.Width * rect.Width / 100 : size.Width;
+        float h = size.Height < 0 ? rect.Height : size.RelativeY ? size.Height * rect.Height / 100 : size.Height;
+        return new(w, h);
+    }
+
+    internal void ResizePaintTile(int slot, int width, int height) => _canvas.Resize(slot, width, height);
     internal ImageCandidate? BackgroundSource(int id)
     {
         if(!_dom.InComposition(id))return null;
@@ -18,13 +31,20 @@ internal sealed partial class LayoutTree
 
     private void PaintBackdrop(DrawingContext dc,int id,Rect bounds,Rect clip)
     {
-        if(bounds.IsEmpty || !BackgroundImages.TryGetValue(id,out var source))return;
-        var style=_boxes[id].Style.Backdrop!;
+        if(bounds.IsEmpty || (uint)id >= _boxes.Length || _boxes[id].Style.Backdrop is not { } style)return;
+        int paintSlot = 0;
+        (Bitmap? Image, PageSvg? Art) source = default;
+        if (style.Candidate.Paint is { } paint)
+        {
+            if (!PaintTiles.TryGetValue(id, out var worklet) || worklet.Image != paint) return;
+            paintSlot = worklet.Slot;
+        }
+        else if (!BackgroundImages.TryGetValue(id, out source)) return;
         float density=style.Candidate.Density;
-        Size intrinsic=source.Image is {} bmp ? new(bmp.Width/density,bmp.Height/density) :
+        Size intrinsic=paintSlot != 0 ? PaintTileSize(id) : source.Image is {} bmp ? new(bmp.Width/density,bmp.Height/density) :
             new(source.Art!.IntrinsicSize.Width/density,source.Art.IntrinsicSize.Height/density);
         var size=style.Size;
-        if(size.Fit==ObjectFit.None)
+        if(paintSlot==0 && size.Fit==ObjectFit.None)
         {
             float w=size.RelativeX?size.Width*bounds.Width/100:size.Width;
             float h=size.RelativeY?size.Height*bounds.Height/100:size.Height;
@@ -48,15 +68,20 @@ internal sealed partial class LayoutTree
         try
         {
             dc.ClipRect(bounds);
+            var visual = _boxes[id].Style.Visual;
+            bool blend = visual is { Background: not BlendMode.SrcOver } && dc.Depth < 64;
+            if (blend) dc.PushLayer(new LayerOptions(1, visual!.Background, area));
             if(source.Image!=null)Published?.Invoke(source.Image);
             for(int row=0;row<rows;row++)
                 for(int col=0;col<cols;col++)
                 {
                     Rect tile=new(x+col*dst.Width,y+row*dst.Height,dst.Width,dst.Height);
                     if(!tile.Intersects(area))continue;
-                    if(source.Image!=null)dc.DrawImage(source.Image,tile);
+                    if(paintSlot != 0) _canvas.Paint(paintSlot,dc,tile);
+                    else if(source.Image!=null)dc.DrawImage(source.Image,tile,visual?.Pixelated == true ? ImageSampling.Nearest : ImageSampling.Linear);
                     else source.Art!.Draw(dc,tile,Color.Black);
                 }
+            if (blend) dc.PopLayer();
         }
         finally {dc.Restore();}
     }

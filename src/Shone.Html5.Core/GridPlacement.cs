@@ -17,6 +17,32 @@ internal sealed class GridPlacement
 
     internal void Place(Span<GridItem> items, GridStyle container, int explicitColumns, int explicitRows)
     {
+        PlaceItems(items, container, explicitColumns, explicitRows);
+        // A subgridded axis cannot create implicit tracks beyond its assigned span.
+        if (container.Columns?.Bound == true)
+        {
+            foreach (ref var item in items)
+                Clamp(ref item.Column, ref item.ColumnSpan, ColumnOffset, explicitColumns);
+            Columns = explicitColumns;
+            ColumnOffset = 0;
+        }
+        if (container.Rows?.Bound == true)
+        {
+            foreach (ref var item in items)
+                Clamp(ref item.Row, ref item.RowSpan, RowOffset, explicitRows);
+            Rows = explicitRows;
+            RowOffset = 0;
+        }
+        static void Clamp(ref int first, ref int span, int offset, int count)
+        {
+            int end = first + span - offset;
+            first = Math.Clamp(first - offset, 0, count - 1);
+            span = Math.Clamp(end, first + 1, count) - first;
+        }
+    }
+
+    private void PlaceItems(Span<GridItem> items, GridStyle container, int explicitColumns, int explicitRows)
+    {
         // Charge a probe per row visited, run traversed or template line tested,
         // not per cell covered. This bounds irregular spans and dense rescans.
         _budget = 4_000_000;

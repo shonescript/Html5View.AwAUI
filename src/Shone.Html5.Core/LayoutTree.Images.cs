@@ -101,6 +101,7 @@ internal sealed partial class LayoutTree
         _videoSizes.Clear();
         BackgroundOwners.Clear();
         BackgroundImages.Clear();
+        PaintTiles.Clear();
     }
 
     internal void ForgetImage(int id)
@@ -223,7 +224,7 @@ internal sealed partial class LayoutTree
     private void PaintImage(int id, DrawingContext dc, Rect inner, Color ink)
     {
         if (inner.IsEmpty) return;
-        if (_dom.Tag(id) is "iframe" or "video") PaintEmbedded?.Invoke(id,dc,inner);
+        if (_dom.Tag(id) is "iframe" or "video" or "audio") PaintEmbedded?.Invoke(id,dc,inner);
         else if (_dom.Tag(id) == "svg")
         {
             SvgVisible++;
@@ -250,12 +251,13 @@ internal sealed partial class LayoutTree
             Published?.Invoke(image);
             var style = _boxes[id].Style;
             var dest = style.Placement.Fit(inner, NaturalRatio(id), style.Fit);
-            if (dest == inner) dc.DrawImage(image, inner);
+            var sampling = style.Visual?.Pixelated == true ? ImageSampling.Nearest : ImageSampling.Linear;
+            if (dest == inner) dc.DrawImage(image, inner, sampling);
             else
             {
                 dc.Save();
                 dc.ClipRect(inner);
-                dc.DrawImage(image, dest);
+                dc.DrawImage(image, dest, sampling);
                 dc.Restore();
             }
         }

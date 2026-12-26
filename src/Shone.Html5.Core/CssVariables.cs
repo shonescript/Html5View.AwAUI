@@ -54,12 +54,21 @@ internal sealed partial class CssCascade
 
     private bool ResolveVariables(int id, ref VariableWork work, Span<Declaration> winners)
     {
-        if (!work.Defines && work.Deferred == null) return _environments?.Remove(id) == true;
-        var variables = work.Compute(EnvironmentAt(_dom.Parent(id)));
+        if (_registrations == null && !work.Defines && work.Deferred == null) return _environments?.Remove(id) == true;
+        var inherited = EnvironmentAt(_dom.Parent(id));
+        var basis = RegisteredBase(inherited);
+        var variables = work.Compute(basis);
+        if (work.Defines && _registrations != null)
+            foreach (var (name, rule) in _registrations)
+            {
+                var specified = variables!.Get(name);
+                if (specified == null || !Registration.Accepts(rule.Syntax, specified))
+                    variables.Set(name, basis?.Get(name));
+            }
         if (work.Deferred != null) ApplyDeferred(work.Deferred, work.Rank, variables, winners);
         if (work.Extra != null)
             foreach (var (css, rank) in work.Extra) ApplyDeferred(css, rank, variables, winners);
-        if (!work.Defines) return _environments?.Remove(id) == true;
+        if (!work.Defines && ReferenceEquals(inherited, variables)) return _environments?.Remove(id) == true;
         _environments ??= [];
         if (_environments.TryGetValue(id, out var previous) && previous.Equals(variables)) return false;
         _environments[id] = variables!;

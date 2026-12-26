@@ -12,6 +12,7 @@ namespace Shone;
 public sealed partial class Html5View : Component
 {
     private readonly Ref<Element> _surface = new();
+    internal Rect ViewportBounds => _surface.Current?.GetBoundingClientRect() ?? Rect.Empty;
     private readonly Ref<Element> _scrollTrack = new();
     private readonly Ref<Element> _scrollThumb = new();
     private readonly Action _commit;
@@ -22,6 +23,9 @@ public sealed partial class Html5View : Component
     private bool _queued, _inFrame, _suppressClick;
     private bool _drawViewport;
     private long? _dragPointer;
+    private (int Target, bool X, bool Y) _pan;
+    private Point _panPoint;
+    private bool _panning;
     private long? _scrollPointer;
     private float _scrollGrabOffset;
     private IDisposable? _fallback;
@@ -62,6 +66,8 @@ public sealed partial class Html5View : Component
     {
         if (_dragPointer is not { } id) return;
         _dragPointer = null;
+        _pan = default;
+        _panning = false;
         _surface.Current?.ReleasePointerCapture(id);
         _page?.CancelSelectionDrag();
     }
@@ -127,18 +133,39 @@ public sealed partial class Html5View : Component
             if (_page is not { Initialized: true } page || !LocalPoint(e.Position, out var local)) return;
             bool allowed = page.RoutePointer("pointerdown", PointerData(e, local));
             if (!allowed) e.PreventDefault();
-            if (!e.IsPrimary || e.Button != PointerButtons.Left) return;
+            if (!e.IsPrimary || e.PointerType != PointerType.Touch && e.Button != PointerButtons.Left) return;
             EndDrag();
             _suppressClick = false;
-            if (!allowed || !page.PointerDown(local, (e.Modifiers & KeyModifiers.Shift) != 0)) return;
+            if (!allowed) return;
+            if (e.PointerType == PointerType.Touch)
+            {
+                _pan = page.Tree.TouchPan(local);
+                if (!_pan.X && !_pan.Y) return;
+                _panPoint = local;
+            }
+            else if (!page.PointerDown(local, (e.Modifiers & KeyModifiers.Shift) != 0)) return;
             _dragPointer = e.PointerId;
             _surface.Current?.SetPointerCapture(e.PointerId);
         },
         OnPointerMove = e =>
         {
             if (_page is not { Initialized: true } page || !LocalPoint(e.Position, out var local)) return;
+            if (_dragPointer == e.PointerId && (_pan.X || _pan.Y))
+            {
+                float dx = _pan.X ? _panPoint.X - local.X : 0;
+                float dy = _pan.Y ? _panPoint.Y - local.Y : 0;
+                if (_panning || (dx * dx + dy * dy) * _zoom * _zoom >= 36)
+                {
+                    if (!_panning) page.RoutePointer("pointercancel", PointerData(e, local));
+                    _panning = true;
+                    _panPoint = local;
+                    page.Tree.ScrollChain(_pan.Target, dy, dx);
+                    e.PreventDefault();
+                    return;
+                }
+            }
             if (!page.RoutePointer("pointermove", PointerData(e, local))) e.PreventDefault();
-            if (_dragPointer == e.PointerId) page.PointerMove(local);
+            if (_dragPointer == e.PointerId && !_pan.X && !_pan.Y) page.PointerMove(local);
         },
         OnPointerLeave = e =>
         {
@@ -147,17 +174,25 @@ public sealed partial class Html5View : Component
         },
         OnPointerUp = e =>
         {
+            if (_dragPointer == e.PointerId && _panning)
+            {
+                _suppressClick = true;
+                EndDrag();
+                e.PreventDefault();
+                return;
+            }
             bool mapped = LocalPoint(e.Position, out var local);
             if (mapped && _page is { Initialized: true } page && !page.RoutePointer("pointerup", PointerData(e, local)))
                 e.PreventDefault();
             if (_dragPointer != e.PointerId) return;
-            _suppressClick = !mapped || _page?.PointerUp(local) == true;
+            _suppressClick = !mapped || !_pan.X && !_pan.Y && _page?.PointerUp(local) == true;
             EndDrag();
         },
         OnPointerCancel = e =>
         {
             LocalPoint(e.Position, out var local);
-            if (_page is { Initialized: true } page) page.RoutePointer("pointercancel", PointerData(e, local));
+            if (_page is { Initialized: true } page && (!_panning || _dragPointer != e.PointerId))
+                page.RoutePointer("pointercancel", PointerData(e, local));
             if (_dragPointer == e.PointerId) EndDrag();
         },
         OnClick = e =>
@@ -317,7 +352,7 @@ public sealed partial class Html5View : Component
             var damage = _page.ConsumeDamage();
             // A backdrop can read adjacent tiles before they have been recorded. Keep
             // a single ordered display list for these pages, without flattening to a bitmap.
-            if (_drawViewport != _page.Tree.UsesBackdrop)
+            if (_drawViewport != (_page.Tree.UsesBackdrop || _page.Tree.HasViewTransition))
             {
                 _drawViewport = !_drawViewport;
                 InvalidateFromLayout();

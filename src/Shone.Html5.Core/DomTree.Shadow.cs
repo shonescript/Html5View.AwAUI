@@ -5,6 +5,10 @@ namespace Shone.Html5;
 internal sealed partial class DomTree
 {
     private readonly Dictionary<int,int> _shadowRoots = [], _shadowHosts = [];
+    [Flags]
+    internal enum ShadowOptions { None = 0, Closed = 1, DelegatesFocus = 2, Clonable = 4, Serializable = 8 }
+    private readonly Dictionary<int, ShadowOptions> _shadowOptions = [];
+    internal ShadowOptions ShadowFlags(int root) => _shadowOptions.GetValueOrDefault(root);
     private readonly Dictionary<int,int> _assigned = [], _slotFirst = [], _slotNext = [];
     private bool _slotsDirty;
     internal readonly List<(int Root, int Owner, string Mode)> DeclaredRoots = [];
@@ -16,13 +20,14 @@ internal sealed partial class DomTree
     internal int ShadowRootOf(int id) => _shadowRoots.GetValueOrDefault(id, -1);
     internal int ShadowHost(int root) => _shadowHosts.GetValueOrDefault(root,-1);
 
-    internal int AttachShadow(int host)
+    internal int AttachShadow(int host, ShadowOptions options = ShadowOptions.None)
     {
         if (!IsElement(host) || _shadowRoots.ContainsKey(host) || _shadowRoots.Count >= 64)
             throw new InvalidOperationException("Invalid shadow host or shadow root limit exceeded.");
         int root = CreateFragment();
         _shadowRoots.Add(host,root);
         _shadowHosts.Add(root,host);
+        _shadowOptions.Add(root,options);
         _slotsDirty = true;
         Changed?.Invoke(host,DomChange.Children,null);
         return root;

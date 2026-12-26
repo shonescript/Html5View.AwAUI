@@ -36,7 +36,14 @@ internal sealed partial class PageScript
               try{
                 if(this.dispatchEvent(new Event('reset',{bubbles:true,cancelable:true}))){
                   host.resetForm(idOf(this));
-                  for(const control of formControls(this))if(componentInfo.get(control)?.definition.form)react(control,'formResetCallback');
+                  for(const control of formControls(this)){
+                    inputFiles.delete(control);
+                    if(outputDefaults.has(control)){
+                      control.textContent=outputDefaults.get(control);
+                      outputDefaults.delete(control);
+                    }
+                    if(componentInfo.get(control)?.definition.form)react(control,'formResetCallback');
+                  }
                 }
               }finally{resetting.delete(this)}
             }
@@ -139,6 +146,13 @@ internal sealed partial class PageScript
           class HTMLIFrameElement extends HTMLElement {}
           class HTMLDialogElement extends HTMLElement {}
           class HTMLDataListElement extends HTMLElement {}
+          class HTMLMenuElement extends HTMLElement {}
+          class HTMLPictureElement extends HTMLElement {}
+          class HTMLSourceElement extends HTMLElement {}
+          class HTMLTrackElement extends HTMLElement {}
+          class HTMLMeterElement extends HTMLElement {}
+          class HTMLProgressElement extends HTMLElement {}
+          class HTMLOutputElement extends HTMLElement {}
           class HTMLLabelElement extends HTMLElement {}
           class HTMLOptGroupElement extends HTMLElement {}
           class HTMLButtonElement extends HTMLElement {}
@@ -158,6 +172,8 @@ internal sealed partial class PageScript
             a: HTMLAnchorElement, img: HTMLImageElement, meta: HTMLMetaElement, style: HTMLStyleElement, script: HTMLScriptElement, link: HTMLLinkElement,
             input: HTMLInputElement, iframe: HTMLIFrameElement, textarea: HTMLTextAreaElement, option: HTMLOptionElement,
             select: HTMLSelectElement, button: HTMLButtonElement, label: HTMLLabelElement,
+            menu: HTMLMenuElement, meter: HTMLMeterElement, progress: HTMLProgressElement, output: HTMLOutputElement,
+            picture: HTMLPictureElement, source: HTMLSourceElement, track: HTMLTrackElement,
             dialog: HTMLDialogElement, datalist: HTMLDataListElement, optgroup: HTMLOptGroupElement
           });
           function elementPrototype(tag, id) {
@@ -269,6 +285,7 @@ internal sealed partial class PageScript
           semanticStringAttribute(HTMLOListElement, 'type');
           semanticLongAttribute(HTMLLIElement, 'value', 0);
           semanticStringAttribute(HTMLTimeElement, 'dateTime', 'datetime');
+          semanticBooleanAttribute(HTMLMenuElement, 'compact');
           semanticStringAttribute(HTMLModElement, 'dateTime', 'datetime');
           semanticStringAttribute(HTMLDataElement, 'value');
           semanticBooleanAttribute(HTMLDetailsElement, 'open');
@@ -276,13 +293,54 @@ internal sealed partial class PageScript
 
           const referrerPolicies = ['no-referrer', 'no-referrer-when-downgrade', 'same-origin',
             'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
-          for (const prop of ['href', 'target', 'download', 'rel', 'hreflang', 'type']) semanticStringAttribute(HTMLAnchorElement, prop);
+          for (const prop of ['target', 'download', 'rel', 'hreflang', 'type']) semanticStringAttribute(HTMLAnchorElement, prop);
+          function anchorURL(id){
+            const raw=host.attr(id,'href');
+            return raw===null?null:URL.parse(raw,host.environment('base'));
+          }
+          semanticProperty(HTMLAnchorElement,'href',id=>anchorURL(id)?.href??host.attr(id,'href')??'',
+            (id,value)=>host.setAttr(id,'href',semanticString(value)));
+          HTMLAnchorElement.prototype.toString=function(){return this.href};
+          Object.defineProperty(HTMLAnchorElement.prototype,'origin',{get(){
+            return anchorURL(semanticReceiver(this,HTMLAnchorElement))?.origin??'';
+          }});
+          for(const part of ['protocol','host','hostname','port','pathname','search','hash']){
+            semanticProperty(HTMLAnchorElement,part,id=>anchorURL(id)?.[part]??(part==='protocol'?':':''),
+              (id,value)=>{
+                const url=anchorURL(id);
+                if(!url)return;
+                let text=semanticString(value);
+                if(part==='protocol')text=text.replace(/:$/,'')+':';
+                if(part==='pathname')text=(text.startsWith('/')?'':'/')+text.replace(/\?/g,'%3F').replace(/#/g,'%23');
+                if(part==='search')text=text.replace(/#/g,'%23');
+                url[part]=text;
+                const authority=part==='host'?text:url.hostname+(url.port?':'+url.port:'');
+                if(/[/?#]/.test(authority))return;
+                const next=URL.parse(url.protocol+'//'+authority+url.pathname+url.search+url.hash);
+                if(next)host.setAttr(id,'href',next.href);
+              });
+          }
           semanticKeywordAttribute(HTMLAnchorElement, 'referrerPolicy', 'referrerpolicy', referrerPolicies, '');
           semanticProperty(HTMLAnchorElement, 'text', id => host.text(id),
             (id, value) => host.setText(id, semanticString(value)));
 
           // Fetch/decoding hints reflect metadata only. They do not grant resource permissions.
           for (const prop of ['alt', 'src', 'srcset', 'sizes']) semanticStringAttribute(HTMLImageElement, prop);
+          for(const type of [HTMLTrackElement,HTMLSourceElement]){
+            semanticProperty(type,'src',id=>{
+              const raw=host.attr(id,'src');
+              return raw===null?'':URL.parse(raw,host.environment('base'))?.href??raw;
+            },(id,value)=>host.setAttr(id,'src',semanticString(value)));
+          }
+          for(const prop of ['type','srcset','sizes','media'])semanticStringAttribute(HTMLSourceElement,prop);
+          for(const prop of ['width','height'])semanticProperty(HTMLSourceElement,prop,
+            id=>Math.max(0,semanticReadLong(host.attr(id,prop),0)),(id,value)=>host.setAttr(id,prop,String(value>>>0)));
+          for(const prop of ['label','srclang'])semanticStringAttribute(HTMLTrackElement,prop);
+          semanticBooleanAttribute(HTMLTrackElement,'default');
+          semanticProperty(HTMLTrackElement,'kind',id=>{
+            const kind=host.attr(id,'kind')?.toLowerCase()??'subtitles';
+            return ['subtitles','captions','descriptions','chapters','metadata'].includes(kind)?kind:'metadata';
+          },(id,value)=>host.setAttr(id,'kind',semanticString(value)));
           semanticKeywordAttribute(HTMLImageElement, 'referrerPolicy', 'referrerpolicy', referrerPolicies, '');
           semanticKeywordAttribute(HTMLImageElement, 'decoding', 'decoding', ['sync', 'async', 'auto'], 'auto');
           semanticKeywordAttribute(HTMLImageElement, 'loading', 'loading', ['lazy', 'eager'], 'eager');
@@ -339,8 +397,14 @@ internal sealed partial class PageScript
           semanticProperty(HTMLOptionElement, 'value', id => host.attr(id, 'value') ?? node(id).text,
             (id, value) => host.setAttr(id, 'value', semanticString(value)));
           for (const type of [HTMLInputElement, HTMLTextAreaElement]) {
-            semanticProperty(type, 'value', id => host.formValue(id),
-              (id, value) => host.setFormValue(id, semanticString(value)));
+            semanticProperty(type, 'value', id => host.formValue(id), (id, value) => {
+              const text=value===null?'':semanticString(value);
+              if(type===HTMLInputElement&&host.inputType(id)==='file'){
+                if(text!=='')throw new DOMException('File selection cannot be assigned a path','InvalidStateError');
+                inputFiles.delete(node(id));
+              }
+              host.setFormValue(id,text);
+            });
             semanticProperty(type, 'defaultValue', id => host.formDefaultValue(id),
               (id, value) => host.setFormDefaultValue(id, semanticString(value)));
             semanticProperty(type, 'selectionStart', id => host.formSelectionStart(id),
@@ -358,8 +422,11 @@ internal sealed partial class PageScript
             HTMLTimeElement, HTMLDataElement, HTMLQuoteElement, HTMLModElement, HTMLDetailsElement, HTMLFormElement,
             HTMLAnchorElement, HTMLImageElement, HTMLMetaElement, HTMLStyleElement, HTMLScriptElement, HTMLLinkElement, HTMLInputElement, HTMLIFrameElement, HTMLTextAreaElement,
             HTMLSelectElement, HTMLButtonElement, HTMLOptionElement, HTMLLabelElement, HTMLDialogElement,
+            HTMLMenuElement, HTMLMeterElement, HTMLProgressElement, HTMLOutputElement,
+            HTMLPictureElement, HTMLSourceElement, HTMLTrackElement,
             HTMLDataListElement, HTMLOptGroupElement]) {
             Object.defineProperty(globalThis, type.name, { value: type, writable: true, configurable: true });
+              Object.defineProperty(type.prototype, Symbol.toStringTag, {value:type.name,configurable:true});
           }
         """;
 }

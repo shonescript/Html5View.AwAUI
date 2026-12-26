@@ -8,6 +8,8 @@ internal struct GridItem
 {
     internal int Id, Sequence, Column, Row, ColumnSpan, RowSpan;
     internal GridStyle Style;
+    internal GridStyle? Subgrid;
+    internal float StackOffset;
     internal float Width, MinContent, MaxContent, Baseline;
     internal TextLayout? Text;
     internal bool Anonymous;
@@ -35,6 +37,8 @@ internal sealed class GridAxis
     internal bool CyclicPercentage { get; private set; }
     internal float Extent { get; private set; }
     internal int ExplicitCount => _explicit.Count;
+    internal float Gap => _gap;
+    internal int Offset { get; private set; }
     internal float Start(int index) => _tracks[index].Start;
     internal float Size(int index, int span)
     {
@@ -76,6 +80,7 @@ internal sealed class GridAxis
 
     internal void Initialize(int count, int offset, GridTrack[]? implicitTracks, ReadOnlySpan<GridItem> items, bool columns)
     {
+        Offset = offset;
         _count = count;
         if (_tracks.Length < count) Array.Resize(ref _tracks, Math.Max(count, _tracks.Length * 2));
         var specs = CollectionsMarshal.AsSpan(_explicit);

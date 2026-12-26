@@ -184,6 +184,9 @@ internal sealed class Paragraph(TextLayout layout, int[] textIds, int[] breaks, 
     internal int SourceStart;
     internal int SourceLength;
     internal float InkOverflow;
+    internal readonly record struct VerticalCell(int Start, int End, Rect Box, TextLayout Glyph, bool Sideways, int Run);
+    internal VerticalCell[]? Columns;
+    internal float ColumnHeight, TrimTop, TrimBottom;
     internal Dictionary<int, (Color Ink, bool Hidden, BoxShadow Shadow)>? Generated;
     internal TextRun[]? Runs; // null for a direct, single text node
 
@@ -195,9 +198,10 @@ internal sealed class Paragraph(TextLayout layout, int[] textIds, int[] breaks, 
         {
             // The text engine supplies a final empty caret line after a hard break.
             // CSS does not create a line box for this empty tail.
-            if (Layout.LineCount < 2) return Layout.Height;
+            if (Columns != null) return ColumnHeight;
+            if (Layout.LineCount < 2) return Math.Max(0, Layout.Height - TrimTop - TrimBottom);
             var last = Layout.GetLine(Layout.LineCount - 1);
-            return last.StartOffset == last.EndOffset ? last.Top : Layout.Height;
+            return Math.Max(0, (last.StartOffset == last.EndOffset ? last.Top : Layout.Height) - TrimTop - TrimBottom);
         }
     }
 }

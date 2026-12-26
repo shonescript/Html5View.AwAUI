@@ -4,11 +4,20 @@ internal sealed partial class DomTree
 {
     // Limits are per live value and per document. Values live in the owning DOM, not in a JS mirror.
     private const int MaxFormValueChars = 1 << 20, MaxFormValueCharsPerDocument = 16 << 20;
+    private readonly Dictionary<int, int> _inputRevisions = [];
+    internal int InputRevision(int id) => _inputRevisions.GetValueOrDefault(id);
+    private void BumpInputRevision(int id) => _inputRevisions[id] = checked(InputRevision(id) + 1);
 
     internal string FormValue(int id)
     {
         EnsureFormControl(id);
-        return At(id).FormValue ?? FormDefaultValue(id);
+        if (Tag(id) == "textarea") return At(id).FormValue ?? FormDefaultValue(id);
+        string type = InputType(id);
+        if (type == "file") return At(id).FormValue ?? "";
+        if (type is "checkbox" or "radio") return Attribute(id, "value") ?? "on";
+        if (type is "hidden" or "submit" or "reset" or "button" or "image") return FormDefaultValue(id);
+        if (At(id).FormValue is { } live) return type == "range" ? SanitizeInput(id, live) : live;
+        return SanitizeInput(id, FormDefaultValue(id));
     }
 
     internal string FormDefaultValue(int id)
@@ -31,9 +40,45 @@ internal sealed partial class DomTree
         if (node.FormValue == value) return;
         _formValueChars += value.Length - previousLength;
         node.FormValue = value;
+        if (node.Tag == "input") BumpInputRevision(id);
         int selection = node.FormSelectionStart < 0 ? value.Length : Math.Min(node.FormSelectionStart, value.Length);
         node.FormSelectionStart = selection;
         node.FormSelectionEnd = node.FormSelectionEnd < 0 ? selection : Math.Clamp(node.FormSelectionEnd, selection, value.Length);
+        FormValueChanged?.Invoke(id);
+    }
+
+    internal void SetScriptValue(int id, string value)
+    {
+        if (Tag(id) == "input")
+        {
+            if (InputType(id) is "checkbox" or "radio" or "hidden" or "submit" or "reset" or "button" or "image")
+            {
+                SetFormDefaultValue(id, value);
+                return;
+            }
+            value = SanitizeInput(id, value);
+        }
+        bool changed = FormValue(id) != value;
+        SetFormValue(id, value);
+        if (changed) SetFormSelection(id, value.Length, value.Length);
+    }
+
+    private void ChangeInputType(int id, string? oldType)
+    {
+        string from = HtmlInputValue.Type(oldType), to = InputType(id);
+        if (from == to) return;
+        BumpInputRevision(id);
+        if (At(id).FormValue is not { } value) return;
+        _formValueChars -= value.Length;
+        At(id).FormValue = null;
+        if (from != "file" && to != "file")
+        {
+            if (to is "checkbox" or "radio" or "hidden" or "submit" or "reset" or "button" or "image")
+            {
+                if (value.Length != 0) SetFormDefaultValue(id, value);
+            }
+            else SetFormValue(id, SanitizeInput(id, value));
+        }
         FormValueChanged?.Invoke(id);
     }
 
@@ -232,6 +277,7 @@ internal sealed partial class DomTree
             }
             else if (Tag(id) is "input" or "textarea")
             {
+                if (Tag(id) == "input") BumpInputRevision(id);
                 ref var node = ref At(id);
                 if (node.Checked.HasValue) { node.Checked = null; NotifyChoice(id); }
                 node.FormSelectionStart = node.FormSelectionEnd = -1;

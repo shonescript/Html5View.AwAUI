@@ -30,7 +30,18 @@ internal sealed partial class CssCascade
         OutlineColor, OutlineWidth, OutlineStyle, BorderRightColor, BorderBottomColor, BorderLeftColor, ClipPath,
         BackgroundX, BackgroundY, BackgroundRepeat, BackgroundSize, BorderRightStyle, BorderBottomStyle, BorderLeftStyle,
         OffsetPath, OffsetDistance, OffsetRotate, OffsetAnchor, BorderRadius, OutlineOffset,
-        DecorationStyle, LetterSpacing, WordSpacing, ClipX, Resize, ImageLayers, Count
+        DecorationStyle, LetterSpacing, WordSpacing, ClipX, Resize, ImageLayers, MaskLayers,
+        InsetInlineStart, InsetInlineEnd, InsetBlockStart, InsetBlockEnd,
+        Blend, BackBlend, Isolation, MaskComposite, ClipText, ShapeOutside, ClampLines, InitialLetter, Thickness, TextBoxTrim,
+        WrapStyle, Hyphens, UnderlineOffset, SkipInk, Emphasis, IndentFlags, TextStroke, FontVariation,
+        FontOptical, FontNumeric, FontFeatures, FontSynthesis, FontAdjust, FontPalette, Tabs, ImageRendering,
+        PaintOrder, WritingMode, TextOrientation, FilterSpace,
+        ScrollbarGutter, ScrollbarWidth, SnapType, SnapAlign, ScrollBehavior, ScrollMargin, ScrollPadding,
+        Overscroll, ContentVisibility, Contain, IntrinsicSize, AnchorName, PositionAnchor, PositionArea,
+        AnchorTop, AnchorRight, AnchorBottom, AnchorLeft,
+        FieldSizing, MarginTrim, Zoom, Appearance, WillChange, TouchAction, ViewName, ReadingFlow, Perspective,
+        TransformStyle, Backface, TransitionBehavior, Timeline, TimelineRange, Composition,
+        ScrollbarColor, InterpolateSize, Accent, Caret, Scheme, ForcedAdjust, UserSelect, Direction, Count
     }
 
     private enum Unit : byte { Px, Fraction, Em, Multiple, Auto, Initial, Inherit, CurrentColor, FitContent, MinContent, MaxContent, Keyword, Rem, Vw, Vh, Vmin, Vmax, Cqi, Expression, FractionClamp }
@@ -40,6 +51,7 @@ internal sealed partial class CssCascade
         internal ulong Rank;
         internal Property Key;
         internal Unit Unit;
+        internal byte LaterInsets;
         internal float Number, Y, FractionX, FractionY;
         internal Color Color;
     }
@@ -48,6 +60,12 @@ internal sealed partial class CssCascade
     {
         ref var slot = ref block[(int)key];
         if (slot.Rank > (rank | 1)) return;
+        // Logical sides are mapped after writing-mode and direction have cascaded.
+        // Remember same-rule physical declarations that came later.
+        if (key is >= Property.Top and <= Property.Left)
+            for (var logical = Property.InsetInlineStart; logical <= Property.InsetBlockEnd; logical++)
+                if (block[(int)logical].Rank == (rank | 1))
+                    block[(int)logical].LaterInsets |= (byte)(1 << (key - Property.Top));
         value.Key = key;
         value.Rank = rank | 1; // mark occupied, including ordinary declarations
         slot = value;
@@ -55,6 +73,7 @@ internal sealed partial class CssCascade
 
     private static void ParseDeclaration(ReadOnlySpan<char> name, ReadOnlySpan<char> s, ulong rank, Span<Declaration> block, CssCascade? owner = null)
     {
+        if (ParseLayoutDeclaration(name, s, rank, block, owner) || ParseVisualDeclaration(name, s, rank, block, owner)) return;
         Unit wide = s switch
         {
             "initial" => Unit.Initial,
@@ -89,7 +108,7 @@ internal sealed partial class CssCascade
                 "clip" => (int)OverflowMode.Clip,
                 "hidden" => (int)OverflowMode.Hidden,
                 "scroll" => (int)OverflowMode.Scroll,
-                "auto" => (int)OverflowMode.Auto,
+                "auto" or "overlay" => (int)OverflowMode.Auto,
                 "visible" => (int)OverflowMode.Visible,
                 _ => -1
             };
@@ -230,8 +249,8 @@ internal sealed partial class CssCascade
         }
         if (name is "container-type")
         {
-            if (wide == Unit.Px && s is "inline-size" or "size" or "normal")
-                Put(block, Property.ContainerType, rank, new() { Number = s == "normal" ? 0 : 1, Unit = Unit.Px });
+            if (wide == Unit.Px && s is "inline-size" or "size" or "normal" or "scroll-state")
+                Put(block, Property.ContainerType, rank, new() { Number = s switch { "normal" => 0, "scroll-state" => 2, _ => 1 }, Unit = Unit.Px });
             else if (wide != Unit.Px)
                 Put(block, Property.ContainerType, rank, new() { Unit = wide });
             return;
@@ -479,6 +498,8 @@ internal sealed partial class CssCascade
                         {
                             "none" => (int)BoxDisplay.None,
                             "inline" => (int)BoxDisplay.Inline,
+                            "ruby" => (int)BoxDisplay.Ruby, "ruby-text" => (int)BoxDisplay.RubyText,
+                            "ruby-base" => (int)BoxDisplay.Inline,
                             "block" => (int)BoxDisplay.Block,
                             "inline-block" => (int)BoxDisplay.InlineBlock,
                             "grid" => (int)BoxDisplay.Grid,
@@ -495,6 +516,7 @@ internal sealed partial class CssCascade
                             "table-row" => (int)BoxDisplay.Row,
                             "table-cell" => (int)BoxDisplay.Cell,
                             "flow-root" => (int)BoxDisplay.FlowRoot,
+                            "contents" => (int)BoxDisplay.Contents,
                             _ => -1
                         },
                         Property.FixedTable => s switch { "auto" => 0, "fixed" => 1, _ => -1 },
@@ -506,6 +528,7 @@ internal sealed partial class CssCascade
                             "break-all" => (int)CssWordBreak.BreakAll,
                             "keep-all" => (int)CssWordBreak.KeepAll,
                             "break-word" => (int)CssWordBreak.BreakWord,
+                            "auto-phrase" => (int)CssWordBreak.AutoPhrase,
                             _ => -1
                         },
                         Property.OverflowWrap => s switch
@@ -1151,11 +1174,33 @@ internal sealed partial class CssCascade
             result.Unit = Unit.Initial;
             return true;
         }
-        if (owner != null && (s.StartsWith("calc(") || s.StartsWith("clamp(") || s.StartsWith("max(") || s.StartsWith("min(")))
-            return owner.Expression(s, key, out result);
+        if (s.StartsWith("calc(") || s.StartsWith("clamp(") || s.StartsWith("max(") || s.StartsWith("min("))
+            return Expression(s, key, owner, out result);
+        if (s.StartsWith("calc-size(") && s.EndsWith(")") && key is Property.Width or Property.Height)
+        {
+            var args = s[10..^1];
+            int comma = FindTopLevel(args, ",");
+            if (comma >= args.Length || args[(comma+1)..].Trim() is not "size") return false;
+            s = args[..comma].Trim();
+        }
+        if (s.StartsWith("round(") && s.EndsWith(")"))
+        {
+            var args = s[6..^1];
+            int comma = FindTopLevel(args, ",");
+            if (comma >= args.Length || args.Contains('(') ||
+                !Length(args[..comma].Trim(), Property.Left, out var amount) ||
+                !Length(args[(comma+1)..].Trim(), Property.Left, out var interval) ||
+                amount.Unit != interval.Unit || interval.Number <= 0) return false;
+            result = amount;
+            result.Number = MathF.Floor(amount.Number / interval.Number + .5f) * interval.Number;
+            return float.IsFinite(result.Number) && (result.Number >= 0 || key is >= Property.MarginTop and <= Property.MarginLeft or >= Property.Top and <= Property.Left);
+        }
         float scale = 1;
         bool unitless = false;
         if (s.EndsWith("px")) s = s[..^2];
+        else if (s.EndsWith("rlh")) { result.Unit = Unit.Rem; scale = 1.2f; s = s[..^3]; }
+        else if (s.EndsWith("lh")) { result.Unit = Unit.Em; scale = 1.2f; s = s[..^2]; }
+        else if (s.EndsWith("cap")) { result.Unit = Unit.Em; scale = .7f; s = s[..^3]; }
         else if (s.EndsWith("rem")) { result.Unit = Unit.Rem; s = s[..^3]; }
         else if (s.EndsWith("em")) { result.Unit = Unit.Em; s = s[..^2]; }
         else if (s.EndsWith("pt")) { scale = 96f / 72; s = s[..^2]; }
@@ -1318,7 +1363,11 @@ internal sealed partial class CssCascade
             var token = s[range].Trim();
             if (token is "opacity") mask = (int)mask | 1;
             else if (token is "transform" or "translate" or "scale" or "rotate") mask = (int)mask | 2;
-            else if (token is "all") mask = 3;
+            else if (token is "display") mask = (int)mask | 4;
+            else if (token is "visibility") mask = (int)mask | 8;
+            else if (token is "width") mask = (int)mask | 16;
+            else if (token is "height") mask = (int)mask | 32;
+            else if (token is "all") mask = CssTransitions.All;
             else return false;
         }
         return mask != 0;
@@ -1344,6 +1393,7 @@ internal sealed partial class CssCascade
     {
         Span<float> entries = stackalloc float[128];
         entries.Clear();
+        int discrete = 0;
         int length = 1;
         if (wide == Unit.Px)
         {
@@ -1354,8 +1404,8 @@ internal sealed partial class CssCascade
                 var part = value[..comma].Trim();
                 if (part.IsEmpty) return;
                 int times = 0;
-                bool hasCurve = false, property = false;
-                float d = 0, wait = 0, timing = 0, properties = 3;
+                bool hasCurve = false, property = false, behavior = false;
+                float d = 0, wait = 0, timing = 0, properties = CssTransitions.All;
                 while (!part.IsEmpty)
                 {
                     int end = FindTopLevel(part, Whitespace);
@@ -1367,6 +1417,11 @@ internal sealed partial class CssCascade
                         if (++times > 2 || times == 1 && negative) return;
                         if (times == 1) d = ms;
                         else wait = negative ? -ms : ms;
+                    }
+                    else if (!behavior && token is "normal" or "allow-discrete")
+                    {
+                        behavior = true;
+                        if (token is "allow-discrete") discrete |= 1 << count;
                     }
                     else if (!property && TransitionProperties(token, out float flags))
                     {
@@ -1391,6 +1446,9 @@ internal sealed partial class CssCascade
         Put(block, Property.TransitionDuration, rank, TransitionValue(entries.Slice(32, length), wide, owner));
         Put(block, Property.TransitionDelay, rank, TransitionValue(entries.Slice(64, length), wide, owner));
         Put(block, Property.TransitionTiming, rank, TransitionValue(entries.Slice(96, length), wide, owner));
+        if (wide != Unit.Px || discrete == 0) Put(block, Property.TransitionBehavior, rank, new() { Unit = wide });
+        else ParseLayoutDeclaration("transition-behavior", string.Join(", ", Enumerable.Range(0, length)
+            .Select(i => (discrete & (1 << i)) != 0 ? "allow-discrete" : "normal")), rank, block, owner);
     }
 
     private static Declaration TransitionValue(ReadOnlySpan<float> entries, Unit unit, CssCascade? owner)
@@ -1583,16 +1641,27 @@ internal sealed partial class CssCascade
         return true;
     }
 
-    private static bool TryColor(ReadOnlySpan<char> s, out Color color, int depth = 0, Color? current = null)
+    private static bool TryColor(ReadOnlySpan<char> s, out Color color, int depth = 0, Color? current = null, bool dark = false)
     {
         color = default;
         if (depth > 12) return false;
+        if (s.StartsWith("light-dark(") && s.EndsWith(")"))
+        {
+            var pair = s[11..^1];
+            int split = FindTopLevel(pair, ",");
+            if (split == pair.Length || !TryColor(pair[..split].Trim(), out var light, depth + 1, current, dark) ||
+                !TryColor(pair[(split + 1)..].Trim(), out var night, depth + 1, current, dark)) return false;
+            color = dark ? night : light;
+            return true;
+        }
+        if (s.StartsWith("oklch(from ") || s.StartsWith("oklab(from ") || s.StartsWith("rgb(from "))
+            return RelativeColor(s, depth, current, dark, out color);
         if (s.StartsWith("oklab(") || s.StartsWith("oklch(") || s.StartsWith("lab(") || s.StartsWith("lch("))
             return LabColor(s, out color);
         if (s.StartsWith("hwb(")) return HwbColor(s, out color);
         if (s.StartsWith("color(")) return ColorFunction(s, out color);
         if (s is "currentcolor" && current.HasValue) { color = current.Value; return true; }
-        if (s.StartsWith("color-mix(")) return MixColors(s, depth, out color, current);
+        if (s.StartsWith("color-mix(")) return MixColors(s, depth, out color, current, dark);
         if (s is "transparent") return true;
         if (s.StartsWith("#")) return Color.TryParse(s, out color);
         if ((s.StartsWith("rgb(") || s.StartsWith("rgba(")) && s.EndsWith(")"))

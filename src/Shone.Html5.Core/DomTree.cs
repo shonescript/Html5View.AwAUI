@@ -33,6 +33,15 @@ internal sealed partial class DomTree
     private readonly Dictionary<string, int> _ids = new(StringComparer.Ordinal);
     private long _order, _attributeRevision;
     internal double QueryRevision => _order + _attributeRevision;
+    private readonly HashSet<int> _popovers = [];
+    internal bool PopoverOpen(int id) => _popovers.Contains(id);
+    internal void SetPopover(int id, bool open)
+    {
+        if (open && (!ComposedConnected(id) || Attribute(id, "popover") == null)) return;
+        if (!(open ? _popovers.Add(id) : _popovers.Remove(id))) return;
+        _attributeRevision++;
+        Changed?.Invoke(id, DomChange.Attribute, "popover");
+    }
     // Only parents with a materialized live collection need a version. Descendant
     // edits must not invalidate a list of otherwise unchanged direct children.
     private Dictionary<int, long>? _childVersions;
@@ -82,6 +91,7 @@ internal sealed partial class DomTree
     internal bool HasSvgAnimations { get; private set; }
     internal IReadOnlyList<ParserScript> Scripts { get; private set; } = [];
     internal List<string>? InlineImportMaps { get; set; }
+    internal List<int>? SpeculationRules { get; set; }
     internal string StyleText { get; private set; } = string.Empty;
 
     private ref Node At(int id) => ref _pages[id >> PageBits][id & (PageSize - 1)];
@@ -225,6 +235,7 @@ internal sealed partial class DomTree
         node.Attributes = attributes.Length == 0 ? null : attributes;
         _attributeRevision++;
         Mutations?.Attribute(id, name, previous, attributeNamespace);
+        if (node.Tag == "input" && name == "type" && attributeNamespace == null) ChangeInputType(id, previous);
         if (node.Tag == "iframe" && name is "src" or "srcdoc" or "sandbox") RetireFrame(id);
         if (!node.Connected && !node.Svg && (node.Tag == "img" && name is "src" or "srcset" or "sizes" ||
             node.Tag == "video" && name == "poster" || node.Tag == "canvas" && name is "width" or "height"))
@@ -253,6 +264,7 @@ internal sealed partial class DomTree
                 JoinGroup(id, opening: false);
             }
         }
+        if (name == "popover" && value == null) _popovers.Remove(id);
         Changed?.Invoke(id, DomChange.Attribute, name);
     }
 
@@ -514,6 +526,7 @@ internal sealed partial class DomTree
             current.Depth += delta;
             if (current.Connected == connected) continue;
             current.Connected = connected;
+            if (!connected) _popovers.Remove(i);
             if (current.Tag == "link" && !current.Svg) ResetStyleLink(i);
             if (current.Tag == "iframe" && !connected) RetireFrame(i);
             if (Scripting) TrackNamedElement(i, connected);

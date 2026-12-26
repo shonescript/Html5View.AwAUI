@@ -144,6 +144,9 @@ public sealed partial class HtmlDocument : IDisposable
 
     internal void Detach()
     {
+        ReleaseInputPicker(true);
+        _layout?.EndViewTransition();
+        ReleaseScreen();
         _navigation = null;
         _nextHtml = null;
         ReleaseEmbedded();
@@ -201,7 +204,7 @@ public sealed partial class HtmlDocument : IDisposable
             }
             else if (_layout.Viewport != viewport || _layout.Dpr != devicePixelRatio)
                 _layout.Resize(viewport,devicePixelRatio);
-            _layout.SetMediaPreferences(_frameParent._reducedMotion, _frameParent._darkScheme);
+            _layout.SetMediaPreferences(_frameParent._reducedMotion, _frameParent._darkScheme, _frameParent._forcedColors);
             _layout.Ensure();
             return;
         }
@@ -211,7 +214,7 @@ public sealed partial class HtmlDocument : IDisposable
             {
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 _layout.Resize(viewport, devicePixelRatio);
-                _layout.SetMediaPreferences(_reducedMotion, _darkScheme);
+                _layout.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
                 ResizeImages();
                 Request();
                 RunScriptTurn("resize", static (script, page) =>
@@ -247,7 +250,7 @@ public sealed partial class HtmlDocument : IDisposable
                 FrameLayout = _trusted ? BlankLayout : null,
                 Published = _canvas.Published
             };
-            _layout.SetMediaPreferences(_reducedMotion, _darkScheme);
+            _layout.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
             _dom.ImageDisconnected += DisconnectImage;
             _dom.Changed += OnChange;
             _dom.FormValueChanged += OnFormValueChanged;
@@ -255,6 +258,7 @@ public sealed partial class HtmlDocument : IDisposable
             Tree.Scrolled += OnScroll;
             Tree.FocusChanged += OnFocusChanged;
             _dom.ResourceConnected += InitializeResource;
+            if (_trusted) _dom.Attached += QueueHint;
             for (int i = 1; i < _dom.Count; i++)
                 if (_dom.Connected(i) && _dom.Tag(i) is "canvas" or "img" or "video") InitializeResource(i);
             _dom.StyleLinkChanged += ChangeStyleLink;
@@ -264,12 +268,19 @@ public sealed partial class HtmlDocument : IDisposable
                 _script = new PageScript(_dom, Tree.Geometry, _canvas, Request, RequestTask, Tree.Media, Tree,
                     Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength,
                     CancelHostRequest, RequestNavigation, Channels, BrowserEnvironment, MaximumTimers, RequestPicker, _inlineModules,
-                    () => _webGlRequested = true, _dom.InlineImportMaps);
+                    () => _webGlRequested = true, _dom.InlineImportMaps, writeHistory: WriteHistory, traverseHistory: TraverseHistory,
+                    documentWindow: OpenPictureDocument);
                 _script.OnError = (source, error) =>
                 {
                     ReportScriptError(source, error);
                 };
                 _dom.DisclosureChanged += _script.QueueToggle;
+                if (_channels?.Media != null)
+                {
+                    _dom.Attached += MediaAttached;
+                    for (int i = 1; i < _dom.Count; i++)
+                        if (_dom.Tag(i) is "video" or "audio") _script.QueueMedia(i);
+                }
                 CollectStyleLinks();
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 RunParserScripts();
@@ -282,6 +293,7 @@ public sealed partial class HtmlDocument : IDisposable
                     for (int i = 0; i < _dom.Scripts.Count; i++) _dom.ContinueAfterScript();
                 CollectStyleLinks();
             }
+            DeliverResourceHints();
             SendStyleRequests();
             SendImageRequests();
             SampleSvg();
@@ -292,6 +304,7 @@ public sealed partial class HtmlDocument : IDisposable
             SendImageRequests();
             UpdateEmbedded(_embeddedText);
             _canvas.Commit();
+            Tree.CommitViewTransition(PageTime);
             CollectImages();
             _parserNetworkArmed = true;
             QueueParserLifecycle();
@@ -305,6 +318,8 @@ public sealed partial class HtmlDocument : IDisposable
             if (_dom.Tag(id) == "link" && !_dom.IsSvg(id) && _dom.Connected(id)) ChangeStyleLink(id);
     }
 
+    private void MediaAttached(int id) => _script?.QueueMedia(id);
+
     private void InitializeResource(int id)
     {
         if (_dom.IsSvg(id)) return;
@@ -314,7 +329,13 @@ public sealed partial class HtmlDocument : IDisposable
 
     private void OnChange(int id, DomChange change, string? name)
     {
+        if (_pickerRequest is { } picker && (change == DomChange.Children || id == picker.Control || name == "disabled") &&
+            !IsInputPickerCurrent(picker)) ReleaseInputPicker(true);
         ChildChanged(id,change,name);
+        if (_channels?.Media != null && (name is "src" or "preload" or "autoplay" or "controls" or "loop" or "muted" ||
+            change == DomChange.Children && _dom.Tag(id) is "video" or "audio")) _script?.QueueMedia(id);
+        if (ResourceHintRequested != null)
+            QueueHint(change == DomChange.Text ? _dom.Parent(id) : id);
         if (change == DomChange.Attribute && name == "src" && _dom.Tag(id) == "script")
             ParserScriptSourceChanged(id);
         if(_allowStyleResources && name=="href" && _dom.Tag(id)=="base")Tree.BackgroundsChanged=true;
@@ -431,6 +452,11 @@ public sealed partial class HtmlDocument : IDisposable
         if (!Initialized) return;
         int hit = Tree.HitTest(local);
         if (hit > 0 && _dom.CanDisable(hit) && _dom.Disabled(hit)) return;
+        if (_frameParent?._pictureDocument == this && hit > 0 && _dom.DocumentOwner(hit) == _frameRoot)
+        {
+            _frameParent._script?.DispatchPointer("click", hit, pointer);
+            return;
+        }
         UpdateTime(_clock?.Invoke() ?? PageTime);
         bool focusAllowed = !_cancelledMouseDown;
         _cancelledMouseDown = false;
@@ -501,6 +527,7 @@ public sealed partial class HtmlDocument : IDisposable
             return;
         }
         ApplyMediaPreferences();
+        DeliverResourceHints();
         if (_parserNetworkArmed) ResumeParserScriptRequest();
         SendImageRequests();
         DrainHostCompletions();
@@ -534,6 +561,7 @@ public sealed partial class HtmlDocument : IDisposable
                 Request();
             }
             _canvas!.Commit();
+            Tree.CommitViewTransition(PageTime);
             CollectImages();
             _frames++;
             _pending = _queuedDuringCommit;
@@ -554,6 +582,8 @@ public sealed partial class HtmlDocument : IDisposable
         _disposed = true;
         Detach();
         CookieWriteRequested = null;
+        InputPickerOpening = null;
+        InputPickerRequested = null;
         DisposeParserScripts();
         if (_frameRoot != 0)
         {
@@ -568,6 +598,11 @@ public sealed partial class HtmlDocument : IDisposable
         _documentText?.ClearCaches();
         _dom.Changed -= OnChange;
         _dom.ResourceConnected -= InitializeResource;
+        _dom.Attached -= QueueHint;
+        _dom.Attached -= MediaAttached;
+        ResourceHintRequested = null;
+        _pendingHints.Clear();
+        _sentHints.Clear();
         _dom.ImageDisconnected -= DisconnectImage;
         _dom.StyleLinkChanged -= ChangeStyleLink;
         _dom.ScopeSheetsChanged -= ChildSheetChanged;

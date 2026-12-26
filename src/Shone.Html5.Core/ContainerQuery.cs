@@ -2,13 +2,59 @@ using System.Globalization;
 
 namespace Shone.Html5;
 
-internal sealed record ContainerQuery(string? Name, float Minimum, float Maximum)
+[Flags]
+internal enum ScrollState
+{
+    None = 0, Left = 1, Right = 2, Top = 4, Bottom = 8, StuckTop = 16, StuckBottom = 32,
+    StuckLeft = 64, StuckRight = 128, SnappedX = 256, SnappedY = 512
+}
+
+internal sealed record ContainerQuery(string? Name, float Minimum, float Maximum,
+    ScrollState State = ScrollState.None, bool Negate = false)
 {
     internal static ContainerQuery? Parse(ReadOnlySpan<char> text)
     {
         int first = text.IndexOf('(');
         if (first < 0) return null;
         string name = text[..first].Trim().ToString();
+        if (name.EndsWith("scroll-state", StringComparison.OrdinalIgnoreCase))
+        {
+            if (first < 12 || text[first - 1] != 'e' && text[first - 1] != 'E' ||
+                name.Length > 12 && !char.IsWhiteSpace(name[^13]) || !text.EndsWith(")")) return null;
+            name = name[..^12].TrimEnd();
+            var expression = text[(first + 1)..^1].Trim().ToString().ToLowerInvariant().AsSpan();
+            int colon = expression.IndexOf(':');
+            var feature = colon < 0 ? expression : expression[..colon].TrimEnd();
+            var direction = colon < 0 ? "" : expression[(colon + 1)..].TrimStart().ToString();
+            bool negate = direction == "none";
+            var state = feature switch
+            {
+                "scrollable" => direction switch
+                {
+                    "top" or "block-start" => ScrollState.Top, "bottom" or "block-end" => ScrollState.Bottom,
+                    "left" or "inline-start" => ScrollState.Left, "right" or "inline-end" => ScrollState.Right,
+                    "x" or "inline" => ScrollState.Left | ScrollState.Right,
+                    "y" or "block" => ScrollState.Top | ScrollState.Bottom,
+                    "none" or "" => ScrollState.Left | ScrollState.Right | ScrollState.Top | ScrollState.Bottom,
+                    _ => ScrollState.None
+                },
+                "stuck" => direction switch
+                {
+                    "top" or "block-start" => ScrollState.StuckTop, "bottom" or "block-end" => ScrollState.StuckBottom,
+                    "left" or "inline-start" => ScrollState.StuckLeft, "right" or "inline-end" => ScrollState.StuckRight,
+                    "none" or "" => ScrollState.StuckTop | ScrollState.StuckBottom | ScrollState.StuckLeft | ScrollState.StuckRight,
+                    _ => ScrollState.None
+                },
+                "snapped" => direction switch
+                {
+                    "x" or "inline" => ScrollState.SnappedX, "y" or "block" => ScrollState.SnappedY,
+                    "both" or "none" or "" => ScrollState.SnappedX | ScrollState.SnappedY, _ => ScrollState.None
+                },
+                _ => ScrollState.None
+            };
+            if (state == ScrollState.None || colon >= 0 && direction == "") return null;
+            return new(name.Length == 0 ? null : name, 0, 0, state, negate);
+        }
         text = text[first..];
         float min = 0, max = float.PositiveInfinity;
         while (true)

@@ -185,7 +185,7 @@ internal sealed partial class PageScript
           Document.prototype.importNode=function(input,deep=false){
             if(input instanceof Attr)return copyAttribute(input,this);
             if(input instanceof Document||input instanceof ShadowRoot)throw new DOMException('Cannot import root','NotSupportedError');
-            return ownedNode(this,host.clone(idOf(input),!!deep));
+            return cloneInto(this,input,deep);
           };
           Document.prototype.adoptNode=function(input){
             if(input instanceof Attr){

@@ -84,6 +84,7 @@ internal sealed partial class PageScript
               fileMetadata.set(this,{name,lastModified:Math.trunc(modified)});
             }
             get name(){const info=fileMetadata.get(this);if(!info)throw new TypeError('Illegal File receiver');return info.name}
+            get webkitRelativePath(){const info=fileMetadata.get(this);if(!info)throw new TypeError('Illegal File receiver');return info.relativePath??''}
             get lastModified(){const info=fileMetadata.get(this);if(!info)throw new TypeError('Illegal File receiver');return info.lastModified}
             get [Symbol.toStringTag](){return 'File'}
           }
@@ -269,9 +270,11 @@ internal sealed partial class PageScript
               for(const [name,value] of formEntries(form,submitter))this.append(name,value);
             }
             #store(name,value,filename,replace) {
-              if (filename !== undefined) throw new TypeError('File names are not supported');
+              if (filename !== undefined&&!blobData.has(value)) throw new TypeError('Expected a Blob');
               name=semanticString(name);
-              const stored=blobData.has(value)?value:semanticString(value);
+              const stored=blobData.has(value)?
+                (value instanceof File&&filename===undefined?value:new File([value],filename===undefined?'blob':filename,{type:value.type})):
+                semanticString(value);
               const first=replace?this.#entries.findIndex(e=>e[0]===name):-1;
               if (first<0&&this.#entries.length >= 128 || capabilityBudget.formEntries >= 4096) throw new RangeError('FormData entry limit exceeded');
               reserveBytes(byteLength(name) + (typeof stored === 'string' ? byteLength(stored) : asBlob(stored).size));

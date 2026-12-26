@@ -79,15 +79,17 @@ internal sealed partial class LayoutTree
     internal float ScrollX { get; private set; }
     internal float ScrollY { get; private set; }
     internal float ContentHeight => _boxes[_documentRoot].Local.Height;
+    // Diagnostic stopwatch ticks for tools; never used for behavior.
+    internal long StyleTicks, LayoutTicks, RevealTicks;
     internal DocumentMetrics Metrics(long frames) => new(_styles, _layouts, _paragraphs, _barriers, _paints, _visited, _batches, frames);
     internal Size Viewport => _viewport;
     internal float Dpr { get; private set; }
-    private bool _reducedMotion, _darkScheme;
-    internal MediaViewport Media => new(_viewport.Width, _viewport.Height, Dpr, _reducedMotion, _darkScheme);
-    internal bool SetMediaPreferences(bool reducedMotion, bool darkScheme)
+    private bool _reducedMotion, _darkScheme, _forcedColors;
+    internal MediaViewport Media => new(_viewport.Width, _viewport.Height, Dpr, _reducedMotion, _darkScheme, _forcedColors);
+    internal bool SetMediaPreferences(bool reducedMotion, bool darkScheme, bool forcedColors = false)
     {
-        if ((_reducedMotion, _darkScheme) == (reducedMotion, darkScheme)) return false;
-        (_reducedMotion, _darkScheme) = (reducedMotion, darkScheme);
+        if ((_reducedMotion, _darkScheme, _forcedColors) == (reducedMotion, darkScheme, forcedColors)) return false;
+        (_reducedMotion, _darkScheme, _forcedColors) = (reducedMotion, darkScheme, forcedColors);
         Resize(_viewport, Dpr);
         return true;
     }
@@ -110,7 +112,7 @@ internal sealed partial class LayoutTree
         _viewport = viewport;
         Dpr = dpr;
         _boxes = new(dom.Count, documentRoot != 0);
-        _css = new(dom, ContainerStyleAt, documentRoot == 0 ? null : dom.ShadowStyles(documentRoot));
+        _css = new(dom, ContainerStyleAt, documentRoot == 0 ? null : dom.ShadowStyles(documentRoot)) { GetScrollState = QueryScrollState };
         _css.UpdateMedia(Media);
         // The owning frame forwards only mutations in its own document.
         // Never subscribe a secondary viewport to the whole arena.
@@ -273,6 +275,7 @@ internal sealed partial class LayoutTree
                     if (!_dom.ComposedConnected(_modals[i])) _modals.RemoveAt(i);
         }
         if (_focus > 0 && (kind == DomChange.Children && !_dom.ComposedConnected(_focus) ||
+            name == "inert" && _dom.Attribute(id, "inert") != null && _dom.FlatContains(id, _focus) ||
             name is "type" or "disabled" or "tabindex" or "href" or "controls" && !Focusable(_focus)))
         {
             int previous = _focus;
@@ -486,7 +489,8 @@ internal sealed partial class LayoutTree
     {
         if (!_scopes.TryGetValue(root, out var scope))
         {
-            _scopes[root] = scope = new(_dom, ContainerStyleAt, _dom.ShadowStyles(root), _dom.ShadowHost(root));
+            _scopes[root] = scope = new(_dom, ContainerStyleAt, _dom.ShadowStyles(root), _dom.ShadowHost(root))
+                { GetScrollState = QueryScrollState };
             scope.UpdateMedia(Media);
         }
         return scope;
@@ -509,6 +513,12 @@ internal sealed partial class LayoutTree
             ? cascadeForNode.StartingStyle(id, parent >= 0 ? _boxes[parent].Style : new BoxStyle()) : before;
         after = TransitionStyle(id, source, after, entering && source.Display != BoxDisplay.None);
         after = ApplyWebEffect(id, after);
+        if (after.Fixed && !_dom.PopoverOpen(id)) after = LocalizeFixed(after, parent);
+        if (after.Options?.Get("anchor-name") is not (null or "none"))
+        {
+            if (_anchorCandidates.Count < 4096) _anchorCandidates.Add(id);
+        }
+        else _anchorCandidates.Remove(id);
         _usesFilters |= after.Filter != null || after.BackdropFilter != null;
         UsesBackdrop |= after.BackdropFilter != null;
         descend |= variablesChanged;
@@ -529,7 +539,23 @@ internal sealed partial class LayoutTree
             after = after with { PaddingTop = after.PaddingTop + after.LineHeight };
             _hasDeferred = _refreshVisible = true;
         }
-        bool gridChild = parent >= 0 && (IsGrid(_boxes[parent].Style.Display) || IsFlex(_boxes[parent].Style.Display));
+        if (after.Display == BoxDisplay.Contents)
+        {
+            if (id == _html) after = after with { Display = BoxDisplay.Block };
+            else if (_dom.Tag(id) is "canvas" or "img" or "video" or "iframe" or "input" or "textarea" or "select")
+                after = after with { Display = BoxDisplay.None };
+            else
+            {
+                _hasContents = true;
+                box.Local = Rect.Empty;
+                box.Measured = false;
+                box.Flow = null;
+            }
+        }
+        int formattingParent = parent;
+        while (formattingParent >= 0 && _boxes[formattingParent].Style.Display == BoxDisplay.Contents)
+            formattingParent = _dom.FlatParent(formattingParent);
+        bool gridChild = formattingParent >= 0 && (IsGrid(_boxes[formattingParent].Style.Display) || IsFlex(_boxes[formattingParent].Style.Display));
         if (_all) box.Complex = box.AbsolutePath = box.FloatPath = false;
         var position = Position(after);
         bool floating = !gridChild && Floating(after);
@@ -539,7 +565,7 @@ internal sealed partial class LayoutTree
         if (_dom.Tag(parent) == "details" && _dom.Attribute(parent, "open") == null && !_dom.IsPrimarySummary(id))
             after = after with { Display = BoxDisplay.None };
         if (parent >= 0 && (floating || position is BoxPosition.Relative or BoxPosition.Sticky or BoxPosition.Absolute))
-            MarkFlow(parent, position);
+            MarkFlow(parent, position, after.Flow?.FixedOwner ?? -1);
         if (floating)
         {
             // Make ordinary ancestors participate in the same float context.
@@ -616,7 +642,9 @@ internal sealed partial class LayoutTree
             }
             else ChangedPixels(id);
         }
-        bool reanchor = !_all && (Position(before) != position || PositionedContainer(before) != PositionedContainer(after)) && box.AbsolutePath;
+        bool reanchor = !_all && ((Position(before) != position || PositionedContainer(before) != PositionedContainer(after)) && box.AbsolutePath ||
+            FixedContainer(before) != FixedContainer(after));
+        descend |= before.Options?.Get("direction") != after.Options?.Get("direction");
         descend |= _css.UsesContainers && (before.ContainerName != after.ContainerName ||
             before.ContainerInline != after.ContainerInline || before.WidthSize != after.WidthSize ||
             before.PaddingLeft != after.PaddingLeft || before.PaddingRight != after.PaddingRight ||
@@ -634,6 +662,8 @@ internal sealed partial class LayoutTree
             before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.FontWeight != after.FontWeight || before.FontList != after.FontList ||
             before.LetterSpacing != after.LetterSpacing || before.WordSpacing != after.WordSpacing ||
             before.WordBreak != after.WordBreak || before.OverflowWrap != after.OverflowWrap || before.TextIndent != after.TextIndent ||
+            !Equals(before.Visual, after.Visual) || !Equals(before.Options, after.Options) ||
+            before.Inert != after.Inert || before.ContainerScroll != after.ContainerScroll ||
             before.VerticalOffset != after.VerticalOffset || before.Resize != after.Resize ||
             before.FontStyle != after.FontStyle || before.Family != after.Family || before.WhiteSpace != after.WhiteSpace || before.Marker != after.Marker ||
             before.Align != after.Align || before.Vertical != after.Vertical || before.CaptionBelow != after.CaptionBelow ||
@@ -672,25 +702,35 @@ internal sealed partial class LayoutTree
             if (_newSheet)
             {
                 if (_documentRoot == 0) _dom.CollectStyleSheets();
-                _css = new(_dom, ContainerStyleAt, _documentRoot == 0 ? null : _dom.ShadowStyles(_documentRoot));
+                _scrollQueries?.Clear();
+                _css = new(_dom, ContainerStyleAt, _documentRoot == 0 ? null : _dom.ShadowStyles(_documentRoot))
+                    { GetScrollState = QueryScrollState };
                 _css.UpdateMedia(Media);
                 _newSheet = false;
             }
             RefreshFontSelection();
             _fixed.Clear();
+            _anchorCandidates.Clear();
             _usesFilters = false;
             UsesBackdrop = false;
             _refreshVisible = true;
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             Resolve(_documentRoot, true);
+            long resolved = System.Diagnostics.Stopwatch.GetTimestamp();
+            StyleTicks += resolved - started;
             Measure(_documentRoot, _viewport.Width, _viewport.Height);
+            LayoutTicks += System.Diagnostics.Stopwatch.GetTimestamp() - resolved;
             _all = false;
             _hasResolved = true;
             _fullDamage = true;
         }
         else
         {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             foreach (int id in _style)
                 if (_documentRoot == 0 ? _dom.ComposedConnected(id) : InViewportTree(id)) Resolve(id, _subtrees.Contains(id));
+            long resolved = System.Diagnostics.Stopwatch.GetTimestamp();
+            StyleTicks += resolved - started;
             foreach (int id in _layout)
             {
                 ref var box = ref _boxes[id];
@@ -705,11 +745,17 @@ internal sealed partial class LayoutTree
                     PropagateHeight(id);
                 }
             }
+            LayoutTicks += System.Diagnostics.Stopwatch.GetTimestamp() - resolved;
         }
         _style.Clear();
         _subtrees.Clear();
         _layout.Clear();
-        if (_fixed.Count > 0 || _fixedPaint.Count > 0) OrderFixed();
+        if (_fixed.Count > 0 || _fixedPaint.Count > 0)
+        {
+            OrderFixed();
+            foreach (int id in _fixedPaint)
+                if (_boxes[id].Style.Options?.AnchorDependent == true && FixedVisible(id)) MeasureFixed(id);
+        }
         float previousX = ScrollX, previousY = ScrollY;
         _horizontalExtent = null;
         if (ScrollX > 0) ScrollX = ClampX(ScrollX);
@@ -717,6 +763,7 @@ internal sealed partial class LayoutTree
         if (previousY != ScrollY || previousX != ScrollX) { _fullDamage = _refreshVisible = true; Scrolled?.Invoke(0); }
         if (_scrolled is { Count: > 0 }) ClampScrolled();
         if (_refreshVisible) RevealViewport();
+        RefreshScrollQueries();
     }
 
     internal void Recalculate()
@@ -765,16 +812,24 @@ internal sealed partial class LayoutTree
 
     internal void Scroll(float y) => Scroll(ScrollX, y);
 
-    internal void Scroll(float x, float y)
+    internal void Scroll(float x, float y, bool snap = true, bool directional = false)
     {
         Ensure(true);
         float left = ClampX(x);
         float next = Math.Clamp(float.IsFinite(y) ? y : 0, 0, Math.Max(0, ContentHeight - _viewport.Height));
         if (next == ScrollY && left == ScrollX) return;
+        if (snap && _html > 0 && _boxes[_html].Style.Options?.Get("scroll-snap-type") is { } type and not "none")
+        {
+            var snapped = SnapPoint(_html, new Point(ScrollX, ScrollY), new Point(left, next), type, directional);
+            left = ClampX(snapped.X);
+            next = Math.Clamp(snapped.Y, 0, Math.Max(0, ContentHeight - _viewport.Height));
+            if (next == ScrollY && left == ScrollX) return;
+        }
         ScrollX = left;
         ScrollY = next;
         _fullDamage = true;
         RevealViewport();
+        RefreshScrollQueries();
         Scrolled?.Invoke(0);
     }
 
@@ -857,7 +912,7 @@ internal sealed partial class LayoutTree
             s.Display is not (BoxDisplay.Block or BoxDisplay.FlowRoot) ||
             s.HeightSize.Unit != SizeUnit.Fraction && s.MinHeightSize.Unit != SizeUnit.Fraction && s.MaxHeightSize.Unit != SizeUnit.Fraction ||
             Position(s) is BoxPosition.Absolute or BoxPosition.Fixed || Floating(s) || s.Flow?.Columns == true ||
-            _dom.Tag(id) is "canvas" or "img" or "svg" or "iframe" or "video" or "audio" or "input" or "textarea" or "select" or "progress")
+            _dom.Tag(id) is "canvas" or "img" or "svg" or "iframe" or "video" or "audio" or "input" or "textarea" or "select" or "progress" or "meter")
             return false;
         ref readonly var parent = ref _boxes[box.Owner];
         return parent.GridConstraint == GridConstraint.None && parent.Style.Display is BoxDisplay.Block or BoxDisplay.FlowRoot &&
@@ -888,11 +943,12 @@ internal sealed partial class LayoutTree
     }
 
     private void Measure(int id, float available, float availableHeight, GridConstraint constraint = GridConstraint.None,
-        TextLayout? shaped = null, float? containingWidth = null, Exclusions? exclusions = null, float blockTop = 0)
+        TextLayout? shaped = null, float? containingWidth = null, Exclusions? exclusions = null, float blockTop = 0,
+        GridStyle? subgrid = null)
     {
         ref var box = ref _boxes[id];
         bool indefinite = IndefiniteBlockBasis(id, box, constraint);
-        if (exclusions == null && !_all && box.Measured && !box.Dirty && !box.Wrapped && box.Available == available && box.AvailableHeight == availableHeight &&
+        if (subgrid == null && exclusions == null && !_all && box.Measured && !box.Dirty && !box.Wrapped && box.Available == available && box.AvailableHeight == availableHeight &&
             box.GridConstraint == constraint && box.IndefiniteHeightBasis == indefinite && (containingWidth == null || containingWidth == available)) return;
         box.IndefiniteHeightBasis = indefinite;
         box.GridConstraint = constraint;
@@ -909,7 +965,7 @@ internal sealed partial class LayoutTree
         if (constraint is GridConstraint.FlexWidth or GridConstraint.FlexSize or GridConstraint.FlexNatural)
             width = Math.Max(0, available - (s.BorderBox ? 0 : px));
         else if (s.WidthSize.Unit is SizeUnit.FitContent or SizeUnit.MinContent or SizeUnit.MaxContent &&
-            _dom.Tag(id) is not ("canvas" or "img" or "svg" or "iframe" or "video" or "audio" or "input" or "textarea" or "select" or "progress"))
+            _dom.Tag(id) is not ("canvas" or "img" or "svg" or "iframe" or "video" or "audio" or "input" or "textarea" or "select" or "progress" or "meter"))
         {
             var (min, max) = IntrinsicChildren(id);
             width = IntrinsicWidth(s.WidthSize.Unit, min, max, available - px - s.MarginLeft - s.MarginRight) + (s.BorderBox ? px : 0);
@@ -928,7 +984,7 @@ internal sealed partial class LayoutTree
         box.Wrapped = exclusions != null;
         string tag = _dom.Tag(id);
         bool replaced = tag is "canvas" or "img" or "svg" or "iframe" or "video" or "audio";
-        bool formControl = tag is "input" or "textarea" or "select" or "progress";
+        bool formControl = tag is "input" or "textarea" or "select" or "progress" or "meter";
         if (s.AspectRatio > 0 && height == null && width.HasValue && !replaced && !formControl &&
             constraint is GridConstraint.None or GridConstraint.Area or GridConstraint.FlexWidth)
         {
@@ -973,6 +1029,18 @@ internal sealed partial class LayoutTree
         if (constraint == GridConstraint.None && (s.AutoMargins & AutoMargin.Left) != 0 && !Floating(s) && Position(s) is not (BoxPosition.Fixed or BoxPosition.Absolute))
             left = Math.Max(0, available - inner - px - s.MarginRight) / ((s.AutoMargins & AutoMargin.Right) != 0 ? 2 : 1);
         box.DeferredExtent = 0;
+        if (s.Ruby && _flowDepth < 32)
+        {
+            _flowDepth++;
+            try
+            {
+                var size = MeasureRuby(id, childHeight);
+                box.Local = new Rect(left, s.MarginTop, (width.HasValue ? inner : size.Width) + px,
+                    (height.HasValue ? childHeight : size.Height) + py);
+            }
+            finally { _flowDepth--; }
+            return;
+        }
         if (formControl)
         {
             box.Flow = null;
@@ -985,7 +1053,7 @@ internal sealed partial class LayoutTree
         {
             float content = IsFlex(s.Display)
                 ? MeasureFlex(id, ref inner, height.HasValue ? childHeight : null, availableHeight)
-                : MeasureGrid(id, ref inner, height.HasValue ? childHeight : null, availableHeight);
+                : MeasureGrid(id, ref inner, height.HasValue ? childHeight : null, availableHeight, subgrid);
             box.Local = new Rect(left, s.MarginTop,
                 inner + px, height.HasValue ? childHeight + py : UsedHeight(s, content, availableHeight));
             return;
@@ -1012,7 +1080,7 @@ internal sealed partial class LayoutTree
             shaped.Layout(inner);
             var flow = box.Flow ??= new FlowIndex();
             flow.Reset();
-            var paragraph = SingleText(id, leaf, 0, shaped);
+            var paragraph = SingleText(id, leaf, 0, shaped, inner, childHeight);
             flow.Rows.Add(new() { Node = leaf, Inline = paragraph, Height = paragraph.Height });
             flow.Seal();
         }
@@ -1036,8 +1104,16 @@ internal sealed partial class LayoutTree
 
     private void RevealViewport()
     {
+        SampleTimelines();
         _refreshVisible = false;
         if (!_hasDeferred) return;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { RevealViewportCore(); }
+        finally { RevealTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started; }
+    }
+
+    private void RevealViewportCore()
+    {
         _visibleMarkers.Clear();
         // Keep recently visible fixed-height text for reverse scrolling, but don't grow
         // the retained list to the size of the document as the user scrolls to the end.
@@ -1111,10 +1187,10 @@ internal sealed partial class LayoutTree
         bool ordered = _dom.Tag(id) == "ol";
         bool reversed = ordered && _dom.Attribute(id, "reversed") != null;
         int ordinal = ordered ? FirstOrdinal(id, reversed) : 1;
-        for (int child = _dom.FlatFirst(id); child >= 0;)
+        for (int child = NextFormattingItem(id, -1, false); child >= 0;)
         {
             ref var b = ref _boxes[child];
-            var next = _dom.FlatNext(child);
+            var next = NextFormattingItem(id, child, false);
             if (b.Style.Display == BoxDisplay.None) { child = next; continue; }
             b.Owner = id;
             b.Slot = flow.Rows.Count;
@@ -1142,7 +1218,7 @@ internal sealed partial class LayoutTree
                 // Comments, scripts and display:none do not interrupt an inline formatting context.
                 while (end >= 0 && (_boxes[end].Style.Display == BoxDisplay.None ||
                     (!_boxes[end].Style.Fixed && _boxes[end].Style.Display < BoxDisplay.Block)))
-                    end = _dom.FlatNext(end);
+                    end = NextFormattingItem(id, end, false);
                 var paragraph = BuildInline(id, child, end, width, height, flow.Rows.Count);
                 if (paragraph != null) flow.Rows.Add(new() { Node = child, Height = paragraph.Height, Inline = paragraph });
                 next = end;
@@ -1156,22 +1232,47 @@ internal sealed partial class LayoutTree
     private static readonly string[] Arial = ["Arial"], Georgia = ["Georgia"], Tahoma = ["Tahoma"],
         TimesNewRoman = ["Times New Roman"], Verdana = ["Verdana"], CourierNew = ["Courier New"];
 
-    private static TextStyle Font(in BoxStyle s, float baselineShift = 0) => new()
+    private TextStyle Font(in BoxStyle s, float baselineShift = 0)
     {
-        FontSize = s.FontSize, LineHeight = LineHeight.Pixels(s.LineHeight),
-        LetterSpacing = s.LetterSpacing, WordSpacing = s.WordSpacing, BaselineShift = baselineShift,
-        FontWeight = new FontWeight(Math.Clamp(s.FontWeight, 1, 1000)), FontStyle = s.FontStyle,
-        FontFamilies = s.FontList?.Names ?? s.Family switch
+        var families = s.FontList?.Names ?? s.Family switch
         {
             GenericFamily.Monospace => Monospace, GenericFamily.Serif => Serif, GenericFamily.SansSerif => SansSerif,
             GenericFamily.System => SystemUi, GenericFamily.Arial => Arial, GenericFamily.Georgia => Georgia,
             GenericFamily.Tahoma => Tahoma, GenericFamily.TimesNewRoman => TimesNewRoman, GenericFamily.Verdana => Verdana,
             GenericFamily.CourierNew => CourierNew, _ => Array.Empty<string>()
+        };
+        var weight = new FontWeight(Math.Clamp(s.FontWeight, 1, 1000));
+        var faceStyle = s.FontStyle;
+        if (s.Visual?.Get("font-synthesis") is { } synthesis)
+        {
+            var query = new FontQuery(families.Length == 0 ? _text.DefaultFontFamilies : families, weight, faceStyle);
+            if (_text.Fonts.Match(query) is { } face)
+            {
+                if (!synthesis.Contains("weight", StringComparison.Ordinal) && weight.Value >= 600 && face.Descriptor.Weight.Value < 600)
+                    weight = face.Descriptor.Weight;
+                if (!synthesis.Contains("style", StringComparison.Ordinal) && face.Descriptor.Style == FontStyle.Normal)
+                    faceStyle = FontStyle.Normal;
+            }
         }
-    };
+        float size = s.FontSize;
+        if (s.Visual is { FontAdjust: >= 0 } visual)
+        {
+            var query = new FontQuery(families.Length == 0 ? _text.DefaultFontFamilies : families, weight, s.FontStyle);
+            var metrics = _text.Fonts.Match(query)?.Metrics ?? default;
+            float ratio = metrics.XHeight * metrics.GetScale(1);
+            size = Math.Clamp(size * visual.FontAdjust / (ratio > 0 ? ratio : .5f), .01f, 16_777_216);
+        }
+        return new()
+        {
+            FontFamilies = families, FontSize = size, LineHeight = LineHeight.Pixels(s.LineHeight),
+            LetterSpacing = s.LetterSpacing, WordSpacing = s.WordSpacing, BaselineShift = baselineShift,
+            FontWeight = weight, FontStyle = faceStyle,
+            Features = s.Visual?.Features, Variation = s.Visual?.Axes ?? default
+        };
+    }
 
     private static bool SameFont(in BoxStyle a, in BoxStyle b) => a.Family == b.Family && a.FontStyle == b.FontStyle &&
-        a.LetterSpacing == b.LetterSpacing && a.WordSpacing == b.WordSpacing &&
+        a.LetterSpacing == b.LetterSpacing && a.WordSpacing == b.WordSpacing && Equals(a.Visual, b.Visual) &&
         a.FontWeight == b.FontWeight && a.FontList == b.FontList && a.FontSize == b.FontSize && a.LineHeight == b.LineHeight;
 
     private ParagraphStyle? _lastFormat;
@@ -1187,13 +1288,19 @@ internal sealed partial class LayoutTree
         _lastStyle = style;
         return _lastFormat = new ParagraphStyle
         {
-            TextStyle = Font(style), LineHeight = LineHeight.Pixels(style.LineHeight), WhiteSpace = style.WhiteSpace, TextAlign = style.Align,
+            TextStyle = Font(style), LineHeight = LineHeight.Pixels(style.LineHeight),
+            WhiteSpace = style.Visual?.Get("text-wrap") == "nowrap" ? WhiteSpace.NoWrap : style.WhiteSpace, TextAlign = style.Align,
+            MaxLines = style.Visual?.MaxLines ?? 0, Ellipsis = style.Visual is { MaxLines: > 0 } ? "…" : null,
+            TabSize = style.Visual?.TabSize ?? 8, TabSizeIsLength = style.Visual?.LengthTabs == true,
+            HangingIndent = style.Visual?.Hanging == true, IndentEachLine = style.Visual?.EachLine == true,
+            TextWrapStyle = style.Visual?.Wrap ?? TextWrapStyle.Auto,
             WordBreak = style.WordBreak switch
             {
-                CssWordBreak.BreakAll => WordBreak.BreakAll, CssWordBreak.KeepAll => WordBreak.KeepAll, _ => WordBreak.Normal
+                CssWordBreak.BreakAll => WordBreak.BreakAll, CssWordBreak.KeepAll or CssWordBreak.AutoPhrase => WordBreak.KeepAll, _ => WordBreak.Normal
             },
             // Legacy word-break: break-word forces anywhere without changing the computed overflow-wrap.
-            OverflowWrap = style.WordBreak == CssWordBreak.BreakWord ? OverflowWrap.Anywhere : style.OverflowWrap,
+            OverflowWrap = style.WordBreak == CssWordBreak.BreakWord ? OverflowWrap.Anywhere :
+                style.OverflowWrap == OverflowWrap.Normal && style.Visual?.Get("hyphens") == "auto" ? OverflowWrap.BreakWord : style.OverflowWrap,
             TextIndent = style.TextIndent.Unit == SizeUnit.Pixels ? style.TextIndent.Value : style.TextIndent.Offset,
             TextIndentPercent = style.TextIndent.Unit == SizeUnit.Fraction ? style.TextIndent.Value : 0
         };
@@ -1213,31 +1320,33 @@ internal sealed partial class LayoutTree
     private Paragraph? BuildInline(int owner, int first, int end, float width, float height, int slot)
     {
         ref readonly var root = ref _boxes[owner].Style;
-        if (_dom.FlatNext(first) == end && _dom.Tag(first) == "#text")
+        if (_dom.FlatParent(first) == owner && NextFormattingItem(owner, first, false) == end && _dom.Tag(first) == "#text" && root.Visual is not { InitialLetter: > 1 })
         {
             string text = _dom.TextContent(first);
             if (OnlyCollapsible(text, root.WhiteSpace)) return null;
             if (_probes.TryGetValue(first, out var probe) && probe.Text == text && SameParagraph(probe.Style, root))
             {
                 probe.Layout.Layout(width);
-                return SingleText(owner, first, slot, probe.Layout);
+                return SingleText(owner, first, slot, probe.Layout, width, height);
             }
             _paragraphs++;
             var line = _text.CreateLayout(text, Formatting(root), width);
             if (text.Length <= 2048 && _probes.Count < 256) _probes[first] = new(text, root, line);
-            return SingleText(owner, first, slot, line);
+            return SingleText(owner, first, slot, line, width, height);
         }
         return BuildRuns(owner, first, end, width, height, slot);
     }
 
-    private Paragraph SingleText(int owner, int first, int slot, TextLayout line)
+    private Paragraph SingleText(int owner, int first, int slot, TextLayout line, float width = 0, float height = 0)
     {
         ref var leaf = ref _boxes[first];
         leaf.Owner = owner;
         leaf.Slot = slot;
         leaf.Inline = true;
         leaf.Local = new Rect(line.LineCount == 1 ? line.GetLine(0).Left : 0, 0, line.Width, line.Height);
-        return new Paragraph(line, [first], [], [], [], []) { InkOverflow = EffectOverflow(leaf.Style) };
+        var paragraph = new Paragraph(line, [first], [], [], [], []) { InkOverflow = EffectOverflow(leaf.Style) };
+        ArrangeText(paragraph, _boxes[owner].Style, width, height);
+        return paragraph;
     }
 
     // Scratch belongs to the current formatting invocation, never to the resulting
@@ -1295,14 +1404,14 @@ internal sealed partial class LayoutTree
         }
     }
 
-    private Paragraph? BuildRuns(int owner, int first, int end, float width, float height, int slot)
+    private Paragraph? BuildRuns(int owner, int first, int end, float width, float height, int slot, BoxStyle? runStyle = null)
     {
-        var root = _boxes[owner].Style;
+        var root = runStyle ?? _boxes[owner].Style;
         WhiteSpace? mode = null;
         CssWordBreak? wordBreak = null;
         OverflowWrap? overflowWrap = null;
         bool mixed = false, afterSpace = true;
-        for (int i = first; i != end && !mixed; i = _dom.FlatNext(i)) CollectMode(i);
+        for (int i = first; i >= 0 && i != end && !mixed; i = NextFormattingItem(owner, i, false)) CollectMode(i);
         // AwAUI has a paragraph-wide white-space setting. Hand it the original, unmodified runs
         // for uniform paragraphs; only mixed paragraphs need local collapse before shaping.
         var space = !mixed ? mode ?? root.WhiteSpace :
@@ -1328,7 +1437,7 @@ internal sealed partial class LayoutTree
         float inkOverflow = 0;
         int offset = 0;
         bool content = false;
-        for (int i = first; i != end; i = _dom.FlatNext(i)) AppendInline(i, owner, 0);
+        for (int i = first; i >= 0 && i != end; i = NextFormattingItem(owner, i, false)) AppendInline(i, owner, 0);
         if (!content && objects.Count == 0)
         {
             ReleaseScratch();
@@ -1367,6 +1476,7 @@ internal sealed partial class LayoutTree
             Runs = runs.Count == 0 || runs.Count == 1 && runs[0].Start == 0 && runs[0].DomOffsets == null && objects.Count == 0
                 ? null : runs.ToArray()
         };
+        ArrangeText(result, root, width, height);
         ReleaseScratch();
         return result;
 
@@ -1425,6 +1535,8 @@ internal sealed partial class LayoutTree
                 if (alignment == PlaceholderAlignment.Baseline)
                 {
                     if (tag == "button") baseline = FirstBaseline(node);
+                    else if (b.Style.Ruby && b.Flow is FragmentFlow { Rows.Count: > 0 } ruby)
+                        baseline = FirstBaseline(node) + ruby.Top(0);
                     else if (tag == "input" && InputType(node) is not ("range" or "color" or "checkbox" or "radio") ||
                         tag == "select" && SelectRows(node) == 1)
                         baseline = Math.Clamp((b.Local.Height + b.Style.PaddingTop - b.Style.PaddingBottom) / 2 +
@@ -1442,9 +1554,9 @@ internal sealed partial class LayoutTree
             ranges.Add(default);
             shift += InlineShift(b.Style, _boxes[parent].Style);
             AppendGenerated(node, true, shift);
-            if (tag is "#text" or "br")
+            if (tag is "#text" or "br" or "wbr")
             {
-                string value = tag == "br" ? "\u2028" : _dom.TextContent(node);
+                string value = tag == "br" ? "\u2028" : tag == "wbr" ? "\u200b" : _dom.TextContent(node);
                 if (value.Length != 0)
                 {
                     if (!content) content = !OnlyCollapsible(value, b.Style.WhiteSpace);
@@ -1452,6 +1564,20 @@ internal sealed partial class LayoutTree
                     if (push) builder.PushStyle(Font(b.Style, shift));
                     int[]? offsets = null;
                     if (mixed) offsets = AddMixedText(builder, value, b.Style.WhiteSpace, ref afterSpace);
+                    else if (start == 0 && root.Visual is { InitialLetter: > 1 } initial && tag == "#text")
+                    {
+                        int firstLetter = value.Length - value.AsSpan().TrimStart().Length;
+                        if (firstLetter != 0) builder.AddText(value[..firstLetter]);
+                        if (firstLetter < value.Length)
+                        {
+                            int stop = firstLetter + System.Globalization.StringInfo.GetNextTextElementLength(value.AsSpan(firstLetter));
+                            float size = Math.Min(16_777_216, b.Style.FontSize + (initial.InitialLetter - 1) * root.LineHeight);
+                            builder.PushStyle(Font(b.Style with { FontSize = size, LineHeight = size }, shift));
+                            builder.AddText(value[firstLetter..stop]);
+                            builder.Pop();
+                            if (stop < value.Length) builder.AddText(value[stop..]);
+                        }
+                    }
                     else builder.AddText(value);
                     if (push) builder.Pop();
                     offset = builder.Length;

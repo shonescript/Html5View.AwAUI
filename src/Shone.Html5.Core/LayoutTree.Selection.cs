@@ -9,6 +9,13 @@ namespace Shone.Html5;
 internal sealed partial class LayoutTree
 {
     private static readonly Color SelectionColor = Color.FromRgb(168, 207, 255);
+    private readonly List<(string Name, DomRange Range)> _customHighlights = [];
+    internal void CustomHighlight(string name, DomRange? range)
+    {
+        if (range == null) _customHighlights.Clear();
+        else if (_customHighlights.Count < 256) _customHighlights.Add((name, range));
+        _fullDamage = true;
+    }
     private bool _hadHighlight;
     internal bool SelectionDamage()
     {
@@ -29,7 +36,8 @@ internal sealed partial class LayoutTree
         int block = -1;
         _dom.WalkRange(range, (id, start, end) =>
         {
-            if (_dom.Tag(id) is not ("#text" or "br") || !HasBox(id)) return;
+            if (_dom.Tag(id) is not ("#text" or "br") || !HasBox(id) ||
+                _boxes[id].Style.Inert || _boxes[id].Style.Options?.Get("user-select") == "none") return;
             if (_dom.Tag(id) == "br")
             {
                 result.Append('\n');
@@ -62,7 +70,7 @@ internal sealed partial class LayoutTree
 
     // TextLayout offsets refer to paragraph input. Uniform white space preserves
     // the original UTF-16, while locally collapsed runs carry a boundary map.
-    private void Highlight(DrawingContext dc, Paragraph paragraph, float x, float y, DomRange range)
+    private void Highlight(DrawingContext dc, Paragraph paragraph, float x, float y, DomRange range, Color? color = null)
     {
         for (int i = 0; i < paragraph.TextIds.Length; i++)
         {
@@ -80,9 +88,16 @@ internal sealed partial class LayoutTree
                 b = run.Start + ShapedOffset(run.DomOffsets, b);
             }
             if (a >= b) continue;
+            if (paragraph.Columns is { } cells)
+            {
+                foreach (var cell in cells)
+                    if (cell.Run == i && cell.Start < b && cell.End > a)
+                        Fill(dc, cell.Box.Offset(x, y), color ?? SelectionColor);
+                continue;
+            }
             _selection.Clear();
             paragraph.Layout.GetSelectionRects(new TextRange(a, b), _selection);
-            foreach (var part in _selection) Fill(dc, part.Offset(x, y), SelectionColor);
+            foreach (var part in _selection) Fill(dc, part.Offset(x, y), color ?? SelectionColor);
         }
 
         static int ShapedOffset(int[]? offsets, int value)
@@ -96,7 +111,7 @@ internal sealed partial class LayoutTree
     internal Boundary? TextHit(Point point)
     {
         int hit = HitTest(point);
-        if (hit <= 0) return null;
+        if (hit <= 0 || _boxes[hit].Style.Options?.Get("user-select") == "none") return null;
         int owner = _boxes[hit].Inline && _boxes[hit].Flow == null ? _boxes[hit].Owner : hit;
         ref var box = ref _boxes[owner];
         if (box.Flow is not { } flow) return null;
@@ -109,13 +124,31 @@ internal sealed partial class LayoutTree
         {
             if (flow.Rows[slot].Inline is not { } p || p.Layout.LineCount == 0 || y < top || y >= top + p.Height) continue;
             float x = point.X - bounds.X - box.Style.PaddingLeft - flow.Left(slot) + ScrollLeft(owner);
-            var pos = p.Layout.HitTest(new Point(x, y - top));
+            if (p.Columns is { } cells)
+            {
+                foreach (var cell in cells)
+                {
+                    if (!cell.Box.Contains(new(x, y - top))) continue;
+                    if (_boxes[p.TextIds[cell.Run]].Style.Inert ||
+                        _boxes[p.TextIds[cell.Run]].Style.Options?.Get("user-select") == "none") continue;
+                    int at = y - top > cell.Box.Y + cell.Box.Height / 2 ? cell.End : cell.Start;
+                    if (p.Runs is { } mapped)
+                    {
+                        var run = mapped[cell.Run];
+                        at = Math.Clamp(at - run.Start, 0, run.End - run.Start);
+                        if (run.DomOffsets != null) at = run.DomOffsets[at];
+                    }
+                    return new Boundary(p.TextIds[cell.Run], p.SourceStart + at);
+                }
+                continue;
+            }
+            var pos = p.Layout.HitTest(new Point(x, y - top + p.TrimTop));
             float distance = Math.Abs(x - p.Layout.GetCaretRect(pos).Left);
             if (distance > nearest) continue;
             for (int i = 0; i < p.TextIds.Length; i++)
             {
                 int node = p.TextIds[i];
-                if (_dom.Tag(node) != "#text") continue;
+                if (_dom.Tag(node) != "#text" || _boxes[node].Style.Inert || _boxes[node].Style.Options?.Get("user-select") == "none") continue;
                 int offset = p.SourceStart + pos.Offset;
                 if (p.Runs is { } runs)
                 {
@@ -223,10 +256,12 @@ internal sealed partial class LayoutTree
 
     private int _focus = -1;
     internal event Action<int, int>? FocusChanged;
-    private bool Focusable(int id) => (ActiveModal < 0 || _dom.FlatContains(ActiveModal, id)) && !(_dom.Tag(id) == "input" && InputType(id) == "hidden") && (!_dom.CanDisable(id) || !_dom.Disabled(id)) &&
+    private bool Focusable(int id) => (uint)id < _boxes.Length && !_boxes[id].Style.Inert &&
+        (ActiveModal < 0 || _dom.FlatContains(ActiveModal, id)) && !(_dom.Tag(id) == "input" && InputType(id) == "hidden") && (!_dom.CanDisable(id) || !_dom.Disabled(id)) &&
         (_dom.Tag(id) is "input" or "textarea" or "button" or "select" or "dialog" || _dom.Tag(id) == "a" && _dom.Attribute(id, "href") != null ||
          _dom.Tag(id) is "video" or "audio" && _dom.Attribute(id,"controls")!=null ||
-         _dom.Attribute(id, "tabindex") != null);
+         _dom.Attribute(id, "tabindex") != null || _dom.Tag(id) == "summary" && _dom.Tag(_dom.FlatParent(id)) == "details" ||
+         _dom.Attribute(id, "contenteditable")?.ToLowerInvariant() is "" or "true" or "plaintext-only");
     internal int Focused => _focus > 0 && HasBox(_focus) && Focusable(_focus) ? _focus : -1;
 
     private void FocusRing(DrawingContext dc, Rect r)
@@ -277,7 +312,8 @@ internal sealed partial class LayoutTree
         bool passedCurrent = false;
         int wrap = -1;
         long wrapOrder = reverse ? long.MinValue : long.MaxValue;
-        for (int id = _dom.FlatFirst(0); id > 0; id = NextInFocusOrder(id))
+        Dictionary<int, int>? successors = null;
+        for (int id = _dom.FlatFirst(_documentRoot); id > 0; id = NextInFocusOrder(id))
         {
             if (id == current) passedCurrent = true;
             if (!_dom.IsElement(id) || _dom.Tag(id) == "dialog" || !Focusable(id) || !HasBox(id) || _boxes[id].Style.Invisible) continue;
@@ -313,10 +349,37 @@ internal sealed partial class LayoutTree
         int NextInFocusOrder(int id)
         {
             int child = _dom.FlatFirst(id);
+            if (child > 0 && _boxes[id].Style.Options?.Get("reading-flow") is { } mode and not ("normal" or "source-order"))
+                child = ReadingOrder(id, child, mode);
             if (child > 0) return child;
-            for (int n = id; n > 0; n = _dom.FlatParent(n))
-                if (_dom.FlatNext(n) is > 0 and var next) return next;
+            for (int n = id; n > 0 && n != _documentRoot; n = _dom.FlatParent(n))
+            {
+                int next = successors != null && successors.TryGetValue(n, out var saved) ? saved : _dom.FlatNext(n);
+                if (next > 0) return next;
+            }
             return -1;
+        }
+
+        int ReadingOrder(int parent, int first, string mode)
+        {
+            var style = _boxes[parent].Style;
+            bool flex = mode is "flex-flow" or "flex-visual";
+            if (flex ? !IsFlex(style.Display) : !IsGrid(style.Display)) return first;
+            bool byOrder = mode is "grid-order" or "flex-flow";
+            bool columns = mode == "grid-columns" || flex && style.Grid?.Flex?.Column == true;
+            List<(float Major, float Minor, int Index, int Node)> children = [];
+            for (int n = first; n > 0; n = _dom.FlatNext(n))
+            {
+                if (children.Count >= 4096) return first;
+                var rect = byOrder ? default : Bounds(n);
+                var primary = byOrder ? _boxes[n].Style.Grid?.Order ?? 0 : columns ? rect.Left : rect.Top;
+                children.Add((primary, byOrder ? 0 : columns ? rect.Top : rect.Left, children.Count, n));
+            }
+            children.Sort();
+            successors ??= [];
+            for (int i = 0; i < children.Count; ++i)
+                successors[children[i].Node] = i + 1 == children.Count ? -1 : children[i + 1].Node;
+            return children[0].Node;
         }
 
         long TabOrder(int id) => int.TryParse(_dom.Attribute(id, "tabindex"), out int n) && n != 0 ? n : (long)int.MaxValue + 1;

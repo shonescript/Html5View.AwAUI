@@ -6,5 +6,6 @@
     <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
     <ProjectReference Include="../../src/Shone.Html5View.Win/Shone.Html5View.Win.csproj" />
     <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />
+    <PackageReference Include="AwAUI.Media.Win32" Version="$(AwAUIVersion)" />
   </ItemGroup>
 </Project>

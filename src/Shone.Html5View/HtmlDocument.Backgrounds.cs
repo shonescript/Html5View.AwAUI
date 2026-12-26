@@ -32,7 +32,7 @@ public sealed partial class HtmlDocument
         Dictionary<int,string>? deferred=null;
         foreach(int id in Tree.BackgroundOwners)
         {
-            if(Tree.BackgroundSource(id) is not {} candidate){Clear(id);continue;}
+            if(Tree.BackgroundSource(id) is not { Paint: null } candidate){Clear(id);continue;}
             string source=candidate.Source;
             if(!source.StartsWith("data:",StringComparison.OrdinalIgnoreCase)&&!source.StartsWith("asset:",StringComparison.Ordinal))
             {

@@ -126,8 +126,16 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
         throw new InvalidOperationException("Too many redirects.");
     }
 
+    partial void ConfigureScreen(HtmlDocument document);
+    partial void ConfigureMedia(HtmlDocument document);
+
     private void ConfigureExternalDocument(HtmlDocument document, Uri address, string referrer)
     {
+        if (ReferenceEquals(document, Document))
+        {
+            ConfigureScreen(document);
+            ConfigureMedia(document);
+        }
         document.SetCanvasReadbackBackend(_readback ??= new AwAUI.Render.SoftwareRenderBackend());
         document.Address = address;
         document.Referrer = referrer;
@@ -372,19 +380,30 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
         return headers.ToArray();
     }
 
-    private static async Task<byte[]> ReadBoundedAsync(HttpContent content, int maximumBytes, CancellationToken cancellation)
+    private static async Task<byte[]> ReadBoundedAsync(HttpContent content, int maximumBytes, CancellationToken cancellation,
+        Action<double>? progress = null)
     {
         await using var input = await content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
         long? contentLength = content.Headers.ContentLength;
         int initialCapacity = contentLength is > 0 && contentLength <= maximumBytes ? (int)contentLength.Value : 16_384;
         using var output = new MemoryStream(Math.Min(maximumBytes, initialCapacity));
         byte[] buffer = new byte[16_384];
+        int reported = 0;
         while (true)
         {
             int read = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false);
             if (read == 0) break;
             if (output.Length + read > maximumBytes) throw new InvalidOperationException("Response exceeds the browser host byte budget.");
             output.Write(buffer, 0, read);
+            if (progress != null && contentLength > 0)
+            {
+                int step = (int)(output.Length * 10 / contentLength.Value);
+                if (step > reported && step < 10)
+                {
+                    reported = step;
+                    progress((double)output.Length / contentLength.Value);
+                }
+            }
         }
         return output.ToArray();
     }

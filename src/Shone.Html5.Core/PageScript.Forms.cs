@@ -3,10 +3,65 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     private const string FormBindings = """
-          semanticKeywordAttribute(HTMLElement,'popover','popover',['auto','manual'],'auto');
+          semanticProperty(HTMLElement,'popover',id=>{
+            const state=host.attr(id,'popover')?.toLowerCase();
+            return state==null?null:state===''||state==='auto'?'auto':state==='hint'?'hint':'manual';
+          },(id,value)=>host.setAttr(id,'popover',value==null?null:semanticString(value)));
+          const popoverStack=[], changingPopovers=new WeakSet(), pendingToggles=new WeakMap();
+          function dismissPopovers(except,kind,one=false){
+            for(const el of popoverStack.slice().reverse()){
+              if(!host.popoverOpen(idOf(el))){
+                const index=popoverStack.indexOf(el);
+                if(index>=0)popoverStack.splice(index,1);
+                continue;
+              }
+              if(except&&el.contains(except))break;
+              if(el.popover==='manual'||kind==='hint'&&el.popover==='auto')continue;
+              el.hidePopover();
+              if(one)return true;
+            }
+            return false;
+          }
+          function changePopover(el,open,source=null){
+            const id=semanticReceiver(el,HTMLElement);
+            if(el.popover===null)throw new DOMException('Missing popover attribute','NotSupportedError');
+            if(!el.isConnected||host.isModal(id))throw new DOMException('Unavailable popover','InvalidStateError');
+            if(changingPopovers.has(el)||host.popoverOpen(id)===open)return;
+            changingPopovers.add(el);
+            try{
+              const options={oldState:open?'closed':'open',newState:open?'open':'closed',source};
+              if(!el.dispatchEvent(new ToggleEvent('beforetoggle',{...options,cancelable:open})))return;
+              if(open&&el.popover!=='manual')dismissPopovers(source??el,el.popover);
+              if(!el.isConnected||el.popover===null)return;
+              const index=popoverStack.indexOf(el);
+              if(index>=0)popoverStack.splice(index,1);
+              if(open){
+                if(popoverStack.length>=256)throw new RangeError('Popover limit exceeded');
+                popoverStack.push(el);
+              }
+              host.setPopover(id,open);
+              if(open)el.querySelector('[autofocus]')?.focus();
+              const pending=pendingToggles.get(el);
+              if(pending){pending.newState=options.newState;pending.source=source;return}
+              pendingToggles.set(el,options);
+              timer(host.internalTask,()=>{
+                pendingToggles.delete(el);
+                el.dispatchEvent(new ToggleEvent('toggle',options));
+              },0,[]);
+            }finally{changingPopovers.delete(el)}
+          }
+          Object.assign(HTMLElement.prototype,{
+            showPopover(options){changePopover(this,true,options?.source)},
+            hidePopover(){changePopover(this,false)},
+            togglePopover(options){
+              const force=typeof options==='object'?options?.force:options;
+              changePopover(this,force===undefined?!host.popoverOpen(idOf(this)):!!force,options?.source);
+              return host.popoverOpen(idOf(this));
+            }
+          });
           Object.defineProperty(HTMLScriptElement,'supports',{
             configurable:true,
-            value(type){return ['module','importmap'].includes(String(type).toLowerCase())}
+            value(type){return ['classic','module','importmap','speculationrules'].includes(String(type))}
           });
           const supportedLinkRel=new Set(['alternate','author','canonical','dns-prefetch','expect','help','icon',
             'license','manifest','modulepreload','next','pingback','preconnect','prefetch','preload','prerender',
@@ -85,7 +140,7 @@ internal sealed partial class PageScript
             }},
             form:{get(){const target=this.control;return target?ownerForm(target):null}}
           });
-          for(const type of [HTMLButtonElement,HTMLInputElement,HTMLSelectElement,HTMLTextAreaElement]){
+          for(const type of [HTMLButtonElement,HTMLInputElement,HTMLSelectElement,HTMLTextAreaElement,HTMLMeterElement,HTMLProgressElement,HTMLOutputElement]){
             Object.defineProperty(type.prototype,'labels',{get(){
               if(!labelable(this))return null;
               if(!labelLists.has(this))labelLists.set(this,liveQuery(()=>host.collect(idOf(this.getRootNode()),'label',true)
@@ -93,6 +148,44 @@ internal sealed partial class PageScript
               return labelLists.get(this);
             }});
           }
+          const outputDefaults=new WeakMap(),outputTargets=new WeakMap();
+          semanticStringAttribute(HTMLOutputElement,'name');
+          Object.defineProperties(HTMLOutputElement.prototype,{
+            type:{get(){return 'output'}},
+            form:{get(){return ownerForm(this)}},
+            htmlFor:{get(){
+              if(!outputTargets.has(this))outputTargets.set(this,tokenList(this,'for'));
+              return outputTargets.get(this);
+            },set(value){this.setAttribute('for',semanticString(value))}},
+            value:{get(){return this.textContent},set(value){
+              const text=semanticString(value);
+              if(!outputDefaults.has(this))outputDefaults.set(this,this.textContent);
+              this.textContent=text;
+            }},
+            defaultValue:{get(){return outputDefaults.get(this)??this.textContent},set(value){
+              const text=semanticString(value);
+              if(outputDefaults.has(this))outputDefaults.set(this,text);
+              else this.textContent=text;
+            }}
+          });
+          function measureAttribute(type,key,read){
+            semanticProperty(type,key,id=>read(node(id),host.inputNumber('number',host.attr(id,key)??'')),(id,value)=>{
+              const n=Number(value);
+              if(!Number.isFinite(n))throw new TypeError('Expected finite number');
+              if(type!==HTMLProgressElement||key!=='max'||n>0)host.setAttr(id,key,String(n));
+            });
+          }
+          measureAttribute(HTMLProgressElement,'max',(_,n)=>n>0?n:1);
+          measureAttribute(HTMLProgressElement,'value',(el,n)=>n>0?Math.min(el.max,n):0);
+          Object.defineProperty(HTMLProgressElement.prototype,'position',{get(){
+            return this.hasAttribute('value')?this.value/this.max:-1;
+          }});
+          measureAttribute(HTMLMeterElement,'min',(_,n)=>n||0);
+          measureAttribute(HTMLMeterElement,'max',(el,n)=>Math.max(el.min,Number.isFinite(n)?n:1));
+          measureAttribute(HTMLMeterElement,'value',(el,n)=>Math.min(el.max,Math.max(el.min,n||0)));
+          measureAttribute(HTMLMeterElement,'low',(el,n)=>Number.isFinite(n)?Math.min(el.max,Math.max(el.min,n)):el.min);
+          measureAttribute(HTMLMeterElement,'high',(el,n)=>Number.isFinite(n)?Math.min(el.max,Math.max(el.low,n)):el.max);
+          measureAttribute(HTMLMeterElement,'optimum',(el,n)=>Number.isFinite(n)?Math.min(el.max,Math.max(el.min,n)):el.min/2+el.max/2);
           Object.defineProperty(HTMLInputElement.prototype,'list',{get(){
             if(['hidden','password','checkbox','radio','file','submit','image','reset','button'].includes(controlType(this)))return null;
             const list=referenced(this,'list');
@@ -102,16 +195,48 @@ internal sealed partial class PageScript
             if(!allOptions.has(this))allOptions.set(this,liveQuery(()=>host.collect(idOf(this),'option',true)));
             return allOptions.get(this);
           }});
+          function inputReadOnly(el){
+            return el.readOnly&&['text','search','url','tel','email','password','number','date','time','month','week','datetime-local'].includes(controlType(el));
+          }
+          function requestInputPicker(id){
+            if(!host.picker(id))return false;
+            trustedActivation=false;
+            return true;
+          }
           HTMLInputElement.prototype.showPicker=function(){
             const id=semanticReceiver(this,HTMLInputElement);
-            if(host.disabled(id)||this.readOnly)throw new DOMException('Not mutable','InvalidStateError');
+            if(host.disabled(id)||inputReadOnly(this))throw new DOMException('Not mutable','InvalidStateError');
             if(!trustedActivation)throw new DOMException('Requires user activation','NotAllowedError');
-            if(!host.picker(id))throw new DOMException('Picker unavailable','NotSupportedError');
+            if(!requestInputPicker(id))throw new DOMException('Picker unavailable','NotSupportedError');
           };
+          function applyInputPicker(el,result){
+            if(inputReadOnly(el))return;
+            function fire(type){
+              const event=new Event(type,{bubbles:true,composed:type==='input'});
+              const steps=dispatch(type,idOf(el),true,false,event,null,0,null,null,true);
+              while(!steps.next().done){}
+            }
+            if(result===null){if(controlType(el)==='file')fire('cancel');return}
+            if(controlType(el)==='file'){
+              if(result.length>1&&!el.multiple&&!el.webkitdirectory)return;
+              const files=result.map(([name,type,lastModified,path,chunks])=>{
+                const file=new File(chunks.map(part=>Uint8Array.fromBase64(part)),name,{type,lastModified});
+                if(el.webkitdirectory)fileMetadata.get(file).relativePath=path;
+                return file;
+              });
+              setFileSelection(el,files);
+            }else{
+              const old=el.value;
+              el.value=result;
+              if(old===el.value)return;
+            }
+            fire('input');fire('change');
+          }
           function ownerForm(el){
             return node(host.formOwner(idOf(el)));
           }
           function controlType(el){
+            if(el.localName==='input')return host.inputType(idOf(el));
             const value=(el.getAttribute('type')??'').toLowerCase();
             if(el.localName==='button')return ['button','reset'].includes(value)?value:'submit';
             return value||'text';
@@ -266,15 +391,19 @@ internal sealed partial class PageScript
             }
             return validityStates.get(el);
           }
-          function numberAttr(el,name,fallback){
-            const raw=el.getAttribute(name);
-            return raw?.trim()&&Number.isFinite(+raw)?+raw:fallback;
-          }
+          const numericInputs=['number','range','date','month','time','week','datetime-local'];
+          const calendarInputs=['date','month','time','week'];
           function constraints(el){
-            const range=controlType(el)==='range';
-            const min=numberAttr(el,'min',range?0:-Infinity),max=numberAttr(el,'max',range?100:Infinity);
-            const base=numberAttr(el,'min',numberAttr(el,'value',0)),step=numberAttr(el,'step',1);
-            return {min,max,base,step:el.step.toLowerCase()==='any'?0:step>0?step:1};
+            const type=controlType(el),range=type==='range',clock=type==='time'||type==='datetime-local';
+            const number=(attr,fallback)=>{
+              const value=host.inputNumber(type,el.getAttribute(attr)??'');
+              return Number.isFinite(value)?value:fallback;
+            };
+            const min=number('min',range?0:-Infinity),max=number('max',range?100:Infinity);
+            const base=number('min',number('value',type==='week'?-259200000:0));
+            const scale=type==='date'?86400000:type==='week'?604800000:clock?1000:1;
+            const step=host.inputNumber('number',el.step);
+            return {min,max,base,step:el.step.toLowerCase()==='any'?0:(step>0?step:clock?60:1)*scale};
           }
           function validityFlags(el){
             if(!el)throw new TypeError('Illegal invocation');
@@ -283,6 +412,7 @@ internal sealed partial class PageScript
             const group=input&&type==='radio'?radioGroup(el):null;
             let valueMissing=group?group.some(x=>x.required)&&!group.some(x=>x.checked):
               !!el.required&&(type==='checkbox'?!el.checked:!value);
+            if(input&&type==='file')valueMissing=!!el.required&&!el.files.length;
             if(el instanceof HTMLSelectElement&&el.required){
               const selected=selectedOptions(el);
               valueMissing=!selected.length||(!el.multiple&&el.size<=1&&selected[0]===el.options[0]&&
@@ -291,7 +421,7 @@ internal sealed partial class PageScript
             if(input&&['hidden','button','reset','submit','image','range','color'].includes(type))valueMissing=false;
             const email=input&&type==='email'&&!!value;
             const values=email&&el.multiple?value.split(',').map(s=>s.trim()):[value];
-            const typeMismatch=email&&values.some(s=>!/^[^\s@]+@[^\s@]+$/.test(s))||
+            const typeMismatch=email&&values.some(s=>!/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/.test(s))||
               input&&type==='url'&&!!value&&!URL.canParse(value);
             let patternMismatch=false;
             if(input&&value&&['text','search','tel','url','email','password'].includes(type)&&el.hasAttribute('pattern')){
@@ -300,12 +430,14 @@ internal sealed partial class PageScript
                 patternMismatch=values.some(s=>!pattern.test(s));
               }catch(error){if(!(error instanceof SyntaxError))throw error}
             }
-            const numeric=input&&(type==='number'||type==='range')&&!!value;
-            const badInput=numeric&&(!Number.isFinite(+value)||!value.trim());
+            const numeric=input&&numericInputs.includes(type)&&!!value;
+            const n=numeric?host.inputNumber(type,value):NaN;
+            const badInput=input&&type==='number'&&host.badNumber(idOf(el));
             const {min,max,base,step}=numeric?constraints(el):{};
-            const rangeUnderflow=numeric&&!badInput&&+value<min;
-            const rangeOverflow=numeric&&!badInput&&+value>max;
-            const units=numeric&&step?(+value-base)/step:0;
+            const wrapped=type==='time'&&min>max;
+            const rangeUnderflow=n<min&&(!wrapped||n>max);
+            const rangeOverflow=n>max&&(!wrapped||n<min);
+            const units=numeric&&step?(n-base)/step:0;
             const stepMismatch=numeric&&!badInput&&Math.abs(units-Math.round(units))>1e-8;
             const text=el instanceof HTMLTextAreaElement||input&&['text','search','url','tel','email','password'].includes(type);
             const tooLong=text&&el.maxLength>=0&&value.length>el.maxLength;
@@ -317,38 +449,50 @@ internal sealed partial class PageScript
             'patternMismatch','stepMismatch','tooLong','tooShort','valid'])
             Object.defineProperty(ValidityState.prototype,key,{enumerable:true,get(){return validityFlags(validityOwners.get(this))[key]}});
           Object.assign(globalThis,{SubmitEvent,ValidityState});
-          Object.defineProperty(HTMLInputElement.prototype,'valueAsNumber',{
-            get(){
-              if(!['number','range'].includes(controlType(this))||!this.value.trim())return NaN;
-              const n=Number(this.value);return Number.isFinite(n)?n:NaN;
-            },
-            set(value){
-              if(!['number','range'].includes(controlType(this)))throw new DOMException('Not numeric','InvalidStateError');
-              const n=Number(value);
-              if(!Number.isFinite(n)&&!Number.isNaN(n))throw new TypeError('Expected finite number');
-              this.value=Number.isNaN(n)?'':String(n);
-            }
+          semanticProperty(HTMLInputElement,'valueAsNumber',id=>host.inputNumber(host.inputType(id),host.formValue(id)),(id,value)=>{
+            const type=host.inputType(id);
+            if(!numericInputs.includes(type))throw new DOMException('Not numeric','InvalidStateError');
+            const n=Number(value);
+            if(!Number.isFinite(n)&&!Number.isNaN(n))throw new TypeError('Expected finite number');
+            node(id).value=Number.isNaN(n)?'':['range','number'].includes(type)?String(n):host.inputFormat(type,n);
+          });
+          semanticProperty(HTMLInputElement,'valueAsDate',id=>{
+            const type=host.inputType(id),value=host.formValue(id);
+            if(!calendarInputs.includes(type)||!value)return null;
+            const n=type==='month'?host.inputNumber('date',value+'-01'):host.inputNumber(type,value);
+            return Number.isFinite(n)?new Date(n):null;
+          },(id,value)=>{
+            const type=host.inputType(id);
+            if(!calendarInputs.includes(type))throw new DOMException('Not a date control','InvalidStateError');
+            const n=value==null?NaN:Date.prototype.getTime.call(value);
+            node(id).value=!Number.isFinite(n)?'':type==='month'?host.inputFormat('date',n).slice(0,7):
+              host.inputFormat(type,type==='time'?((n%86400000)+86400000)%86400000:n);
           });
           function stepControl(el,count){
+            semanticReceiver(el,HTMLInputElement);
             const {min,max,base,step}=constraints(el);
-            if(!['number','range'].includes(controlType(el))||!step)throw new DOMException('Cannot step','InvalidStateError');
+            if(!numericInputs.includes(controlType(el))||!step)throw new DOMException('Cannot step','InvalidStateError');
             if(min>max||count===0)return;
-            const current=el.valueAsNumber||0,units=(current-base)/step;
+            const previous=el.valueAsNumber,current=previous||0,units=(current-base)/step;
             const low=Math.ceil((min-base)/step-1e-10),high=Math.floor((max-base)/step+1e-10);
             if(low>high)return;
             const target=(count>0?Math.floor(units+1e-10):Math.ceil(units-1e-10))+count;
             const result=base+Math.max(low,Math.min(high,target))*step;
-            if(Number.isFinite(result)&&(count>0?result>=current:result<=current))el.valueAsNumber=+result.toPrecision(15);
+            if(Number.isFinite(result)&&(Number.isNaN(previous)||(count>0?result>=current:result<=current)))
+              el.valueAsNumber=+result.toPrecision(15);
           }
           HTMLInputElement.prototype.stepUp=function(n=1){stepControl(this,n|0)};
           HTMLInputElement.prototype.stepDown=function(n=1){stepControl(this,-(n|0))};
-          for(const type of [HTMLInputElement,HTMLTextAreaElement,HTMLSelectElement]){
-            for(const attr of ['required','disabled'])semanticBooleanAttribute(type,attr);
-            semanticStringAttribute(type,'name');
+          for(const type of [HTMLInputElement,HTMLTextAreaElement,HTMLSelectElement,HTMLButtonElement,HTMLOutputElement]){
+            if(type!==HTMLButtonElement&&type!==HTMLOutputElement){
+              for(const attr of ['required','disabled'])semanticBooleanAttribute(type,attr);
+              semanticStringAttribute(type,'name');
+              Object.defineProperty(type.prototype,'form',{get(){return ownerForm(this)}});
+            }
             Object.defineProperties(type.prototype,{
-              form:{get(){return ownerForm(this)}},
-              willValidate:{get(){return !host.disabled(idOf(this))&&!this.hasAttribute('readonly')&&
-                !['hidden','reset','button','submit'].includes(controlType(this))}},
+              willValidate:{get(){return type!==HTMLOutputElement&&!host.disabled(idOf(this))&&!this.closest('datalist')&&
+                !(this instanceof HTMLTextAreaElement&&this.readOnly)&&!(this instanceof HTMLInputElement&&inputReadOnly(this))&&
+                !['hidden','reset','button'].includes(controlType(this))}},
               validity:{get(){return validity(this)}},
               validationMessage:{get(){return !this.willValidate||this.validity.valid?'':validationErrors.get(this)||'Invalid value'}}
             });
@@ -358,7 +502,11 @@ internal sealed partial class PageScript
               this.dispatchEvent(new Event('invalid',{cancelable:true}));
               return false;
             };
-            type.prototype.reportValidity=type.prototype.checkValidity;
+            type.prototype.reportValidity=function(){
+              if(!this.willValidate||this.validity.valid)return true;
+              if(this.dispatchEvent(new Event('invalid',{cancelable:true})))this.focus();
+              return false;
+            };
           }
           function encodeField(value){
             return encodeURIComponent(value.replace(/\r\n?|\n/g,'\r\n')).replace(/%20/g,'+')
@@ -368,7 +516,12 @@ internal sealed partial class PageScript
             for(const el of formControls(form)){
               if(['fieldset','output','object'].includes(el.localName))continue;
               const name=el.getAttribute('name'),type=controlType(el);
-              if(!name||host.disabled(idOf(el))||['reset','button','file','image'].includes(type))continue;
+              if(!name||host.disabled(idOf(el))||el.closest('datalist')||['reset','button','image'].includes(type))continue;
+              if(type==='file'&&el instanceof HTMLInputElement){
+                if(!el.files.length)yield [name,new File([],'',{type:'application/octet-stream'})];
+                else for(const file of el.files)yield [name,file];
+                continue;
+              }
               if(componentInfo.get(el)?.definition.form){
                 const entry=componentInfo.get(el).value;
                 if(entry instanceof FormData)yield* entry;
@@ -394,7 +547,7 @@ internal sealed partial class PageScript
             const pairs=[];
             let length=0;
             for(const [name,value] of formEntries(form,button)){
-              const pair=encodeField(name)+'='+encodeField(value);
+              const pair=encodeField(name)+'='+encodeField(value instanceof File?value.name:value);
               length+=pair.length+1;
               if(length>1048576)throw new RangeError('Form data limit exceeded');
               pairs.push(pair);
@@ -416,16 +569,21 @@ internal sealed partial class PageScript
             elements:{get(){return formList(this)}},
             length:{get(){return formList(this).length}}
           });
-          fp.checkValidity=function(){
-            let valid=true;
-            for(const el of formControls(this)){
+          function validateControls(form,report){
+            let valid=true,first=null;
+            for(const el of formControls(form)){
               const custom=componentInfo.get(el);
               if(custom){if(custom.internals&&!custom.internals.checkValidity())valid=false}
-              else if(el.localName!=='button'&&typeof el.checkValidity==='function'&&!el.checkValidity())valid=false;
+              else if(el.willValidate&&!el.validity.valid){
+                valid=false;
+                if(el.dispatchEvent(new Event('invalid',{cancelable:true}))&&!first)first=el;
+              }
             }
+            if(report&&first?.isConnected)first.focus();
             return valid;
-          };
-          fp.reportValidity=fp.checkValidity;
+          }
+          fp.checkValidity=function(){return validateControls(this,false)};
+          fp.reportValidity=function(){return validateControls(this,true)};
           fp.submit=function(){sendForm(this,null)};
           fp.requestSubmit=function(button=null){
             if(button!==null){
@@ -436,7 +594,7 @@ internal sealed partial class PageScript
             if(submitting.has(this))return;
             submitting.add(this);
             try{
-              if(!this.noValidate&&!button?.hasAttribute('formnovalidate')&&!this.checkValidity())return;
+              if(!this.noValidate&&!button?.hasAttribute('formnovalidate')&&!validateControls(this,true))return;
               const event=new SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:button});
               if(this.dispatchEvent(event))sendForm(this,button);
             }finally{submitting.delete(this)}
@@ -469,11 +627,21 @@ internal sealed partial class PageScript
               if(el.localName!=='button'&&el.localName!=='input')continue;
               const form=ownerForm(el);
               if(host.disabled(idOf(el)))return true;
+              if(el.hasAttribute('popovertarget')){
+                const panel=referenced(el,'popovertarget'),action=el.getAttribute('popovertargetaction');
+                if(panel instanceof HTMLElement&&panel.popover!==null){
+                  panel.togglePopover({source:el,force:action==='show'?true:action==='hide'?false:undefined});
+                  return true;
+                }
+              }
               if(el.localName==='input'&&['checkbox','radio'].includes(controlType(el))){
                 if(controlType(el)==='radio'&&el.checked)return true;
                 el.checked=!el.checked;
                 el.dispatchEvent(new Event('input',{bubbles:true}));
                 el.dispatchEvent(new Event('change',{bubbles:true}));
+              }else if(el.localName==='input'&&trustedActivation&&!inputReadOnly(el)&&
+                (['color','file','date','time','month','week','datetime-local'].includes(controlType(el))||el.list)){
+                requestInputPicker(idOf(el));
               }else if(form){
                 if(controlType(el)==='submit')form.requestSubmit(el);
                 else if(controlType(el)==='reset')form.reset();

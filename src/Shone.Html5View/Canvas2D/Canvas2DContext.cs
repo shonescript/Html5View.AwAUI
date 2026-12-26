@@ -42,6 +42,8 @@ internal sealed class Canvas2DContext
         public Filter? Filter;
         public string? FilterText;
         public ParsedCanvasFont Font;
+        public float LetterSpacing, WordSpacing;
+        public string? FontKerning;
         public CanvasTextAlign TextAlign;
         public CanvasTextBaseline TextBaseline;
         public bool ImageSmoothingEnabled;
@@ -256,6 +258,30 @@ internal sealed class Canvas2DContext
     {
         get => _state.Font.Raw;
         set => _state.Font = Canvas2DStyleParser.ParseFont(value);
+    }
+
+    internal string FontKerning
+    {
+        get => _state.FontKerning ?? "auto";
+        set { if (value is "none" or "normal" or "auto") _state.FontKerning = value; }
+    }
+
+    internal string Spacing(bool word) => FormattableString.Invariant($"{(word ? _state.WordSpacing : _state.LetterSpacing)}px");
+
+    internal void SetSpacing(bool word, string value)
+    {
+        var text = value.AsSpan().Trim();
+        if (text.Length < 3) return;
+        var multiplier = text[^2..] switch
+        {
+            "px" => 1f, "em" => _state.Font.Size, "pt" => 96f / 72, "in" => 96f,
+            "pc" => 16f, "cm" => 96f / 2.54f, "mm" => 96f / 25.4f, _ => float.NaN
+        };
+        if (!float.TryParse(text[..^2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float amount)) return;
+        amount *= multiplier;
+        if (!float.IsFinite(amount) || Math.Abs(amount) > 4096) return;
+        if (word) _state.WordSpacing = amount;
+        else _state.LetterSpacing = amount;
     }
 
     public CanvasTextAlign TextAlign
@@ -991,6 +1017,9 @@ internal sealed class Canvas2DContext
             FontSize = f.Size,
             FontWeight = f.Weight,
             FontStyle = f.Style,
+            LetterSpacing = _state.LetterSpacing,
+            WordSpacing = _state.WordSpacing,
+            Features = FontKerning == "auto" ? null : [new FontFeature(FontFeature.Kerning, FontKerning == "normal" ? 1u : 0u)],
             Foreground = brush,
         };
         var ps = new ParagraphStyle

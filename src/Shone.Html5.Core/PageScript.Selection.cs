@@ -21,12 +21,33 @@ internal sealed partial class PageScript
     {
         BindPointer(engine);
         engine.SetFunction<int>("__page_showModal", layout.ShowModal);
+        engine.SetFunction<int, bool>("__page_popoverOpen", dom.PopoverOpen);
+        engine.SetFunction("__page_setPopover", (ref JsCallContext c) =>
+        {
+            dom.SetPopover(c.GetInt32(0), c.GetBoolean(1));
+            return default;
+        });
         engine.SetFunction<int, bool>("__page_isModal", layout.IsModal);
         engine.SetFunction<int>("__page_topDialog", () => layout.ActiveModal);
         engine.SetFunction<int>("__page_activate", activate);
         engine.SetFunction<int, int, float>("__page_scrollMetric", (id, key) => layout.ViewFor(id).ScrollMetric(id, key));
         engine.SetFunction<int, float, float, bool>("__page_scrollElement", (id, x, y) => layout.ViewFor(id).ScrollElement(id, x, y));
-        engine.SetFunction<int>("__page_reveal", id => layout.ViewFor(id).RevealElement(id, true));
+        engine.SetFunction<int, float, float, bool>("__page_scrollFrame", (id, x, y) =>
+            layout.ViewFor(id).ScrollElement(id, x, y, snap: false));
+        engine.SetFunction("__page_reveal", (ref JsCallContext c) =>
+        {
+            int id = c.GetInt32(0);
+            var offsets = layout.ViewFor(id).RevealOffsets(id, c.GetString(1)!, c.GetString(2)!, c.GetBoolean(3));
+            JsValue[] data = new JsValue[offsets.Count * 3];
+            int index = 0;
+            foreach (var (port, left, top) in offsets)
+            {
+                data[index++] = port;
+                data[index++] = left;
+                data[index++] = top;
+            }
+            return c.CreateArray(data);
+        });
         engine.SetFunction<int, bool, bool>("__page_focus", layout.FocusLink);
         engine.SetFunction("__page_takeFocus", (ref JsCallContext c) =>
             _focusEvents.TryDequeue(out var e) ? c.CreateArray([e.Old, e.Next, e.EndComposition, e.Change]) : JsValue.Null);
@@ -81,6 +102,15 @@ internal sealed partial class PageScript
           }
           function focusElement(next,options){
             flushFocus();
+            const shadow=next&&shadowRoots.get(next);
+            if(shadow?.delegatesFocus){
+              const selector='input,textarea,button,select,dialog,a[href],audio[controls],video[controls],[tabindex],[contenteditable],summary';
+              const focusable=shadow.querySelectorAll(selector),autofocus=shadow.querySelector('[autofocus]');
+              if(autofocus&&host.focus(idOf(autofocus),!options?.preventScroll)){flushFocus();return}
+              for(const control of focusable){
+                if(host.focus(idOf(control),!options?.preventScroll)){flushFocus();return}
+              }
+            }
             if(host.focus(next?idOf(next):-1,!options?.preventScroll))flushFocus();
           }
           const rangeIds=new WeakMap(), ranges=new Map();

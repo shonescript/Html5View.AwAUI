@@ -157,7 +157,7 @@ internal sealed partial class LayoutTree
             height ??= selectRows == 1 ? Math.Max(s.LineHeight, s.FontSize * 1.26f) : selectRows * SelectRowHeight(s);
             return;
         }
-        if (tag == "progress") { width ??= 10*s.FontSize; height ??= s.FontSize; return; }
+        if (tag is "progress" or "meter") { width ??= (tag == "meter" ? 5 : 10)*s.FontSize; height ??= s.FontSize; return; }
         if (tag == "input")
         {
             switch (InputType(id))
@@ -175,6 +175,12 @@ internal sealed partial class LayoutTree
         }
         bool multiline = tag == "textarea";
         float columns = Dimension(id, multiline ? "cols" : "size") is > 0 and var count ? count : 20;
+        if (s.Options?.Get("field-sizing") == "content")
+        {
+            string value = _dom.FormValue(id);
+            if (value.Length == 0) value = _dom.Attribute(id, "placeholder") ?? "";
+            width ??= Math.Max(1, MathF.Ceiling(ChoiceLabel(id, value, s).Width));
+        }
         float rows = Dimension(id, "rows") is > 0 and var lines ? lines : 2;
         width ??= Dimension(id, "width") ?? Math.Min(1000000, MathF.Ceiling(columns * s.FontSize * (multiline ? .6f : .615f)));
         height ??= Dimension(id, "height") ?? Math.Min(1000000, (multiline ? rows : 1) * s.LineHeight);
@@ -187,7 +193,8 @@ internal sealed partial class LayoutTree
     {
         string kind = _dom.Tag(id) == "input" ? InputType(id) : _dom.Tag(id);
         var ink = style.Foreground;
-        var accent = !_dom.Disabled(id) ? Color.FromRgb(24,103,207) : Color.FromRgb(142,148,154);
+        if (style.Options?.Get("appearance") == "none" && kind is "radio" or "checkbox" or "range" or "progress" or "meter") return true;
+        var accent = !_dom.Disabled(id) ? style.Options?.Ink("accent-color") ?? Color.FromRgb(24,103,207) : Color.FromRgb(142,148,154);
         var track = Color.FromRgb(218,223,230);
         float x=box.Left,y=box.Top,w=box.Width,h=box.Height,cx=x+w/2,cy=y+h/2;
         switch (kind)
@@ -214,12 +221,24 @@ internal sealed partial class LayoutTree
                     }
                 }
                 return true;
-            case "range": case "progress":
+            case "range": case "progress": case "meter":
                 bool slider = kind=="range";
-                float min=slider?Read(_dom.Attribute(id,"min"),0):0;
+                float min=kind!="progress"?Read(_dom.Attribute(id,"min"),0):0;
                 float max=Read(_dom.Attribute(id,"max"),slider?100:1);
-                if (!slider && max<=0) max=1;
+                if (kind=="progress" && max<=0) max=1;
                 float value=Read(slider?_dom.FormValue(id):_dom.Attribute(id,"value"),slider?(min+max)/2:0);
+                if (kind=="meter")
+                {
+                    max = Math.Max(min, max);
+                    float low = Math.Clamp(Read(_dom.Attribute(id,"low"),min),min,max);
+                    float high = Math.Clamp(Read(_dom.Attribute(id,"high"),max),low,max);
+                    float optimum = Math.Clamp(Read(_dom.Attribute(id,"optimum"),min/2+max/2),min,max);
+                    int Band(float v) => v < low ? -1 : v > high ? 1 : 0;
+                    accent = Math.Abs(Band(Math.Clamp(value,min,max))-Band(optimum)) switch
+                    {
+                        0 => Color.FromRgb(28,145,60), 1 => Color.FromRgb(224,167,21), _ => Color.FromRgb(197,50,45)
+                    };
+                }
                 float ratio=max>min?Math.Clamp((value-min)/(max-min),0,1):0;
                 float radius=slider?Math.Min(7,Math.Min(h,w)/2):0;
                 float extent=(w-2*radius)*ratio;

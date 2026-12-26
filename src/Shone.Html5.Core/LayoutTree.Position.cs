@@ -6,19 +6,33 @@ namespace Shone.Html5;
 internal sealed partial class LayoutTree
 {
     private static BoxPosition Position(in BoxStyle style) => style.Flow?.Position ?? BoxPosition.Static;
-    private static bool PositionedContainer(in BoxStyle style) => Position(style) != BoxPosition.Static ||
-        style.HasTransform || style.Motion?.Path != null || style.Filter != null || style.BackdropFilter != null;
+    private static bool PositionedContainer(in BoxStyle style) => Position(style) != BoxPosition.Static || FixedContainer(style);
+    private static bool FixedContainer(in BoxStyle style) =>
+        style.HasTransform || style.Motion?.Path != null || style.Filter != null || style.BackdropFilter != null ||
+        style.Options is { } o && (o.ContainsLayout || o.PreparesTransform || o.Perspective.HasValue ||
+            o.Get("transform-style") == "preserve-3d");
     private static bool Floating(in BoxStyle style) => style.Flow is { Float: FloatSide.Left or FloatSide.Right,
         Position: not (BoxPosition.Absolute or BoxPosition.Fixed) };
 
-    private void MarkFlow(int parent, BoxPosition position)
+    private BoxStyle LocalizeFixed(BoxStyle style, int parent)
+    {
+        for (int ancestor = parent; ancestor > 0 && ancestor != _documentRoot; ancestor = _dom.FlatParent(ancestor))
+        {
+            if (!FixedContainer(_boxes[ancestor].Style)) continue;
+            return style with { Flow = style.Flow! with { Position = BoxPosition.Absolute, FixedOwner = ancestor } };
+        }
+        return style;
+    }
+
+    private void MarkFlow(int parent, BoxPosition position, int fixedOwner = -1)
     {
         _hasFragments = true;
         if (position == BoxPosition.Absolute)
         {
             // Only flag ancestors between the placeholder and its containing block.
             // A static, even padded, wrapper is not the basis of percentage insets.
-            while (parent > 0 && parent != _documentRoot && !PositionedContainer(_boxes[parent].Style))
+            while (parent > 0 && parent != _documentRoot &&
+                (fixedOwner >= 0 ? parent != fixedOwner : !PositionedContainer(_boxes[parent].Style)))
             {
                 _boxes[parent].AbsolutePath = true;
                 parent = _dom.FlatParent(parent);
@@ -30,7 +44,7 @@ internal sealed partial class LayoutTree
 
     private static long Layer(in BoxStyle s) => Position(s) != BoxPosition.Static
         ? s.Grid?.ZIndex is < 0 and int z ? z : 3L + (s.Grid?.ZIndex ?? 0)
-        : s.HasTransform || s.Motion?.Path != null || s.Filter != null || s.BackdropFilter != null || s.ClipPath != null || s.Mask != null || s.Opacity < 1 ? 3 :
+        : FixedContainer(s) || s.ClipPath != null || s.Mask != null || s.Opacity < 1 || s.Visual?.Isolated == true ? 3 :
             Floating(s) ? 1 : 0;
 
     private float ShrinkToFit(int id, float available)
@@ -51,6 +65,81 @@ internal sealed partial class LayoutTree
             (b.Flow is TableFlow table ? table.CaptionAbove : 0), b.Local.Width, b.Local.Height);
     }
 
+    private readonly HashSet<int> _anchorCandidates = [];
+
+    // Work in the containing block's padding coordinates. While the owner is
+    // being measured its own box has not yet been inserted in its parent's flow.
+    private Rect? AnchorRect(int id, string? name, float width, float height)
+    {
+        if (name is null or "auto") return null;
+        ref readonly var target = ref _boxes[id];
+        int owner = target.Owner, found = -1;
+        foreach (int candidate in _anchorCandidates)
+        {
+            ChargeFlow();
+            if (candidate == id || (uint)candidate >= _boxes.Length) continue;
+            ref readonly var box = ref _boxes[candidate];
+            if ((!box.Inline && !box.Measured) || box.Style.Options?.Get("anchor-name") is not { } names ||
+                names != name && (!names.Contains(',') || !names.Split(',', StringSplitOptions.TrimEntries).Contains(name)) ||
+                !HasBox(candidate) || _dom.ShadowScope(candidate) != _dom.ShadowScope(id)) continue;
+            int position = _dom.DocumentPosition(candidate, id);
+            if ((position & 9) != 0 || (position & 4) == 0 && Position(box.Style) is BoxPosition.Absolute or BoxPosition.Fixed)
+                continue;
+            if (found < 0 || (_dom.DocumentPosition(found, candidate) & 4) != 0) found = candidate;
+        }
+        if (found < 0) return null;
+        if (target.Style.Fixed) return Bounds(found);
+        if (found == owner) return new Rect(0, 0, width, height);
+        var rect = _boxes[found].Local;
+        for (int n = found, remaining = _boxes.Length; remaining > 0; remaining--)
+        {
+            ref readonly var box = ref _boxes[n];
+            if (n == box.Owner || (uint)box.Owner >= _boxes.Length || box.Style.Fixed) break;
+            ref readonly var parent = ref _boxes[box.Owner];
+            var flow = parent.Flow;
+            if (flow == null || (uint)box.Slot >= flow.Rows.Count)
+            {
+                if (box.Owner != owner || !IsFlex(parent.Style.Display)) break;
+                return rect.Offset(parent.Style.PaddingLeft, parent.Style.PaddingTop);
+            }
+            rect = rect.Offset(parent.Style.PaddingLeft + flow.Left(box.Slot),
+                parent.Style.PaddingTop + flow.ContentOffset + flow.Top(box.Slot));
+            if (box.Owner == owner) return rect;
+            rect = rect.Offset(parent.Local.X, parent.Local.Y);
+            n = box.Owner;
+        }
+        // An anchor in a separate, already laid out subtree.
+        if (!_boxes[owner].Measured || _boxes[owner].Local.IsEmpty) return null;
+        var reference = Bounds(owner);
+        return Bounds(found).Offset(-reference.X, -reference.Y);
+    }
+
+    private float? AnchorInset(int id, string property, float width, float height, float? inset,
+        string? defaultName, Rect? defaultAnchor)
+    {
+        ref readonly var style = ref _boxes[id].Style;
+        if (style.Options?.Get(property) is not { } value ||
+            !CssCascade.AnchorParts(value, out var name, out var side, out var fallback, style.FontSize)) return inset;
+        bool horizontal = property is "left" or "right", end = property is "right" or "bottom";
+        float size = horizontal ? width : height;
+        var anchor = name == null || name == defaultName ? defaultAnchor : AnchorRect(id, name, width, height);
+        if (anchor is not { } r || horizontal && side is "top" or "bottom" || !horizontal && side is "left" or "right")
+            return fallback.Resolve(size);
+        float start = horizontal ? r.Left : r.Top, extent = horizontal ? r.Width : r.Height;
+        bool reverse = horizontal && style.Options?.Get("direction") == "rtl";
+        float point = side switch
+        {
+            "right" or "bottom" => start + extent,
+            "center" => start + extent / 2,
+            "start" when reverse => start + extent,
+            "end" when !reverse => start + extent,
+            "inside" when end => start + extent,
+            "outside" when !end => start + extent,
+            _ => start
+        };
+        return end ? size - point : point;
+    }
+
     // CSS Positioned Layout: solve the inset-modified containing block, then
     // distribute the residual space to auto margins. The returned origin excludes margins.
     private Point MeasurePositioned(int id, float width, float height, float staticX, float staticY)
@@ -60,6 +149,31 @@ internal sealed partial class LayoutTree
         var p = s.Flow!;
         float? left = p.Left.Resolve(width), right = p.Right.Resolve(width);
         float? top = p.Top.Resolve(height), bottom = p.Bottom.Resolve(height);
+        float? centerX = null, centerY = null;
+        if (s.Options is { AnchorDependent: true } options)
+        {
+            var name = options.Get("position-anchor");
+            var anchor = AnchorRect(id, name, width, height);
+            left = AnchorInset(id, "left", width, height, left, name, anchor);
+            right = AnchorInset(id, "right", width, height, right, name, anchor);
+            top = AnchorInset(id, "top", width, height, top, name, anchor);
+            bottom = AnchorInset(id, "bottom", width, height, bottom, name, anchor);
+            if (anchor is { } r && options.Get("position-area") is { } area && area != "none")
+            {
+                if (left == null && right == null)
+                {
+                    if (area.Contains("left", StringComparison.Ordinal)) right = width - r.Left;
+                    else if (area.Contains("right", StringComparison.Ordinal)) left = r.Right;
+                    else { centerX = r.Left + r.Width / 2; staticX = 0; }
+                }
+                if (top == null && bottom == null)
+                {
+                    if (area.Contains("top", StringComparison.Ordinal)) bottom = height - r.Top;
+                    else if (area.Contains("bottom", StringComparison.Ordinal)) top = r.Bottom;
+                    else centerY = r.Top + r.Height / 2;
+                }
+            }
+        }
         bool replaced = _dom.Tag(id) is "canvas" or "img" or "svg" or "iframe" or "video";
         float available = width;
         if (s.WidthSize.Unit == SizeUnit.Auto && !replaced)
@@ -72,6 +186,10 @@ internal sealed partial class LayoutTree
             stretch ? GridConstraint.Stretch : GridConstraint.None, containingWidth: width);
         float dx = width - b.Local.Width - s.MarginLeft - s.MarginRight;
         float dy = height - OuterHeight(b);
+        if (centerX.HasValue) staticX = centerX.Value - (width - dx) / 2;
+        if (centerY.HasValue) staticY = centerY.Value - (height - dy) / 2;
+        if (left.HasValue && right.HasValue && s.WidthSize.Unit != SizeUnit.Auto &&
+            s.Options?.Get("direction") == "rtl" && (s.AutoMargins & (AutoMargin.Left | AutoMargin.Right)) == 0) left = null;
         return new Point(Axis(left, right, staticX, dx, s.AutoMargins, AutoMargin.Left, AutoMargin.Right),
             Axis(top, bottom, staticY, dy, s.AutoMargins, AutoMargin.Top, AutoMargin.Bottom));
 
@@ -85,9 +203,10 @@ internal sealed partial class LayoutTree
         }
     }
 
-    private void CollectAbsolute(int owner, int parent, FragmentFlow target, float x, float y)
+    private void CollectAbsolute(int owner, int parent, FragmentFlow target, float x, float y, bool onlyFixed = false)
     {
         ref var wrapper = ref _boxes[parent];
+        onlyFixed |= PositionedContainer(wrapper.Style);
         x += wrapper.Local.X + wrapper.Style.PaddingLeft;
         y += wrapper.Local.Y + wrapper.Style.PaddingTop;
         var source = wrapper.Flow;
@@ -100,6 +219,7 @@ internal sealed partial class LayoutTree
             var position = Position(b.Style);
             if (position == BoxPosition.Absolute)
             {
+                if (b.Style.Flow!.FixedOwner is >= 0 and var fixedOwner ? fixedOwner != owner : onlyFixed) continue;
                 b.Owner = owner;
                 b.Slot = target.Rows.Count;
                 b.Inline = false;
@@ -108,8 +228,8 @@ internal sealed partial class LayoutTree
             else if (!b.Style.Fixed && source != null && b.Slot < source.Rows.Count)
             {
                 float top = source.Top(b.Slot);
-                if (b.AbsolutePath && !PositionedContainer(b.Style))
-                    CollectAbsolute(owner, n, target, x + source.Left(b.Slot), y + top);
+                if (b.AbsolutePath && !FixedContainer(b.Style))
+                    CollectAbsolute(owner, n, target, x + source.Left(b.Slot), y + top, onlyFixed);
                 if (!Floating(b.Style)) cursor = top + source.Rows[b.Slot].Height;
             }
         }

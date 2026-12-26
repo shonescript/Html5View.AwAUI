@@ -2,7 +2,8 @@ namespace Shone.Html5;
 
 internal sealed record CssTransitions(float[] Properties, float[] Duration, float[] Delay, CssEasing[] Curves)
 {
-    internal static readonly CssTransitions Initial = new([3], [0], [0], [CssEasing.Default]);
+    internal const int All = 63;
+    internal static readonly CssTransitions Initial = new([All], [0], [0], [CssEasing.Default]);
 
     internal int IndexOf(int mask)
     {
@@ -23,7 +24,7 @@ internal sealed partial class CssCascade
         var delay = values[(int)Property.TransitionDelay];
         var timing = values[(int)Property.TransitionTiming];
         if ((properties.Rank | duration.Rank | delay.Rank | timing.Rank) == 0) return null;
-        if (properties.Rank == 0 || properties.Unit == Unit.Initial) properties.Number = 3;
+        if (properties.Rank == 0 || properties.Unit == Unit.Initial) properties.Number = CssTransitions.All;
         bool inherit = properties.Unit == Unit.Inherit || duration.Unit == Unit.Inherit ||
             delay.Unit == Unit.Inherit || timing.Unit == Unit.Inherit;
         var key = (properties.Number, properties.Y, duration.Number, duration.Y, delay.Number, delay.Y, timing.Number, timing.Y);

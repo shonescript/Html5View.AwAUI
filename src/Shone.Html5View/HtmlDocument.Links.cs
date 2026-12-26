@@ -74,7 +74,7 @@ public sealed partial class HtmlDocument
         next.Address = pending.Address;
         next.UserAgent = UserAgent;
         next.AvailableScreen = AvailableScreen;
-        next.SetMediaPreferences(_reducedMotion, _darkScheme);
+        next.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
         next.Zoom = Zoom;
         return next;
     }
@@ -158,6 +158,8 @@ public sealed partial class HtmlDocument
         if (!listening && !Tree.TracksPointer && _dom.HoverTarget < 0 && _dom.PressedTarget < 0) return true;
         int previous = _dom.HoverTarget;
         int hit = type is "pointerleave" or "pointercancel" ? -1 : Tree.HitTest(new Point(pointer.X, pointer.Y));
+        int captured = _script?.PointerTarget(pointer.Id) ?? -1;
+        if (captured > 0 && _dom.ComposedConnected(captured)) hit = captured;
         if (hit == 0) hit = _dom.DocumentElement;
         if (pointer.Primary)
         {
@@ -172,7 +174,11 @@ public sealed partial class HtmlDocument
         if (!listening) return true;
         UpdateTime(_clock?.Invoke() ?? PageTime);
         var script = _script!;
-        if (type == "pointercancel" && previous > 0) script.DispatchPointer(type, previous, pointer);
+        if (type == "pointercancel")
+        {
+            script.DispatchPointer(type, hit > 0 ? hit : previous, pointer);
+            hit = -1;
+        }
         if (pointer.Primary && hit != previous)
         {
             if (previous > 0)

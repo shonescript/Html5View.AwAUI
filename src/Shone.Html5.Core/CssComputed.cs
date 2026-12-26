@@ -22,7 +22,8 @@ internal sealed partial class CssCascade
             "menu" or "summary" or "details" or "fieldset" or "legend" or "hgroup" or "search" or "figure" or "figcaption" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" => BoxDisplay.Block,
             "canvas" or "img" or "svg" or "iframe" or "video" or "input" or "textarea" or "button" or "select" or "progress" => BoxDisplay.InlineBlock,
             "audio" when _dom.Attribute(_element,"controls")!=null => BoxDisplay.InlineBlock,
-            "audio" or "source" or "datalist" => BoxDisplay.None,
+            "audio" or "source" or "datalist" or "rp" => BoxDisplay.None,
+            "ruby" => BoxDisplay.Ruby, "rt" => BoxDisplay.RubyText, "meter" => BoxDisplay.InlineBlock,
             "dialog" => BoxDisplay.Block,
             "table" => BoxDisplay.Table, "caption" => BoxDisplay.Caption,
             "colgroup" => BoxDisplay.ColumnGroup, "col" => BoxDisplay.Column,
@@ -32,6 +33,8 @@ internal sealed partial class CssCascade
         };
         if (hidden || tag == "noscript" && _dom.Scripting) display = BoxDisplay.None;
         display = (BoxDisplay)Scalar(values, Property.Display, (int)display, (int)parent.Display, (int)BoxDisplay.Inline);
+        if (_element >= 0 && _dom.Attribute(_element, "popover") != null && !_dom.PopoverOpen(_element) &&
+            !(tag == "dialog" && _dom.Attribute(_element, "open") != null)) display = BoxDisplay.None;
         float margin = tag == "body" ? 8 : 0;
         float padding = tag is "td" or "th" ? 1 : 0;
         var verticalAlign = tag switch
@@ -48,6 +51,7 @@ internal sealed partial class CssCascade
             "h1" => (2f, .67f), "h2" => (1.5f, .83f), "h3" => (1.17f, 1f),
             "h4" => (1f, 1.33f), "h5" => (.83f, 1.67f), "h6" => (.67f, 2.33f),
             "small" or "sub" or "sup" => (1f / 1.2f, 0f),
+            "rt" => (.5f, 0f),
             "pre" or "p" or "blockquote" or "ol" or "ul" or "menu" or "dl" or "figure" => (1f, 1f),
             "hr" => (1f, .5f),
             _ => (1f, 0f)
@@ -62,6 +66,17 @@ internal sealed partial class CssCascade
         float uaControlFont = nativeControl && values[(int)Property.FontSize].Rank == 0
             ? 13.333333f : Math.Min(16_777_216, parent.FontSize * scale);
         float font = Scalar(values, Property.FontSize, uaControlFont, parent.FontSize, 16, parent.FontSize);
+        var visual = ComputeVisual(values, parent.Visual, font);
+        var options = ComputeOptions(values, parent.Options, font, visual);
+        bool noAppearance = options?.Get("appearance") == "none";
+        _usesColorScheme |= options?.Get("color-scheme") is "light dark" or "dark light";
+        if (parent.Options?.Get("content-visibility") == "hidden") display = BoxDisplay.None;
+        bool darkControl = options?.Get("color-scheme") switch
+        {
+            "dark" or "only dark" => true,
+            "dark light" or "light dark" => _viewport.Dark,
+            _ => false
+        };
         if (root) _rootFont = font;
         if (_relativeLengths)
             foreach (ref var value in values)
@@ -111,7 +126,7 @@ internal sealed partial class CssCascade
             fg.Rank == 0 && tag == "mark" ? Color.Black :
             fg.Rank == 0 || fg.Unit is Unit.CurrentColor or Unit.Inherit ? parent.Foreground :
             fg.Unit == Unit.Initial ? Color.Black : Ink(fg, parent.Foreground);
-        if (nativeControl && fg.Rank == 0) foreground = disabledControl ? Color.FromRgb(117, 117, 117) : Color.Black;
+        if (nativeControl && fg.Rank == 0) foreground = disabledControl ? Color.FromRgb(117, 117, 117) : darkControl ? Color.White : Color.Black;
         var bg = values[(int)Property.Background];
         Color background = bg.Rank == 0 && tag == "mark" ? Color.FromRgb(255, 255, 0) :
             bg.Rank == 0 && nativeControl ? buttonControl ? Color.FromRgb(239, 239, 239) : disabledControl ? Color.FromRgb(240, 240, 240) : Color.White : bg.Unit switch
@@ -120,6 +135,7 @@ internal sealed partial class CssCascade
             Unit.Inherit => parent.Background,
             _ => Ink(bg, foreground)
         };
+        if (nativeControl && bg.Rank == 0 && darkControl) background = Color.FromRgb(42, 42, 42);
         ref readonly var shadowValue = ref values[(int)Property.BoxShadow];
         BoxShadow shadow = shadowValue.Unit switch
         {
@@ -130,7 +146,19 @@ internal sealed partial class CssCascade
         var ts = values[(int)Property.TextShadow];
         BoxShadow textShadow = ts.Rank == 0 || ts.Unit == Unit.Inherit ? parent.TextShadow :
             ts.Unit == Unit.Initial ? default : ComputedShadow(ts, foreground);
-        Color EffectColor(Declaration value, Color inherited) => value.Rank == 0 || value.Unit == Unit.Initial ? foreground :
+        bool forcedColors = _viewport.ForcedColors && options?.Get("forced-color-adjust") != "none";
+        if (forcedColors)
+        {
+            bool dark = _viewport.Dark;
+            foreground = link ? dark ? Color.FromRgb(255,255,0) : Color.FromRgb(0,0,180) :
+                disabledControl ? Color.FromRgb(128,128,128) : dark ? Color.White : Color.Black;
+            if (options?.Get("forced-color-adjust") == "preserve-parent-color" && (fg.Rank == 0 || fg.Unit == Unit.Inherit))
+                foreground = parent.Foreground;
+            if (root || background.A > 0) background = dark ? Color.Black : Color.White;
+            shadow = default;
+            textShadow = default;
+        }
+        Color EffectColor(Declaration value, Color inherited) => forcedColors || value.Rank == 0 || value.Unit == Unit.Initial ? foreground :
             value.Unit == Unit.Inherit ? inherited : Ink(value, foreground);
         var objectPosition = values[(int)Property.ObjectPosition];
         var transform = values[(int)Property.Transform];
@@ -143,7 +171,15 @@ internal sealed partial class CssCascade
             rotate.Rank == 0 ? CssTransform.Identity : TransformValue(rotate, CssTransform.Identity),
             translate.Rank == 0 ? CssTransform.Identity : TransformValue(translate, CssTransform.Identity));
         var matrix = scaleValue.Rank == 0 && rotate.Rank == 0 && translate.Rank == 0 ? channels.Matrix : channels.Compose();
+        bool magnified = false;
+        if (options?.Get("zoom") is { } zoom && ScaleNumber(zoom, out var factor) && factor is > 0 and not 1)
+        {
+            magnified = true;
+            matrix = matrix.Then(new CssTransform(System.Numerics.Matrix3x2.CreateScale(factor),default,default));
+        }
         FlowStyle? flow = _mayHaveFlow ? Flow(values, parent.Flow, font) : null;
+        if (_dom.PopoverOpen(_element) && values[(int)Property.Position].Rank == 0)
+            flow = (flow ?? FlowStyle.Default) with { Position = BoxPosition.Fixed, Top = new(0, SizeUnit.Pixels), Left = new(0, SizeUnit.Pixels) };
         bool collapse = Flag(values, Property.Collapse, parent.Collapse, tag != "table" && parent.Collapse);
         float borderScale = !collapse ? 1 : display switch
         {
@@ -152,6 +188,7 @@ internal sealed partial class CssCascade
             _ => 1
         };
         float uaBorderWidth = tag == "fieldset" || buttonControl || textInput ? 2 : tag is "select" or "textarea" or "hr" ? 1 : 0;
+        if (noAppearance && nativeControl) uaBorderWidth = 0;
         float topInset = textArea || buttonControl ? 2 : tag == "fieldset" ? .35f * font : textInput ? 1 : padding;
         float bottomInset = tag == "fieldset" ? .625f * font : topInset;
         float sideInset = buttonControl ? 6 : tag == "fieldset" ? .75f * font :
@@ -191,11 +228,30 @@ internal sealed partial class CssCascade
             flow = (flow ?? FlowStyle.Default) with { MinWidth = new(0, SizeUnit.MinContent) };
         if (tag == "legend" && values[(int)Property.Width].Rank == 0) width = new(0, SizeUnit.FitContent);
         var height = Size(values[(int)Property.Height], font, parent.HeightSize);
+        var containment = options?.Get("contain");
+        if (options?.Get("content-visibility") == "hidden" || containment is "strict" || containment?.Contains("size", StringComparison.Ordinal) == true)
+        {
+            var intrinsic = options!.Sides("contain-intrinsic-size");
+            if (height.Unit == SizeUnit.Auto && containment != "inline-size")
+                height = new(intrinsic.Right, SizeUnit.Pixels);
+            if (width.Unit == SizeUnit.Auto && intrinsic.Top > 0 && display == BoxDisplay.InlineBlock)
+                width = new(intrinsic.Top, SizeUnit.Pixels);
+        }
         float ratio = values[(int)Property.AspectRatio].Number;
         if (ratio > 0 && height.Unit == SizeUnit.Auto && width.Unit == SizeUnit.Pixels)
             height = new(width.Value / ratio, SizeUnit.Pixels);
         var overflowX = (OverflowMode)Scalar(values, Property.ClipX, 0, (int)parent.OverflowX);
         var overflowY = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.OverflowY);
+        if (containment is "strict" or "content" || containment?.Contains("paint", StringComparison.Ordinal) == true)
+        {
+            if (overflowX == OverflowMode.Visible) overflowX = OverflowMode.Clip;
+            if (overflowY == OverflowMode.Visible) overflowY = OverflowMode.Clip;
+        }
+        float gutter = options?.Get("scrollbar-gutter") is "stable" or "stable both-edges" or "both-edges stable" &&
+            overflowY >= OverflowMode.Hidden ? options.Get("scrollbar-width") switch { "none" => 0, "thin" => 8, _ => 16 } : 0;
+        var trim = parent.Options?.Get("margin-trim");
+        bool trimFirst = trim is "block" or "block-start" && _dom.PreviousSibling(_element) < 0;
+        bool trimLast = trim is "block" or "block-end" && _dom.NextSibling(_element) < 0;
         if (overflowX >= OverflowMode.Hidden || overflowY >= OverflowMode.Hidden)
         {
             if (overflowX < OverflowMode.Hidden) overflowX = overflowX == OverflowMode.Clip ? OverflowMode.Hidden : OverflowMode.Auto;
@@ -211,7 +267,15 @@ internal sealed partial class CssCascade
         ref readonly var indent = ref values[(int)Property.TextIndent];
         return new()
         {
-            Display = special ? BoxDisplay.None : display,
+            Visual = visual,
+            Options = options,
+            MaskStack = values[(int)Property.MaskLayers].Unit == Unit.Inherit ? parent.MaskStack :
+                values[(int)Property.MaskLayers].Number > 0 ? _gradientStacks[(int)values[(int)Property.MaskLayers].Number - 1] : null,
+            Ruby = display == BoxDisplay.Ruby, RubyText = display == BoxDisplay.RubyText,
+            Display = special ? BoxDisplay.None : display switch
+            {
+                BoxDisplay.Ruby => BoxDisplay.InlineBlock, BoxDisplay.RubyText => BoxDisplay.Inline, _ => display
+            },
             Grid = values[(int)Property.Grid].Rank != 0 ? _grid!.Resolve(parent.Grid, parent.FontSize) :
                 display is BoxDisplay.Grid or BoxDisplay.InlineGrid ? GridStyle.Default : null,
             WidthSpecified = values[(int)Property.Width].Rank != 0,
@@ -223,14 +287,15 @@ internal sealed partial class CssCascade
             WidthSize = width,
             HeightSize = height,
             AutoMargins = autoMargins,
-            MarginTop = Scalar(values, Property.MarginTop, vertical, parent.MarginTop, em: font),
+            MarginTop = trimFirst ? 0 : Scalar(values, Property.MarginTop, vertical, parent.MarginTop, em: font),
             MarginRight = Scalar(values, Property.MarginRight, horizontal, parent.MarginRight, em: font),
-            MarginBottom = Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),
+            MarginBottom = trimLast ? 0 : Scalar(values, Property.MarginBottom, vertical, parent.MarginBottom, em: font),
             MarginLeft = Scalar(values, Property.MarginLeft, tag == "dd" ? 40 : horizontal, parent.MarginLeft, em: font),
             PaddingTop = Scalar(values, Property.PaddingTop, topInset, parent.PaddingTop, em: font) + borderScale * (edges?.Top ?? 0),
-            PaddingRight = Scalar(values, Property.PaddingRight, sideInset, parent.PaddingRight, em: font) + borderScale * (edges?.Right ?? 0),
+            PaddingRight = gutter + Scalar(values, Property.PaddingRight, sideInset, parent.PaddingRight, em: font) + borderScale * (edges?.Right ?? 0),
             PaddingBottom = Scalar(values, Property.PaddingBottom, bottomInset, parent.PaddingBottom, em: font) + borderScale * (edges?.Bottom ?? 0),
-            PaddingLeft = Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : sideInset, parent.PaddingLeft, em: font) + borderScale * (edges?.Left ?? 0),
+            PaddingLeft = (gutter > 0 && options!.Get("scrollbar-gutter") != "stable" ? gutter : 0) +
+                Scalar(values, Property.PaddingLeft, tag is "ul" or "ol" or "menu" ? 40 : sideInset, parent.PaddingLeft, em: font) + borderScale * (edges?.Left ?? 0),
             Align = (TextAlign)Scalar(values, Property.Align, (int)align, (int)parent.Align),
             Vertical = verticalAlign,
             VerticalOffset = verticalAlign != CellAlign.Length ? default :
@@ -262,7 +327,7 @@ internal sealed partial class CssCascade
                 ? SnapBorder(Scalar(values, Property.OutlineWidth, 3, parent.OutlineWidth, 3, font)) : 0,
             ImportantOpacity = (values[(int)Property.Opacity].Rank & Important) != 0,
             ImportantTransform = (transform.Rank & Important) != 0,
-            HasTransform = (transform.Unit == Unit.Inherit ? parent.HasTransform : transform.Rank != 0 && transform.Unit != Unit.Initial) ||
+            HasTransform = magnified || (transform.Unit == Unit.Inherit ? parent.HasTransform : transform.Rank != 0 && transform.Unit != Unit.Initial) ||
                 scaleValue.Rank != 0 && scaleValue.Unit != Unit.Initial || rotate.Rank != 0 && rotate.Unit != Unit.Initial || translate.Rank != 0 && translate.Unit != Unit.Initial,
             Opacity = Scalar(values, Property.Opacity, 1, parent.Opacity, 1),
             Transform = matrix,
@@ -281,18 +346,20 @@ internal sealed partial class CssCascade
                 values[(int)Property.Filter].Number > 0 ? _filters[(int)values[(int)Property.Filter].Number-1] : null,
             BackdropFilter = values[(int)Property.BackdropFilter].Unit == Unit.Inherit ? parent.BackdropFilter :
                 values[(int)Property.BackdropFilter].Number > 0 ? _filters[(int)values[(int)Property.BackdropFilter].Number-1] : null,
-            Image = values[(int)Property.Image].Unit == Unit.Inherit ? parent.Image :
+            Image = forcedColors ? null : values[(int)Property.Image].Unit == Unit.Inherit ? parent.Image :
                 values[(int)Property.Image].Number is > 0 ? _gradients[(int)values[(int)Property.Image].Number - 1] : null,
-            ImageStack = values[(int)Property.ImageLayers].Unit == Unit.Inherit ? parent.ImageStack :
+            ImageStack = forcedColors ? null : values[(int)Property.ImageLayers].Unit == Unit.Inherit ? parent.ImageStack :
                 values[(int)Property.ImageLayers].Number is > 0 ? _gradientStacks[(int)values[(int)Property.ImageLayers].Number - 1] : null,
             AspectRatio = ratio > 0 ? ratio : 0,
             Backdrop = ComputeBackdrop(values,parent.Backdrop),
             OverflowX = overflowX, OverflowY = overflowY, Flow = flow,
             BorderBox = Flag(values, Property.BorderBox, parent.BorderBox, tag is "table" or "select" || buttonControl || inputType is "checkbox" or "radio" or "search"),
             IgnorePointer = Flag(values, Property.PointerEvents, parent.IgnorePointer, parent.IgnorePointer),
+            Inert = parent.Inert || _element >= 0 && _dom.Attribute(_element, "inert") != null,
             Invisible = Flag(values, Property.Visibility, parent.Invisible, parent.Invisible),
             ContainerName = values[(int)Property.ContainerName].Number is > 0 and var key ? _containerNames![(int)key - 1] : null,
-            ContainerInline = Scalar(values, Property.ContainerType, 0, 0) != 0
+            ContainerInline = Scalar(values, Property.ContainerType, 0, 0) == 1,
+            ContainerScroll = Scalar(values, Property.ContainerType, 0, 0) == 2
         };
     }
 

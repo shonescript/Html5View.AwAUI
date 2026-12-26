@@ -5,14 +5,24 @@ namespace Shone.Html5;
 
 // A closed shape is flattened only when its reference dimensions change.
 // Prefix lengths give distance-paced motion even for eccentric ellipses.
-internal sealed class CssTrajectory(CssClip? shape)
+internal sealed class CssTrajectory(CssClip? shape, string? pathData = null)
 {
     internal readonly CssClip? Shape = shape;
+    internal readonly string? PathData = pathData;
     private const int Steps = 64;
-    private readonly Vector2[] _points = new Vector2[4 * Steps + 5];
-    private readonly float[] _lengths = new float[4 * Steps + 5];
+    private readonly Vector2[] _points = new Vector2[pathData == null ? 4 * Steps + 5 : 1024];
+    private readonly float[] _lengths = new float[pathData == null ? 4 * Steps + 5 : 1024];
     private RoundRect _previous;
     private int _count;
+    private bool _truncated;
+    internal bool Valid => !_truncated && _count > 0;
+    internal void AddPoint(Vector2 p, bool move)
+    {
+        if (_count == _points.Length || !float.IsFinite(p.X + p.Y)) { _truncated = true; return; }
+        if (!move) { Append(p.X, p.Y); return; }
+        if (_count > 0) _lengths[_count] = _lengths[_count - 1];
+        _points[_count++] = p;
+    }
 
     private void Append(float x, float y)
     {
@@ -59,11 +69,16 @@ internal sealed class CssTrajectory(CssClip? shape)
     {
         var local = new Rect(0, 0, reference.Width, reference.Height);
         var outline = Shape?.Resolve(local) ?? CssMotion.RoundBox(local, radius);
-        if (_count == 0 || !_previous.Equals(outline)) Flatten(outline);
+        if (PathData == null && (_count == 0 || !_previous.Equals(outline))) Flatten(outline);
         if (_count < 2 || _lengths[_count - 1] <= 0) return Matrix3x2.Identity;
         float total = _lengths[_count - 1];
-        float distance = (motion.Distance.Resolve(total) ?? 0) % total;
-        if (distance < 0) distance += total;
+        float distance = motion.Distance.Resolve(total) ?? 0;
+        if (PathData == null || PathData[^1] is 'z' or 'Z')
+        {
+            distance %= total;
+            if (distance < 0) distance += total;
+        }
+        else distance = Math.Clamp(distance, 0, total);
         int lo = 0, hi = _count - 1;
         while (lo + 1 < hi)
         {
@@ -108,19 +123,29 @@ internal sealed partial class CssCascade
     {
         if (text is "none") return true;
         CssClip? shape = null;
+        string? pathData = null;
+        CssTrajectory? parsed = null;
         if (text is not "border-box")
         {
             if (text.EndsWith(" border-box")) text = text[..^11].TrimEnd();
             else if (text.StartsWith("border-box ")) text = text[11..].TrimStart();
-            if (!ClipShape(text, out shape)) return false;
+            if (text.StartsWith("path(", StringComparison.OrdinalIgnoreCase) && text.EndsWith(")"))
+            {
+                var args = text[5..^1].Trim();
+                if (args.Length < 3 || args[0] is not ('\'' or '"') || args[^1] != args[0]) return false;
+                pathData = args[1..^1].Trim().ToString();
+                parsed = new CssTrajectory(null, pathData);
+                if (!SvgMetrics.TraceMotion(pathData, parsed)) return false;
+            }
+            else if (!ClipShape(text, out shape)) return false;
         }
         if (owner == null) return true;
-        int n = owner._paths.FindIndex(path => path.Shape == shape);
+        int n = owner._paths.FindIndex(path => path.Shape == shape && path.PathData == pathData);
         if (n < 0)
         {
             if (owner._paths.Count >= 256) return false;
             n = owner._paths.Count;
-            owner._paths.Add(new(shape));
+            owner._paths.Add(parsed ?? new(shape));
         }
         d.Number = n + 1;
         return true;

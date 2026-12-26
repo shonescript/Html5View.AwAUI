@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Numerics;
 using AwAUI;
 using Jaunt;
@@ -12,6 +11,7 @@ internal sealed partial class PageScript
     {
         var contexts = new Dictionary<JsValue, int>();
         var images = new Dictionary<JsValue, (int Id, bool Canvas)>();
+        BindBitmaps(engine, canvas, images);
         var gradients = new Dictionary<JsValue, PageGradient>();
         var wrappers = new Dictionary<PageGradient, JsValue>();
         var patterns = new Dictionary<JsValue, PagePattern>();
@@ -19,6 +19,7 @@ internal sealed partial class PageScript
         var paths = new Dictionary<JsValue,PagePath>();
         var number = engine.GetGlobal("Number");
         engine.SetFunction<JsValue, int, JsValue>("__page_context", (context, id) => { contexts.Add(context, id); return default; });
+        engine.SetFunction<JsValue>("__page_dropPaintContext", context => contexts.Remove(context));
         engine.SetFunction("__page_source", (ref JsCallContext c) =>
         {
             images.Add(c[0], (c.GetInt32(1), c.GetBoolean(2)));
@@ -232,19 +233,18 @@ internal sealed partial class PageScript
         {
             byte[]? rgba = canvas.Read(Id(ref c), c.GetInt32(0), c.GetInt32(1), c.GetInt32(2), c.GetInt32(3));
             if (rgba == null) return default;
+            if (c.GetBoolean(4)) ConvertCanvasGamut(rgba, true);
             return Convert.ToBase64String(rgba);
         });
         engine.SetFunction("__page_putPixels", (ref JsCallContext c) =>
         {
             int id = Id(ref c), w = c.GetInt32(2), h = c.GetInt32(3);
             if (w <= 0 || h <= 0 || (long)w*h > PageCanvas.MaxPixelsPerCall) throw c.TypeError("Invalid pixel buffer.");
-            byte[] data = new byte[w*h*4];
-            for (int i = 0; i < data.Length; i++)
-            {
-                var value = c.GetOwnDataProperty(c[8], i.ToString(CultureInfo.InvariantCulture));
-                if (!value.IsNumber) throw c.TypeError("Expected pixel data.");
-                data[i] = (byte)value.AsNumber();
-            }
+            string input = c.GetString(8)!;
+            if (input.Length != (w * h * 4 + 2) / 3 * 4) throw c.TypeError("Invalid pixel data.");
+            var data = Convert.FromBase64String(input);
+            if (data.Length != w * h * 4) throw c.TypeError("Invalid pixel data.");
+            if (c.GetBoolean(9)) ConvertCanvasGamut(data, false);
             canvas.Put(id, c.GetInt32(0), c.GetInt32(1), w, h, data, new PixelRect(c.GetInt32(4), c.GetInt32(5), c.GetInt32(6), c.GetInt32(7)));
             return default;
         });
@@ -331,29 +331,35 @@ internal sealed partial class PageScript
             livePixels.push({ref:new WeakRef(buffer),size});
             pixelBuffers.add(buffer);pixelBytes+=size;
           }
+          function canvasGamut(options,fallback='srgb'){
+            const value=options?.colorSpace??fallback;
+            if(value!=='srgb'&&value!=='display-p3')throw new TypeError('Unsupported canvas color space');
+            return value;
+          }
           class ImageData {
-            constructor(w,h,rows) {
+            constructor(w,h,rows,options) {
               let data;
               if(w instanceof Uint8ClampedArray){
                 data=w; w=h>>>0;
+                if(typeof rows==='object'){options=rows;rows=undefined}
                 if(!data.length || data.length%4) throw new DOMException('Invalid length','InvalidStateError');
                 h=rows===undefined ? data.length/(4*w) : rows>>>0;
                 if(!Number.isInteger(h) || w*h*4!==data.length) throw new DOMException('Invalid size','IndexSizeError');
-              } else { w=w>>>0; h=h>>>0; }
+              } else { w=w>>>0; h=h>>>0; options=rows; }
               pixelSize(w,h);
               data??=new Uint8ClampedArray(w*h*4);
               chargePixels(data);
-              Object.defineProperties(this,{width:{value:w},height:{value:h},colorSpace:{value:'srgb'},data:{value:data}});
+              Object.defineProperties(this,{width:{value:w},height:{value:h},colorSpace:{value:canvasGamut(options)},data:{value:data}});
             }
           }
           const readHints=new WeakMap();
           class CanvasRenderingContext2D {
             constructor(canvas,options) {
               Object.defineProperty(this, 'canvas', { value: canvas });
-              readHints.set(this,!!options?.willReadFrequently);
+              readHints.set(this,{colorSpace:canvasGamut(options),willReadFrequently:!!options?.willReadFrequently});
             }
             getContextAttributes(){
-              return {alpha:true,colorSpace:'srgb',desynchronized:false,willReadFrequently:readHints.get(this)};
+              return {alpha:true,desynchronized:false,...readHints.get(this)};
             }
             setLineDash(values) { host.setDash.call(this,...values); }
             setTransform(a,b,c,d,e,f) {
@@ -395,7 +401,8 @@ internal sealed partial class PageScript
             createRadialGradient(x,y,r,x1,y1,r1) { return host.gradient.call(this,new CanvasGradient(),+x,+y,radius(r),+x1,+y1,radius(r1)); }
             createPattern(image,repetition='repeat') {
               const modes={repeat:0,'repeat-x':1,'repeat-y':2,'no-repeat':3};
-              if (!(image instanceof HTMLImageElement||image instanceof HTMLCanvasElement)) throw new TypeError('Expected an image or canvas');
+              if (!(image instanceof HTMLImageElement||image instanceof HTMLCanvasElement||image instanceof OffscreenCanvas||
+                   image instanceof ImageBitmap||image instanceof VideoFrame)) throw new TypeError('Expected an image or canvas');
               repetition=String(repetition??'')||'repeat';
               if (!Object.hasOwn(modes,repetition)) throw new DOMException('Invalid pattern repetition','SyntaxError');
               if(image instanceof HTMLCanvasElement)host.prepareCanvas(idOf(image));
@@ -411,15 +418,18 @@ internal sealed partial class PageScript
               if(w===undefined) host.paintText.call(this,true,String(text),+x,+y);
               else host.paintText.call(this,true,String(text),+x,+y,+w);
             }
-            createImageData(w,h) { return w instanceof ImageData ? new ImageData(w.width,w.height) : new ImageData(Math.abs(w|0),Math.abs(h|0)); }
-            getImageData(x,y,w,h) {
+            createImageData(w,h,options) {
+              return w instanceof ImageData ? new ImageData(w.width,w.height,w) :
+                new ImageData(Math.abs(w|0),Math.abs(h|0),{colorSpace:canvasGamut(options,readHints.get(this).colorSpace)});
+            }
+            getImageData(x,y,w,h,options) {
               x|=0; y|=0; w|=0; h|=0;
               if(w<0){x+=w;w=-w;} if(h<0){y+=h;h=-h;}
               pixelSize(w,h,1048576);
-              const result=new ImageData(w,h);
+              const result=new ImageData(w,h,{colorSpace:canvasGamut(options,readHints.get(this).colorSpace)});
               const bytesPerRow=w*4,rowsPerChunk=Math.max(1,Math.floor(6291456/bytesPerRow));
               for(let row=0;row<h;row+=rowsPerChunk){
-                const rows=Math.min(rowsPerChunk,h-row),encoded=host.readPixels.call(this,x,y+row,w,rows);
+                const rows=Math.min(rowsPerChunk,h-row),encoded=host.readPixels.call(this,x,y+row,w,rows,result.colorSpace==='display-p3');
                 if (!encoded) throw new DOMException('Unsupported canvas readback operation or budget exceeded','NotSupportedError');
                 result.data.set(Uint8Array.fromBase64(encoded),row*bytesPerRow);
               }
@@ -433,7 +443,8 @@ internal sealed partial class PageScript
               if(w<0){sx+=w;w=-w;} if(h<0){sy+=h;h=-h;}
               const right=Math.min(image.width,sx+w), bottom=Math.min(image.height,sy+h);
               sx=Math.max(0,sx); sy=Math.max(0,sy);
-              if (right>sx && bottom>sy) host.putPixels.call(this,x|0,y|0,image.width,image.height,sx,sy,right-sx,bottom-sy,image.data);
+              if (right>sx && bottom>sy) host.putPixels.call(this,x|0,y|0,image.width,image.height,sx,sy,right-sx,bottom-sy,
+                byteView(image.data).toBase64(),image.colorSpace==='display-p3');
             }
           }
           for (const method of ['save','restore','reset','translate','scale','rotate','transform','resetTransform','beginPath',
@@ -444,7 +455,8 @@ internal sealed partial class PageScript
             getTransform:host.getTransform, getLineDash:host.getLineDash
           });
           for (const key of ['fillStyle','strokeStyle','lineWidth','lineCap','lineJoin','miterLimit','lineDashOffset','globalAlpha',
-            'globalCompositeOperation','font','textAlign','textBaseline','imageSmoothingEnabled','filter','shadowBlur','shadowColor','shadowOffsetX','shadowOffsetY']) {
+            'globalCompositeOperation','font','textAlign','textBaseline','letterSpacing','wordSpacing','fontKerning',
+            'imageSmoothingEnabled','filter','shadowBlur','shadowColor','shadowOffsetX','shadowOffsetY']) {
             Object.defineProperty(CanvasRenderingContext2D.prototype,key,{
               enumerable:true,configurable:true,
               get(){return host.canvasStyle.call(this,key);},
@@ -457,5 +469,5 @@ internal sealed partial class PageScript
               }
             });
           }
-        """;
+        """ + BitmapBindings;
 }

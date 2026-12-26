@@ -34,6 +34,7 @@ internal sealed partial class RetainedCanvas
             "font" => ctx.Font, "textAlign" => Alignments[(int)ctx.TextAlign], "textBaseline" => Baselines[(int)ctx.TextBaseline],
             "imageSmoothingEnabled" => ctx.ImageSmoothingEnabled,
             "filter" => ctx.FilterText,
+            "letterSpacing" => ctx.Spacing(false), "wordSpacing" => ctx.Spacing(true), "fontKerning" => ctx.FontKerning,
             "shadowColor" => Style(new CanvasStyle(ctx.ShadowColor)),
             "shadowBlur" => ctx.ShadowBlur, "shadowOffsetX" => ctx.ShadowOffsetX, "shadowOffsetY" => ctx.ShadowOffsetY,
             _ => throw new ArgumentOutOfRangeException(nameof(name))
@@ -62,6 +63,8 @@ internal sealed partial class RetainedCanvas
                 ctx.TextBaseline = (CanvasTextBaseline)baseline; break;
             case "imageSmoothingEnabled": ctx.ImageSmoothingEnabled = (bool)value; break;
             case "filter": ctx.FilterText=(string)value;break;
+            case "letterSpacing": case "wordSpacing": ctx.SetSpacing(name == "wordSpacing", (string)value); break;
+            case "fontKerning": ctx.FontKerning = (string)value; break;
             case "shadowColor" when Canvas2DStyleParser.TryParseColor((string)value,out var color): ctx.ShadowColor=color; break;
             case "shadowBlur" when value is float blur and <=256: ctx.ShadowBlur=blur; break;
             case "shadowOffsetX":ctx.ShadowOffsetX=(float)value;break;

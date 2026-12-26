@@ -4,11 +4,15 @@ namespace Shone.Html5;
 
 internal sealed partial class PageScript
 {
-    private JsFunction? _resizeStep, _sampleIntersections, _intersectionTask;
+    private JsFunction? _resizeStep, _sampleIntersections, _intersectionTask, _sampleProgress;
     private LayoutTree? _sampling;
 
     private void BindLayoutObservers(JsEngine engine)
     {
+        engine.SetFunction<JsValue>("__page_watchProgress", callback =>
+        {
+            _sampleProgress = callback.IsFunction ? JsFunction.FromValue(engine, callback) : null;
+        });
         engine.SetFunction<JsValue, JsValue, JsValue>("__page_watchLayout", (resize, intersection) =>
         {
             _resizeStep = resize.IsFunction ? JsFunction.FromValue(engine, resize) : null;
@@ -37,7 +41,8 @@ internal sealed partial class PageScript
 
     internal void AfterLayout(LayoutTree tree)
     {
-        if (_resizeStep == null && _sampleIntersections == null) return;
+        if (_resizeStep == null && _sampleIntersections == null && _sampleProgress == null &&
+            (_painters.Count == 0 || tree.BackgroundOwners.Count == 0 && _paintCache == null)) return;
         var engine = Enter();
         _sampling = tree;
         try
@@ -52,11 +57,18 @@ internal sealed partial class PageScript
                 if (pass == 8) throw new InvalidOperationException("ResizeObserver feedback limit exceeded.");
                 tree.Ensure();
             }
+            if (_sampleProgress != null)
+            {
+                engine.Invoke(_sampleProgress);
+                Checkpoint(engine);
+                tree.Ensure();
+            }
             if (_sampleIntersections != null)
             {
                 engine.Invoke(_sampleIntersections, _now);
                 Checkpoint(engine);
             }
+            if (_painters.Count != 0) UpdatePaintTiles(engine, tree);
             ReportErrors();
         }
         finally { _sampling = null; Exit(engine); }

@@ -18,8 +18,16 @@ public interface IHtmlMediaPlayer : IDisposable
     void Seek(double seconds);
     void SetVolume(double volume, bool muted) { }
     void SetPlaybackRate(double rate) { }
+    void SetLooping(bool loop) { }
     /// <summary>Owner-thread bounds in CSS pixels. Empty visibleBounds hides a native overlay.</summary>
     void SetPresentation(Rect bounds, Rect visibleBounds, bool controls) { }
+}
+
+/// <summary>An optional native video window. Closing the window returns the video to its original owner.</summary>
+public interface IHtmlPictureInPicturePlayer
+{
+    Size? OpenPictureInPicture(Action closed);
+    void ClosePictureInPicture();
 }
 
 /// <summary>Report transport events on the owning page thread. False means stale or backpressured.</summary>
@@ -52,6 +60,16 @@ public sealed class HtmlMediaSession
         (width==0 && height==0 || IsVideo && width is >0 and <=16384 && height is >0 and <=16384) &&
         _publish("loadedmetadata",duration,null,new(width,height));
     public bool Playing() => _publish("playing",0,null,default);
+    public bool Paused() => _publish("pause",0,null,default);
+    public bool Ready() => _publish("ready",0,null,default);
+    public bool Progress(double fraction) => fraction is >=0 and <=1 && _publish("progress",fraction,null,default);
+    public bool Buffering(bool active,double fraction) => fraction is >=0 and <=1 &&
+        _publish(active?"waiting":"ready",fraction,null,default);
+    /// <summary>A changed media clock sampled while a native video surface is visible.
+    /// No decoded bitmap or hardware frame count is implied.</summary>
+    public bool VideoPosition(double seconds,int width,int height) => IsVideo &&
+        double.IsFinite(seconds) && seconds>=0 && width is >0 and <=16384 && height is >0 and <=16384 &&
+        _publish("nativeposition",seconds,null,new(width,height));
     public bool Position(double seconds,Bitmap? frame=null) =>
         double.IsFinite(seconds) && seconds>=0 && (frame==null || IsVideo && !frame.IsDisposed &&
         frame.Width is >0 and <=16384 && frame.Height is >0 and <=16384 && (long)frame.Width*frame.Height<=8_388_608) &&
@@ -65,6 +83,15 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
     internal Action<int,Size>? VideoSizeChanged;
     internal Func<HtmlSocketSession,IHtmlSocketTransport?>? Socket;
     internal Func<HtmlMediaSession,IHtmlMediaPlayer?>? Media;
+    internal Func<string,bool>? AcceptsType;
+    internal bool AllowPictureInPicture;
+    internal Size? PictureInPicture(int id,bool open)
+    {
+        if (!AllowPictureInPicture || !_channels.TryGetValue(id,out var channel) || channel.Invalid || channel.Ended ||
+            dom.Tag(channel.Node)!="video" || channel.Adapter is not IHtmlPictureInPicturePlayer player) return null;
+        if (!open) { player.ClosePictureInPicture(); return null; }
+        return player.OpenPictureInPicture(() => Publish(channel,"leavepictureinpicture","",0));
+    }
     private sealed class Channel(int id,int node)
     {
         internal readonly int Id=id, Node=node;
@@ -76,7 +103,8 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
         internal long FrameVersion;
         internal int Presented;
         internal int CallbackThrough;
-        internal double MediaTime;
+        internal double MediaTime, Duration, Buffered;
+        internal bool Playing, Muted;
         internal PixelSize Size;
         internal (Rect Bounds,Rect Visible,bool Controls)? Presentation;
     }
@@ -86,6 +114,14 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
     private int _serial;
     internal bool Pending => _events.Count!=0;
     internal bool IsActive(int id) => _channels.TryGetValue(id,out var channel) && !channel.Invalid && !channel.Ended;
+
+    internal (bool Playing, bool Muted, float Position, float Buffered) ControlState(int node)
+    {
+        foreach (var c in _channels.Values)
+            if (c.Node == node && !c.Invalid && !c.Ended)
+                return (c.Playing, c.Muted, c.Duration > 0 ? (float)Math.Clamp(c.MediaTime / c.Duration, 0, 1) : 0, (float)c.Buffered);
+        return default;
+    }
 
     // Platform calls may cause source changes. Snapshot the bounded set without a heap allocation.
     private int Snapshot(Span<int> ids)
@@ -121,17 +157,20 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
             if (c.NewFrame)
             {
                 c.NewFrame=false;
-                c.Presented++;
-                if (c.CallbackThrough>0 && _events.Count<112)
-                {
-                    _events.Enqueue((c,"videoframe",FormattableString.Invariant($"{c.Presented},{c.CallbackThrough}"),c.MediaTime,frame.Size));
-                    c.CallbackThrough=0;
-                    request();
-                }
+                Presented(c, frame.Size);
             }
             return frame;
         }
         return null;
+    }
+
+    private void Presented(Channel channel, PixelSize size)
+    {
+        channel.Presented++;
+        if (channel.CallbackThrough<=0 || _events.Count>=112) return;
+        _events.Enqueue((channel,"videoframe",FormattableString.Invariant($"{channel.Presented},{channel.CallbackThrough}"),channel.MediaTime,size));
+        channel.CallbackThrough=0;
+        request();
     }
 
     private bool Publish(Channel channel,string type,string data,double value,Bitmap? frame=null,PixelSize size=default)
@@ -155,6 +194,20 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
         }
         if (type=="message"&&(!channel.Open||channel.Closing))return false;
         if (type is "close" or "error")channel.Ended=true;
+        bool nativePosition=type=="nativeposition";
+        if (nativePosition) type="timeupdate";
+        if (channel.Node>=0)
+        {
+            switch(type)
+            {
+                case "loadedmetadata":channel.Duration=value;break;
+                case "playing":channel.Playing=true;break;
+                case "pause" or "ended" or "error":channel.Playing=false;break;
+                case "timeupdate":channel.MediaTime=value;break;
+                case "progress":channel.Buffered=value;break;
+            }
+            if (dom.Attribute(channel.Node,"controls")!=null) damage(channel.Node);
+        }
         if (frame!=null && (channel.Frame!=frame || channel.FrameVersion!=frame.Version))
         {
             channel.Frame=frame;
@@ -164,6 +217,7 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
             damage(channel.Node);
         }
         _events.Enqueue((channel,type,data,value,size));
+        if (nativePosition) Presented(channel,size);
         request();
         return true;
     }
@@ -248,7 +302,11 @@ internal sealed class PageChannels(DomTree dom,Action request,Action<int> damage
                     case "play":player.Play();return true;
                     case "pause":player.Pause();return true;
                     case "seek" when double.IsFinite(value)&&value>=0:player.Seek(value);return true;
-                    case "volume" when value is >=0 and <=1:player.SetVolume(value,data=="muted");return true;
+                    case "volume" when value is >=0 and <=1:
+                        player.SetVolume(value,data=="muted");c.Muted=data=="muted"||value==0;
+                        if(dom.Attribute(c.Node,"controls")!=null)damage(c.Node);
+                        return true;
+                    case "loop":player.SetLooping(value!=0);return true;
                     case "rate" when value is >=.0625 and <=16:player.SetPlaybackRate(value);return true;
                 }
             }

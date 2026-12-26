@@ -120,10 +120,16 @@ public sealed partial class HtmlDocument
     // Reject oversized canvas or local image descriptors before the GIF compositor allocates.
     private bool CheckGif(ReadOnlySpan<byte> data)
     {
+        if (!ValidGif(data)) return false;
+        return ReserveVersion(BinaryPrimitives.ReadUInt16LittleEndian(data[6..]) * BinaryPrimitives.ReadUInt16LittleEndian(data[8..]));
+    }
+
+    internal static bool ValidGif(ReadOnlySpan<byte> data)
+    {
         if (data.Length<14) return false;
         int width=BinaryPrimitives.ReadUInt16LittleEndian(data[6..]);
         int height=BinaryPrimitives.ReadUInt16LittleEndian(data[8..]);
-        if (width is <1 or >4096 || height is <1 or >4096 || (long)width * height > MaxPixelsPerImage || !ReserveVersion(width*height)) return false;
+        if (width is <1 or >4096 || height is <1 or >4096 || (long)width * height > MaxPixelsPerImage) return false;
         int cursor=13+Palette(data[10]),count=0;
         while (cursor<data.Length)
         {

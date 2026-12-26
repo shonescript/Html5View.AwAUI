@@ -9,10 +9,12 @@ internal readonly record struct PagePointer(float X, float Y, int Id = 1, string
 internal sealed partial class PageScript
 {
     private const string HandlerBindings = """
-          for (const type of ['click','load','error','input','beforeinput','beforematch','compositionstart','compositionupdate','compositionend','scroll','wheel','toggle','keydown','resize','readystatechange','loadend',
+          for (const type of ['click','load','error','input','beforeinput','beforematch','compositionstart','compositionupdate','compositionend','scroll','wheel','toggle','beforetoggle','keydown','resize','readystatechange','loadend',
             'blur','focus','focusin','focusout','dblclick','mousedown','mouseup','mousemove','mouseenter','mouseleave','mouseover','mouseout',
             'pointerdown','pointermove','pointerup','pointercancel','pointerover','pointerout','pointerenter','pointerleave','keyup','keypress','abort','timeout','submit','invalid','reset','change','hashchange','finish','cancel','slotchange',
-            'open','message','close','progress','loadstart','loadedmetadata','loadeddata','durationchange','canplay','playing','play','pause','timeupdate','seeking','seeked','ended','volumechange','ratechange']) {
+            'gotpointercapture','lostpointercapture','pointerlockchange','pointerlockerror','popstate','currententrychange','navigate','navigatesuccess','navigateerror','textupdate','characterboundsupdate','textformatupdate','screenschange','currentscreenchange',
+            'fullscreenchange','fullscreenerror','enterpictureinpicture','leavepictureinpicture','end','enter','pagehide','cuechange','addtrack','removetrack',
+            'open','message','close','progress','loadstart','loadedmetadata','loadeddata','durationchange','canplay','canplaythrough','waiting','playing','play','pause','timeupdate','seeking','seeked','ended','volumechange','ratechange']) {
             const key = 'on' + type;
             Object.defineProperty(EventTarget.prototype, key, {
               configurable: true, enumerable: true,
@@ -114,10 +116,24 @@ internal sealed partial class PageScript
 
     private PagePointer _pointer;
     private readonly Dictionary<string,int> _pointerListeners = new(StringComparer.Ordinal);
-    internal bool HasPointerListeners => _pointerListeners.Count != 0;
+    private readonly Dictionary<int, int> _captures = [];
+    private readonly HashSet<int> _pressedPointers = [];
+    private int _pointerLock = -1;
+    internal bool HasPointerListeners => _pointerListeners.Count != 0 || _captures.Count != 0 || _pointerLock >= 0;
+
+    internal int PointerTarget(int pointerId) => _captures.GetValueOrDefault(pointerId, _pointerLock);
 
     private void BindPointer(JsEngine engine)
     {
+        engine.SetFunction<int, int>("__page_capture", id => _captures.GetValueOrDefault(id, -1));
+        engine.SetFunction<int, int, bool>("__page_setCapture", (id, element) =>
+        {
+            if (element < 0) return _captures.Remove(id);
+            if (!_pressedPointers.Contains(id)) return false;
+            _captures[id] = element;
+            return true;
+        });
+        engine.SetFunction<int, int>("__page_lock", element => _pointerLock = element);
         engine.SetFunction<string, int, int>("__page_watchPointer", (type, delta) =>
         {
             int count = _pointerListeners.GetValueOrDefault(type) + delta;
@@ -135,10 +151,18 @@ internal sealed partial class PageScript
 
     internal bool DispatchPointer(string type, int id, PagePointer pointer, float deltaY = 0)
     {
-        if (type is not ("click" or "wheel") && !_pointerListeners.ContainsKey(type)) return true;
+        if (type == "pointerdown" && _pressedPointers.Count < 64) _pressedPointers.Add(pointer.Id);
+        bool release = type is "pointerup" or "pointercancel";
+        if (release) _pressedPointers.Remove(pointer.Id);
+        if (type is not ("click" or "wheel") && !_pointerListeners.ContainsKey(type) &&
+            !(release && _captures.ContainsKey(pointer.Id))) return true;
         _pointer = pointer;
         try { return DispatchInput(type, id, deltaY); }
-        finally { _pointer = default; }
+        finally
+        {
+            if (release) _captures.Remove(pointer.Id);
+            _pointer = default;
+        }
     }
 
     private string _key = "", _code = "";
@@ -182,7 +206,7 @@ internal sealed partial class PageScript
         JsValue result = inputType == null ? engine.Invoke(_dispatch!, type, target, deltaY) :
             engine.Invoke(_dispatch!, new JsValue[] { type, target, deltaY, inputType, data ?? "" });
         Checkpoint(engine);
-        if (type is "click" or "@focus" or "@submit") return result.AsBoolean();
+        if (type is "click" or "@focus" or "@submit" or "@picker" or "@reveal" or "@pictureclosed" or "@media") return result.AsBoolean();
         var step = JsFunction.FromValue(engine, result);
         double state;
         do

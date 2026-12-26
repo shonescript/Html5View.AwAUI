@@ -595,7 +595,16 @@ internal sealed partial class DomTree
                     if (_attrs[a].Name != "shadowrootmode") continue;
                     string mode = _attrs[a].Value.ToLowerInvariant();
                     if (mode is not ("open" or "closed")) break;
-                    int shadow = tree.AttachShadow(_parent);
+                    var options = mode == "closed" ? ShadowOptions.Closed : ShadowOptions.None;
+                    for (int i = 0; i < count; i++)
+                        options |= _attrs[i].Name switch
+                        {
+                            "shadowrootdelegatesfocus" => ShadowOptions.DelegatesFocus,
+                            "shadowrootclonable" => ShadowOptions.Clonable,
+                            "shadowrootserializable" => ShadowOptions.Serializable,
+                            _ => ShadowOptions.None
+                        };
+                    int shadow = tree.AttachShadow(_parent, options);
                     tree.DeclaredRoots.Add((shadow, _parent, mode));
                     (_templates ??= new()).Push(_depth);
                     PushMode(shadow, Mode.Template);
@@ -838,6 +847,14 @@ internal sealed partial class DomTree
                 int usedBytes = tree.InlineImportMaps?.Sum(static item => Encoding.UTF8.GetByteCount(item)) ?? 0;
                 if ((tree.InlineImportMaps?.Count ?? 0) < 16 && text.Length <= 262_144 && mapBytes <= 524_288 - usedBytes)
                     (tree.InlineImportMaps ??= []).Add(text);
+            }
+            else if (tag == "script" && closed && tree.Attribute(id, "src") == null &&
+                string.Equals(tree.Attribute(id, "type")?.Trim(), "speculationrules", StringComparison.OrdinalIgnoreCase))
+            {
+                // This is inert JSON. Defer interpretation until the trusted host has set
+                // its base address and resource policy, including after a parser pause.
+                if (tree.Scripting && text.Length <= 131072 && (tree.SpeculationRules?.Count ?? 0) < 16)
+                    (tree.SpeculationRules ??= []).Add(id);
             }
             else if (tag == "script" && closed && tree.Attribute(id, "src") != null &&
                 string.Equals(tree.Attribute(id, "type")?.Trim(), "module", StringComparison.OrdinalIgnoreCase))

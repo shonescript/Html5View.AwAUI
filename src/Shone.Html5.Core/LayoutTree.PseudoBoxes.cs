@@ -45,6 +45,7 @@ internal sealed partial class LayoutTree
         {
             var playback = pseudo.Playback ??= new();
             playback.Sync(style, _transitionTime, ref _animationSerial);
+            if (playback.Timeline != null) _hasTimelines = _refreshVisible = true;
             style = playback.Sample(_transitionTime);
             if (!playback.Done) _activePseudos++;
         }

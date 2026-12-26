@@ -17,6 +17,7 @@ internal sealed partial class CssCascade
     private int _element;
     private List<string>? _containerNames;
     internal bool UsesContainers { get; private set; }
+    internal Func<int, ScrollState>? GetScrollState { get; init; }
 
     private bool ConditionsMatch(ulong rank, int id)
     {
@@ -24,8 +25,20 @@ internal sealed partial class CssCascade
         for (; guard != null; guard = guard.Outer)
         {
             if (guard.Media is { Active: false }) return false;
-            if (guard.Container is { } query &&
-                (ContainerWidth(id, query.Name) is not float w || !query.Matches(w))) return false;
+            if (guard.Container is not { } query) continue;
+            if (query.State != ScrollState.None)
+            {
+                int parent = _dom.FlatParent(id);
+                for (; parent > 0; parent = _dom.FlatParent(parent))
+                {
+                    var style = _containerStyleAt(parent);
+                    if (style.ContainerScroll && (query.Name == null ||
+                        style.ContainerName != null && HasWord(style.ContainerName, query.Name))) break;
+                }
+                if (parent <= 0 || GetScrollState == null || ((GetScrollState(parent) & query.State) != 0) == query.Negate)
+                    return false;
+            }
+            else if (ContainerWidth(id, query.Name) is not float w || !query.Matches(w)) return false;
         }
         return true;
     }
@@ -192,7 +205,9 @@ internal sealed partial class CssCascade
     }
     internal bool UpdateMedia(MediaViewport viewport)
     {
-        bool changed = (_hasBorder || _imageSets.Count!=0) && viewport.Dpr != _dpr ||
+        bool changed = viewport.ForcedColors != _viewport.ForcedColors ||
+            (_usesColorScheme || viewport.ForcedColors) && viewport.Dark != _viewport.Dark ||
+            (_hasBorder || _imageSets.Count!=0) && viewport.Dpr != _dpr ||
             _usesViewport && (viewport.Width != _viewport.Width || viewport.Height != _viewport.Height);
         _viewport = viewport;
         _dpr = viewport.Dpr;
@@ -256,7 +271,7 @@ internal sealed partial class CssCascade
             selector = selector[(end + 1)..];
         }
         else if (name is not ("root" or "first-child" or "last-child" or "only-child" or "empty" or "hover" or "active" or "focus" or "focus-within" or
-            "enabled" or "disabled" or "checked" or "required" or "optional" or "placeholder-shown" or "link" or "any-link")) return false;
+            "enabled" or "disabled" or "checked" or "required" or "optional" or "placeholder-shown" or "link" or "any-link" or "popover-open")) return false;
         test = new(name, ':', value);
         return true;
     }
@@ -365,6 +380,7 @@ internal sealed partial class CssCascade
             case "link": case "any-link": return dom.Tag(id) is "a" or "area" && dom.Attribute(id, "href") != null;
             case "enabled": case "disabled": return dom.CanDisable(id) && dom.Disabled(id) == (test.Name == "disabled");
             case "checked": return dom.IsChecked(id);
+            case "popover-open": return dom.PopoverOpen(id);
             case "optional": case "required":
                 return dom.Tag(id) is "input" or "textarea" or "select" &&
                     (dom.Attribute(id, "required") != null) == (test.Name == "required");

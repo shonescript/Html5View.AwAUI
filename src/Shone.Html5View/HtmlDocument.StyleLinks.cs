@@ -42,6 +42,7 @@ public sealed partial class HtmlDocument
 
     private void ChangeStyleLink(int id)
     {
+        QueueHint(id);
         _script?.FrameEvent(id, null);
         if (_styleOwners.Remove(id, out var previous))
         {

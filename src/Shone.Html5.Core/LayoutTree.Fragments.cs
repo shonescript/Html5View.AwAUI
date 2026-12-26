@@ -12,7 +12,7 @@ internal sealed partial class LayoutTree
     }
 
     private static bool IsFormattingRoot(in BoxStyle s) => s.Display is BoxDisplay.FlowRoot or BoxDisplay.InlineBlock or
-        BoxDisplay.Cell or BoxDisplay.Grid or BoxDisplay.Flex or BoxDisplay.Table || s.Clip || Floating(s) ||
+        BoxDisplay.Cell or BoxDisplay.Grid or BoxDisplay.Flex or BoxDisplay.Table || s.Clip || Floating(s) || s.Options?.ContainsLayout == true ||
         s.Flow is { Columns: true } or { Position: BoxPosition.Absolute or BoxPosition.Fixed };
 
     private (float Top, float Bottom) FragmentRange(FragmentFlow flow, int slot)
@@ -128,7 +128,8 @@ internal sealed partial class LayoutTree
                 hasPositioned |= Position(s) is BoxPosition.Absolute or BoxPosition.Relative;
                 if (Position(s) == BoxPosition.Absolute)
                 {
-                    if (containing) flow.Add(new() { Node = child }, 0, y, Layer(s));
+                    if (containing && (s.Flow!.FixedOwner < 0 || s.Flow.FixedOwner == id))
+                        flow.Add(new() { Node = child }, 0, y, Layer(s));
                     continue;
                 }
                 if (s.Display < BoxDisplay.Block)
@@ -161,7 +162,7 @@ internal sealed partial class LayoutTree
                     var band = floats.Fit(ref top, outer, ref _floatWork, floating: true);
                     bool left = s.Flow.Float == FloatSide.Left;
                     x = left ? band.Left : band.Right - outer;
-                    floats.Add(left, left ? x + outer : x, top, top + OuterHeight(b), y);
+                    floats.Add(left, left ? x + outer : x, top, top + OuterHeight(b), y, outer, s.Visual?.ShapeOutside);
                 }
                 else
                 {
@@ -186,7 +187,7 @@ internal sealed partial class LayoutTree
                     y = top + OuterHeight(b);
                 }
                 flow.Add(new() { Node = child, Height = floating ? 0 : OuterHeight(b) }, x, top, Layer(s));
-                if (containing && b.AbsolutePath && !PositionedContainer(s))
+                if (containing && b.AbsolutePath && !FixedContainer(s))
                     CollectAbsolute(id, child, flow, x, top);
             }
             PlaceFlowPseudo(id, false, floats, tracks.Width, definite ? height : 0, ref y);

@@ -1,7 +1,62 @@
+using System.Diagnostics;
+using Jaunt;
+
 namespace Shone.Html5;
+
+internal sealed partial class LayoutTree
+{
+    internal Action<bool>? ObservePaint;
+    private bool _paintContent;
+}
 
 internal sealed partial class PageScript
 {
+    private LayoutTree? _paintTree;
+    private JsFunction? _paintReceiver;
+    private bool _paintPending, _paintSeen;
+    private double _firstPaint = -1, _firstContentfulPaint = -1;
+
+    private void BindPaintTiming(JsEngine engine, LayoutTree tree, long origin)
+    {
+        engine.SetFunction<JsValue>("__page_watchPaint", callback =>
+        {
+            _paintReceiver = JsFunction.FromValue(engine, callback);
+            _paintTree = tree;
+            tree.ObservePaint = content =>
+            {
+                if (_paintSeen && !content) return;
+                double now = Stopwatch.GetElapsedTime(origin).TotalMilliseconds;
+                if (!_paintSeen) _firstPaint = now;
+                _paintSeen = true;
+                if (content)
+                {
+                    _firstContentfulPaint = now;
+                    tree.ObservePaint = null;
+                }
+                // A draw callback must never call back into JS or re-enter layout.
+                _paintPending = true;
+                _requestFrame?.Invoke();
+            };
+        });
+    }
+
+    private void DeliverPaintTiming(JsEngine engine)
+    {
+        _paintPending = false;
+        if (_paintReceiver == null) return;
+        engine.Invoke(_paintReceiver, _firstPaint, _firstContentfulPaint);
+        _firstPaint = _firstContentfulPaint = -1;
+        Checkpoint(engine);
+    }
+
+    private void UnbindPaintTiming()
+    {
+        if (_paintTree != null) _paintTree.ObservePaint = null;
+        _paintTree = null;
+        _paintPending = false;
+        _paintReceiver = null;
+    }
+
     private const string TimingBindings = """
           // Keep insertion order internally. A named timestamp uses the last added
           // mark, while public entry lists sort by startTime and preserve ties.
@@ -29,9 +84,21 @@ internal sealed partial class PageScript
             }
             throw new DOMException('Unknown performance mark: '+name,'SyntaxError');
           }
+          class PerformancePaintTiming {
+            constructor(){throw new TypeError('Illegal constructor')}
+            get paintTime(){return this.startTime}
+            get presentationTime(){return null}
+            toJSON(){return {...this,paintTime:this.paintTime,presentationTime:this.presentationTime}}
+          }
+          host.watchPaint((first,content)=>{
+            if(first>=0&&timings.length<timingLimit)recordTime('first-paint','paint',first,0);
+            if(content>=0&&timings.length<timingLimit)recordTime('first-contentful-paint','paint',content,0);
+          });
           function recordTime(name,entryType,startTime,duration,detail){
             if(timings.length>=timingLimit||name.length>4096)throw new RangeError('Performance entry limit exceeded');
-            const entry=Object.freeze({name,entryType,startTime,duration,detail:detail??null});
+            const entry=Object.freeze(entryType==='paint'?
+              Object.assign(Object.create(PerformancePaintTiming.prototype),{name,entryType,startTime,duration}):
+              {name,entryType,startTime,duration,detail:detail??null});
             timings.push(entry);
             for(const state of timingObservers){
               if(state.types.has(entryType))queueTimingEntry(state,entry);
@@ -39,7 +106,7 @@ internal sealed partial class PageScript
             return entry;
           }
           // Publish only the entry types for which this realm produces actual data.
-          const timingTypes=Object.freeze(['mark','measure']);
+          const timingTypes=Object.freeze(['mark','measure','paint']);
           const timingObservers=new Set(), timingStates=new WeakMap(), timingLists=new WeakMap();
           let timingDelivery=false;
           function queueTimingEntry(state,entry){
@@ -185,6 +252,6 @@ internal sealed partial class PageScript
           });
           const pageNavigation=Object.freeze({type:0,redirectCount:0});
           const pagePerformance=new Performance();
-          Object.assign(globalThis,{Performance,PerformanceObserver,PerformanceObserverEntryList,performance:pagePerformance});
+          Object.assign(globalThis,{Performance,PerformancePaintTiming,PerformanceObserver,PerformanceObserverEntryList,performance:pagePerformance});
         """;
 }

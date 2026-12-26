@@ -8,7 +8,7 @@ namespace Shone.Html5;
 internal enum DomChange { Attribute, Text, Children }
 internal enum BoxDisplay : byte
 {
-    None, Inline, InlineBlock, InlineGrid, InlineFlex, Block, Flex, Grid, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell, FlowRoot
+    None, Inline, InlineBlock, InlineGrid, InlineFlex, Block, Flex, Grid, Table, Caption, ColumnGroup, Column, HeaderGroup, RowGroup, FooterGroup, Row, Cell, FlowRoot, Contents, Ruby, RubyText
 }
 internal enum ObjectFit : byte { Fill, Contain, Cover, None, ScaleDown }
 internal readonly record struct ObjectPlacement(float Fx, float Fy, float X, float Y)
@@ -44,6 +44,7 @@ internal sealed record FlowStyle
     internal FloatSide Float { get; init; }
     internal FloatSide Clear { get; init; }
     internal BoxPosition Position { get; init; }
+    internal int FixedOwner { get; init; } = -1;
     internal BoxSize Left { get; init; }
     internal BoxSize Top { get; init; }
     internal BoxSize Right { get; init; }
@@ -58,7 +59,7 @@ internal sealed record FlowStyle
     internal bool Columns => ColumnCount != 0 || ColumnWidth != 0;
 }
 internal enum CellAlign : byte { Baseline, Top, Middle, Bottom, TextTop, TextBottom, Sub, Super, Length }
-internal enum CssWordBreak : byte { Normal, BreakAll, KeepAll, BreakWord }
+internal enum CssWordBreak : byte { Normal, BreakAll, KeepAll, BreakWord, AutoPhrase }
 internal enum CssResize : byte { None, Both, Horizontal, Vertical, Block, Inline }
 [Flags]
 internal enum AutoMargin : byte { None = 0, Top = 1, Right = 2, Bottom = 4, Left = 8 }
@@ -167,6 +168,9 @@ internal readonly record struct BoxStyle
     internal float AspectRatio { get; init; }
     internal CssBackdrop? Backdrop { get; init; }
     internal CssGradient? Mask { get; init; }
+    internal CssImageStack? MaskStack { get; init; }
+    internal CssCascade.VisualStyle? Visual { get; init; }
+    internal CssCascade.LayoutOptions? Options { get; init; }
     internal CssClip? ClipPath { get; init; }
     internal CssMotion? Motion { get; init; }
     internal BoxSize Radius { get; init; }
@@ -187,6 +191,10 @@ internal readonly record struct BoxStyle
     internal string? ContainerName { get; init; }
     internal bool Invisible { get; init; }
     internal bool IgnorePointer { get; init; }
+    internal bool Inert { get; init; }
+    internal bool Ruby { get; init; }
+    internal bool RubyText { get; init; }
+    internal bool ContainerScroll { get; init; }
     internal bool ContainerInline { get; init; }
     public BoxStyle() { }
 }
@@ -218,10 +226,18 @@ internal abstract class PagePath
 }
 
 internal readonly record struct PageTextMetrics(float Width, float Left, float Right, float Ascent, float Descent);
+internal readonly record struct CanvasFrame(PixelSize Size, byte[] Pixels, int Count = 1, int Loops = 1,
+    double Timestamp = 0, double Duration = 0);
 
 // Browser behavior lives in Core, while the drawing adapter owns AwAUI command buffers.
 internal abstract class PageCanvas : IDisposable
 {
+    internal virtual bool SupportsImageType(string type) => false;
+    internal virtual CanvasFrame? DecodeFrame(string type, byte[] bytes, int index) => null;
+    internal virtual CanvasFrame? ReadSource(int id, bool canvas) => null;
+    internal virtual bool StoreSnapshot(int id, CanvasFrame frame) => false;
+    internal virtual void CloseSnapshot(int id) { }
+    internal virtual void TransferCanvas(int id) { }
     internal abstract void Resize(int id, int width, int height);
     internal abstract void SetFill(int id, string css);
     internal abstract void FillRect(int id, float x, float y, float width, float height);
@@ -243,6 +259,7 @@ internal abstract class PageCanvas : IDisposable
     // Match the bounded canvas/ImageData working set used by ShoneHtml.
     internal const int MaxPixelsPerCall = 1_048_576;
     internal const int MaxCanvasPixels = 16_777_216;
+    internal const int MaxPaintSurfaces = 16;
     internal abstract byte[]? Read(int id, int x, int y, int width, int height);
     internal abstract void Put(int id, int x, int y, int width, int height, ReadOnlySpan<byte> rgba, PixelRect dirty);
     internal abstract void Paint(int id, DrawingContext target, Rect bounds);

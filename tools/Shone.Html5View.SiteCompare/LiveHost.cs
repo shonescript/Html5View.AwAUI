@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using Shone.Html5;
 
-namespace Shone.Html5View.SiteCompare;
+namespace Shone.Html5.SiteCompare;
 
 /// <summary>Host-equivalent network wiring for live site rendering, mirroring ShoneBrowser.</summary>
 internal sealed class LiveHost : IDisposable

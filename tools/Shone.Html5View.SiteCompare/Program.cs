@@ -1,8 +1,9 @@
 using System.Net;
 using System.Text.Json;
+using Jaunt;
 using Shone.Html5.Tools;
 
-namespace Shone.Html5View.SiteCompare;
+namespace Shone.Html5.SiteCompare;
 
 internal sealed record Site(string Name, string Url);
 internal sealed record SiteResult(string Name, string Url, string Status, int? HttpStatus, long ElapsedMs,
@@ -17,7 +18,7 @@ internal static class Program
         string? listPath = null, baselineDirectory = null;
         bool dumpHtml = false;
         string? evaluate = null;
-        bool setAddress = false, live = false, realFonts = false;
+        bool setAddress = false, live = false, realFonts = false, profile = false;
         string output = Path.Combine(Environment.CurrentDirectory, "artifacts", "sitecompare");
         int width = 1280, height = 900;
         for (int i = 0; i < args.Length; i++)
@@ -35,6 +36,7 @@ internal static class Program
                 case "--set-address": setAddress = true; break;
                 case "--live": live = true; break;
                 case "--real-fonts": realFonts = true; break;
+                case "--profile": profile = true; break;
                 case "--help": Usage(); return 0;
                 default: Console.Error.WriteLine($"Unknown option {args[i]}."); Usage(); return 2;
             }
@@ -89,10 +91,12 @@ internal static class Program
                         evaluate, doc => doc.ScriptError += (source, failure) =>
                         {
                             if (errors.Count >= 8) return;
-                            string detail = failure.ToString();
+                            string detail = failure is JsException jsFailure
+                                ? failure + "\nJS stack: " + jsFailure.JsStackTrace
+                                : failure.ToString();
                             if (detail.Length > 4096) detail = detail[..4096] + "…";
                             errors.Add(source + ": " + detail);
-                        }, textEngine);
+                        }, textEngine, profile ? (doc, text) => PageProfile.Run(site.Name, doc, text, width, height) : null);
                     resourceRequests = host.Requests;
                     resourceBytes = host.Bytes;
                     scriptErrors = errors.Count == 0 ? null : string.Join(" | ", errors.Take(8));

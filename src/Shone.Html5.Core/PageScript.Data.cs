@@ -485,23 +485,86 @@ internal sealed partial class PageScript
               return this._pairs.map(([k,v])=>encode(k)+'='+encode(v)).join('&');
             }
           }
-          const policies=new Map();
-          const trustedTypes={
+          const policies=new Map(),trustedValues=new WeakMap(),policyData=new WeakMap();
+          class TrustedHTML {
+            constructor(){throw new TypeError('Illegal constructor')}
+            toString(){return trustedString(this)}
+            toJSON(){return trustedString(this)}
+          }
+          class TrustedScript {
+            constructor(){throw new TypeError('Illegal constructor')}
+            toString(){return trustedString(this)}
+            toJSON(){return trustedString(this)}
+          }
+          class TrustedScriptURL {
+            constructor(){throw new TypeError('Illegal constructor')}
+            toString(){return trustedString(this)}
+            toJSON(){return trustedString(this)}
+          }
+          function trustedString(value){
+            const info=trustedValues.get(value);
+            if(!info)throw new TypeError('Expected a trusted value');
+            return info.text;
+          }
+          function trustedWrap(type,text){
+            const value=Object.create(type.prototype);
+            trustedValues.set(value,{type,text});
+            return value;
+          }
+          for(const [name,type] of Object.entries({TrustedHTML,TrustedScript,TrustedScriptURL}))
+            Object.defineProperty(type.prototype,Symbol.toStringTag,{value:name,configurable:true});
+          function applyPolicy(policy,key,type,input,args){
+            const fn=policyData.get(policy)?.[key];
+            if(typeof fn!=='function')throw new TypeError('Missing policy callback');
+            return trustedWrap(type,semanticString(fn(semanticString(input),...args)));
+          }
+          class TrustedTypePolicy {
+            constructor(){throw new TypeError('Illegal constructor')}
+            get name(){return policyData.get(this).name}
+            createHTML(input,...args){return applyPolicy(this,'createHTML',TrustedHTML,input,args)}
+            createScript(input,...args){return applyPolicy(this,'createScript',TrustedScript,input,args)}
+            createScriptURL(input,...args){return applyPolicy(this,'createScriptURL',TrustedScriptURL,input,args)}
+          }
+          class TrustedTypePolicyFactory {
+            constructor(){throw new TypeError('Illegal constructor')}
             createPolicy(name,options={}){
               name=semanticString(name);
-              if(policies.size>=128||policies.has(name))throw new TypeError('Policy unavailable');
-              const policy={name};
+              if(name.length>1024||policies.size>=128||policies.has(name))throw new TypeError('Policy unavailable');
+              const policy=Object.create(TrustedTypePolicy.prototype),data={name};
               for(const key of ['createHTML','createScript','createScriptURL']){
-                const fn=options[key];
-                policy[key]=(value,...args)=>{
-                  if(typeof fn!=='function')throw new TypeError('Missing policy callback');
-                  return semanticString(fn(semanticString(value),...args));
-                };
+                const fn=options?.[key];
+                if(fn!==undefined&&typeof fn!=='function')throw new TypeError('Invalid policy callback');
+                data[key]=fn;
               }
+              policyData.set(policy,data);
               policies.set(name,policy);return policy;
-            },
+            }
+            get defaultPolicy(){return policies.get('default')??null}
+            isHTML(value){return trustedValues.get(value)?.type===TrustedHTML}
+            isScript(value){return trustedValues.get(value)?.type===TrustedScript}
+            isScriptURL(value){return trustedValues.get(value)?.type===TrustedScriptURL}
+            getAttributeType(tag,name,elementNamespace='',attrNamespace=''){
+              if(attrNamespace)return null;
+              tag=String(tag).toLowerCase();name=String(name).toLowerCase();
+              if(/^on[a-z]+$/.test(name))return 'TrustedScript';
+              if(tag==='iframe'&&name==='srcdoc')return 'TrustedHTML';
+              if(tag==='script'&&(name==='src'||name==='href'&&elementNamespace==='http://www.w3.org/2000/svg'))return 'TrustedScriptURL';
+              return null;
+            }
+            getPropertyType(tag,name){
+              tag=String(tag).toLowerCase();name=String(name);
+              if(name==='innerHTML'||name==='outerHTML'||tag==='iframe'&&name==='srcdoc')return 'TrustedHTML';
+              if(tag==='script'&&name==='src')return 'TrustedScriptURL';
+              if(tag==='script'&&['text','innerText','textContent'].includes(name))return 'TrustedScript';
+              return null;
+            }
             getPolicy(name){return policies.get(semanticString(name))??null}
-          };
-          Object.assign(globalThis,{Headers,TextEncoder,TextDecoder,URLSearchParams,trustedTypes});
+          }
+          const trustedTypes=Object.create(TrustedTypePolicyFactory.prototype);
+          Object.defineProperties(trustedTypes,{
+            emptyHTML:{value:trustedWrap(TrustedHTML,'')},emptyScript:{value:trustedWrap(TrustedScript,'')}
+          });
+          Object.assign(globalThis,{Headers,TextEncoder,TextDecoder,URLSearchParams,trustedTypes,
+            TrustedHTML,TrustedScript,TrustedScriptURL,TrustedTypePolicy,TrustedTypePolicyFactory});
         """;
 }

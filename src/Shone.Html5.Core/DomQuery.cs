@@ -107,9 +107,9 @@ internal sealed partial class DomTree
         return -1;
     }
 
-    internal int Clone(int source, bool deep) => CopyNode(source, deep, 0);
+    internal int Clone(int source, bool deep, List<(int Owner, int Root)>? roots = null) => CopyNode(source, deep, 0, roots);
 
-    private int CopyNode(int source, bool deep, int depth)
+    private int CopyNode(int source, bool deep, int depth, List<(int Owner, int Root)>? roots)
     {
         if (Tag(source) == "#document" || depth > MaxDepth) throw new InvalidOperationException("Unsupported document or clone depth.");
         ref var original = ref At(source);
@@ -136,17 +136,23 @@ internal sealed partial class DomTree
             At(copy).Attributes = (Attr[])attrs.Clone();
             At(copy).PendingResource = !original.Svg && original.Tag is "img" or "canvas" or "video";
         }
+        if (HasShadow && ShadowRootOf(source) is >= 0 and var shadow && (ShadowFlags(shadow) & ShadowOptions.Clonable) != 0)
+        {
+            int root = AttachShadow(copy, ShadowFlags(shadow));
+            roots?.Add((copy,root));
+            if (deep) CopyChildren(shadow, root, depth, roots);
+        }
         if (!deep) return copy;
-        CopyChildren(source, copy, depth);
-        if (original.Tag == "template") CopyChildren(TemplateContent(source), TemplateContent(copy), depth);
+        CopyChildren(source, copy, depth, roots);
+        if (original.Tag == "template") CopyChildren(TemplateContent(source), TemplateContent(copy), depth, roots);
         return copy;
     }
 
-    private void CopyChildren(int source, int copy, int depth)
+    private void CopyChildren(int source, int copy, int depth, List<(int Owner, int Root)>? roots)
     {
         for (int i = FirstChild(source); i >= 0; i = NextSibling(i))
         {
-            int child = CopyNode(i, true, depth + 1);
+            int child = CopyNode(i, true, depth + 1, roots);
             Move(child, copy);
         }
     }

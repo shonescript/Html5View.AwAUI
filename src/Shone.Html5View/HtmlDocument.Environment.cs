@@ -28,20 +28,24 @@ public sealed partial class HtmlDocument
     private bool _cookiesEnabled;
     private Size _screen;
     private int _maximumTimers = PageTasks.Capacity;
-    private bool _reducedMotion, _darkScheme;
+    private bool _reducedMotion, _darkScheme, _forcedColors;
 
     /// <summary>Updates CSS and matchMedia on the next layout or owner frame.</summary>
-    public void SetMediaPreferences(bool reducedMotion, bool darkColorScheme)
+    public void SetMediaPreferences(bool reducedMotion, bool darkColorScheme) =>
+        SetMediaPreferences(reducedMotion, darkColorScheme, _forcedColors);
+
+    /// <summary>Use the host's motion, preferred color scheme and high-contrast settings.</summary>
+    public void SetMediaPreferences(bool reducedMotion, bool darkColorScheme, bool forcedColors)
     {
         Check();
-        if ((_reducedMotion, _darkScheme) == (reducedMotion, darkColorScheme)) return;
-        (_reducedMotion, _darkScheme) = (reducedMotion, darkColorScheme);
+        if ((_reducedMotion, _darkScheme, _forcedColors) == (reducedMotion, darkColorScheme, forcedColors)) return;
+        (_reducedMotion, _darkScheme, _forcedColors) = (reducedMotion, darkColorScheme, forcedColors);
         Request();
     }
 
     private void ApplyMediaPreferences()
     {
-        if (!Tree.SetMediaPreferences(_reducedMotion, _darkScheme)) return;
+        if (!Tree.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors)) return;
         ResizeImages();
         RunScriptTurn("matchMedia", static (script, page) => script.UpdateMedia(page.Tree.Media));
     }
@@ -72,7 +76,7 @@ public sealed partial class HtmlDocument
                 Request();
             }
             _fragmentHistory.Clear();
-            _fragmentHistory.Add(new(fragment));
+            _fragmentHistory.Add(new(fragment, Address: _address, Key: ++_nextHistoryKey));
             _historyIndex = 0;
         }
     }
@@ -171,20 +175,128 @@ public sealed partial class HtmlDocument
     /// <summary>Optional synchronous notification during a trusted click. Only the picker kind is exposed.</summary>
     public event Action<string>? InputPickerRequested;
 
+    /// <summary>Open a host picker without blocking a script turn. Call CompleteInputPicker on the
+    /// owner thread, including on cancellation. A newer request supersedes an unfinished one.</summary>
+    public event Action<HtmlInputPickerRequest>? InputPickerOpening;
+    private HtmlInputPickerRequest? _pickerRequest;
+    private CancellationTokenSource? _pickerCancellation;
+
+    internal bool IsInputPickerCurrent(HtmlInputPickerRequest request) =>
+        !_disposed && _script != null && ReferenceEquals(request, _pickerRequest) &&
+        _dom.ComposedConnected(request.Control) && !_dom.Disabled(request.Control) &&
+        _dom.InputRevision(request.Control) == request.Revision && _dom.InputType(request.Control) == request.Type;
+
+    private void PickerControlChanged(int id)
+    {
+        if (_pickerRequest is { } picker && picker.Control == id && !IsInputPickerCurrent(picker))
+            ReleaseInputPicker(true);
+    }
+
+    private void ReleaseInputPicker(bool cancel)
+    {
+        _pickerRequest = null;
+        if (_pickerCancellation is not { } source) return;
+        _dom.FormValueChanged -= PickerControlChanged;
+        _pickerCancellation = null;
+        if (cancel) _ = CancelAsync(source);
+        else source.Dispose();
+
+        static async Task CancelAsync(CancellationTokenSource source)
+        {
+            try { await source.CancelAsync().ConfigureAwait(false); }
+            catch (AggregateException) { /* The request is already retired. */ }
+            finally { source.Dispose(); }
+        }
+    }
+
+    /// <summary>Returns false for stale requests and invalid results. Up to 128 files,
+    /// 1 MiB per file and 4 MiB per selection. Never provide absolute paths.</summary>
+    public bool CompleteInputPicker(HtmlInputPickerRequest request, HtmlInputPickerResult? result)
+    {
+        if (_disposed || _script == null || request == null || !ReferenceEquals(_pickerRequest, request)) return false;
+        Check();
+        if (!IsInputPickerCurrent(request))
+        {
+            ReleaseInputPicker(true);
+            return false;
+        }
+        if (!_script.QueueInputPicker(request, result)) return false;
+        ReleaseInputPicker(false);
+        return true;
+    }
+
     private bool RequestPicker(int id)
     {
-        if (InputPickerRequested is not { } handler || !_dom.Connected(id) || _dom.Tag(id) != "input") return false;
-        string? kind = _dom.Attribute(id, "type")?.ToLowerInvariant();
-        if (kind is not ("color" or "date" or "datetime-local" or "file" or "month" or "time" or "week")) return false;
-        handler(kind);
+        if (InputPickerRequested == null && InputPickerOpening == null ||
+            !_dom.ComposedConnected(id) || _dom.Tag(id) != "input" || _dom.Disabled(id)) return false;
+        string kind = _dom.InputType(id);
+        List<HtmlInputSuggestion> suggestions = [];
+        if (kind is not ("hidden" or "password" or "checkbox" or "radio" or "file" or "button" or "reset" or "submit" or "image")
+            && _dom.Attribute(id, "list") is { Length: > 0 } key)
+        {
+            int root = id;
+            while (_dom.Parent(root) >= 0) root = _dom.Parent(root);
+            int list = _dom.ScopedId(root, key);
+            if (_dom.Tag(list) == "datalist")
+            {
+                int remaining = 65536, scanned = 0;
+                foreach (int option in _dom.Options(list))
+                {
+                    if (++scanned > 4096) break;
+                    if (_dom.OptionDisabled(option)) continue;
+                    string? value = _dom.Attribute(option, "value"), label = _dom.Attribute(option, "label");
+                    if (value == null || label == null)
+                    {
+                        string text = string.Join(' ', _dom.TextContent(option).Split([' ', '\t', '\n', '\r', '\f'], StringSplitOptions.RemoveEmptyEntries));
+                        value ??= text;
+                        label ??= text;
+                    }
+                    if (value.Length == 0 || value.Length + label.Length > remaining) continue;
+                    if (kind == "color" && (value.Length != 7 || value[0] != '#' || !value.Skip(1).All(char.IsAsciiHexDigit)) ||
+                        kind == "range" && !double.IsFinite(HtmlInputValue.Number(kind, value))) continue;
+                    value = _dom.SanitizeInput(id, value);
+                    if (value.Length == 0 || value.Length + label.Length > remaining) continue;
+                    suggestions.Add(new(value, label));
+                    remaining -= value.Length + label.Length;
+                    if (suggestions.Count == 512 || remaining == 0) break;
+                }
+            }
+        }
+        if (suggestions.Count == 0 && kind is not ("color" or "date" or "datetime-local" or "file" or "month" or "time" or "week")) return false;
+        if (InputPickerOpening is { } open)
+        {
+            string Attr(string name) => _dom.Attribute(id, name) is { Length: <= 4096 } text ? text : "";
+            string initial = kind == "file" ? "" : _dom.ScriptValue(id);
+            if (initial.Length > 65536) return false;
+            ReleaseInputPicker(true);
+            _pickerCancellation = new();
+            _dom.FormValueChanged += PickerControlChanged;
+            _pickerRequest = new HtmlInputPickerRequest(kind, initial,
+                Attr("min"), Attr("max"), Attr("step"), Attr("accept"), Attr("capture"),
+                _dom.Attribute(id, "multiple") != null, _dom.Attribute(id, "webkitdirectory") != null, suggestions.AsReadOnly())
+                { Control = id, Revision = _dom.InputRevision(id), Cancellation = _pickerCancellation.Token };
+            try { open(_pickerRequest); }
+            catch { ReleaseInputPicker(true); throw; }
+        }
+        InputPickerRequested?.Invoke(kind);
         return true;
     }
 
     private string BrowserEnvironment(string key)
     {
+        if (key.StartsWith("display:", StringComparison.Ordinal)) return ScreenCommand(key[8..]);
         if (key.StartsWith("cookie-write:", StringComparison.Ordinal)) return RequestCookieWrite(key);
+        if (key.StartsWith("history-entry:", StringComparison.Ordinal) && int.TryParse(key.AsSpan(14), out int index) &&
+            (uint)index < (uint)_fragmentHistory.Count)
+        {
+            var entry = _fragmentHistory[index];
+            return entry.Key.ToString(CultureInfo.InvariantCulture) + " " + (entry.Address?.AbsoluteUri ?? "about:blank") +
+                (entry.Fragment.Length == 0 ? "" : "#" + Uri.EscapeDataString(entry.Fragment));
+        }
         return key switch
         {
+            "history-index" => _historyIndex.ToString(CultureInfo.InvariantCulture),
+            "history-key" => _fragmentHistory[_historyIndex].Key.ToString(CultureInfo.InvariantCulture),
             "agent" => _userAgent,
             "href" => Address?.AbsoluteUri ?? "about:blank" + LocationHash,
             "base" => StyleBase()?.AbsoluteUri ?? _address?.AbsoluteUri ?? "about:blank",

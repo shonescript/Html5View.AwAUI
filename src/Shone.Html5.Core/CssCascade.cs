@@ -57,6 +57,7 @@ internal sealed partial class CssCascade
     internal CssCascade(DomTree dom, Func<int, BoxStyle> containerStyleAt, string? scopedSheet = null, int host = -1)
     {
         _dom = dom;
+        if (dom.RegisteredProperties != null) _registrations = new(dom.RegisteredProperties, StringComparer.Ordinal);
         _host = host;
         _containerStyleAt = containerStyleAt;
         string sheet = scopedSheet ?? dom.StyleText;
@@ -91,6 +92,7 @@ internal sealed partial class CssCascade
             css = css[(open + 2 + length)..];
             cursor = 0;
             if (header.IsEmpty) continue;
+            if (scope.IsEmpty && ReadDescriptor(header, body)) continue;
             if (header[0] == '@')
             {
                 ParseConditional(header, body, block, ref order, depth, scope, parent);
@@ -285,9 +287,10 @@ internal sealed partial class CssCascade
         if (tag is "#comment" or "#doctype") return new() { Display = BoxDisplay.None };
         if (tag == "#text") return new()
         {
-            Display = BoxDisplay.Inline, Invisible = inherited.Invisible, IgnorePointer = inherited.IgnorePointer, Foreground = inherited.Foreground,
+            Display = inherited.Options?.Get("content-visibility") == "hidden" ? BoxDisplay.None : BoxDisplay.Inline,
+            Inert = inherited.Inert, Invisible = inherited.Invisible, IgnorePointer = inherited.IgnorePointer, Foreground = inherited.Foreground,
             FontSize = inherited.FontSize, LineHeight = inherited.LineHeight, LineScale = inherited.LineScale, TextShadow = inherited.TextShadow,
-            LetterSpacing = inherited.LetterSpacing, WordSpacing = inherited.WordSpacing,
+            LetterSpacing = inherited.LetterSpacing, WordSpacing = inherited.WordSpacing, Visual = inherited.Visual, Options = inherited.Options,
             WordBreak = inherited.WordBreak, OverflowWrap = inherited.OverflowWrap, TextIndent = inherited.TextIndent,
             FontWeight = inherited.FontWeight, FontList = inherited.FontList, FontStyle = inherited.FontStyle, Family = inherited.Family, WhiteSpace = inherited.WhiteSpace
         };
@@ -342,7 +345,7 @@ internal sealed partial class CssCascade
             if (work.Extra != null)
                 foreach (var (css, rank) in work.Extra) ApplyDeferred(css, rank, variables, winners);
         }
-        else if (_environments != null || work.Defines || work.Deferred != null)
+        else if (_registrations != null || _environments != null || work.Defines || work.Deferred != null)
             variablesChanged = ResolveVariables(id, ref work, winners);
         if (tag is "table" or "td" or "th" or "tr" or "col" or "colgroup" or "thead" or "tbody" or "tfoot") TableHints(id, tag, winners);
         if (_svgPaints != null && _dom.IsSvg(id))
@@ -352,7 +355,7 @@ internal sealed partial class CssCascade
                 Read(winners[(int)Property.SvgStrokeWidth]));
         }
         _element = id;
-        bool hidden = _dom.Attribute(id, "hidden") != null || tag == "dialog" && _dom.Attribute(id, "open") == null ||
+        bool hidden = _dom.Attribute(id, "hidden") != null || tag == "dialog" && _dom.Attribute(id, "open") == null && !_dom.PopoverOpen(id) ||
             tag == "input" && string.Equals(_dom.Attribute(id, "type"), "hidden", StringComparison.OrdinalIgnoreCase);
         return Resolve(tag, hidden, inherited, winners,
             tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null,

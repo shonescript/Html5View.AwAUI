@@ -128,11 +128,31 @@ internal sealed partial class LayoutTree
         bool measured = (pseudo == 0 || pseudoBox != null) && box.Measured && s.Display != BoxDisplay.None;
         var rect = pseudo == 0 ? box.Local : pseudoBox != null ? PseudoRect(pseudoBox, box.Local) : default;
         var matrix = s.Transform.Resolve(rect);
+        if (name != "text-indent" && s.Visual?.Get(name) is { } visual) return visual;
+        if (s.Options?.Get(name) is { } specified) return specified;
+        if (name is "inset-inline" or "inset-block" or "inset-inline-start" or "inset-inline-end" or
+            "inset-block-start" or "inset-block-end")
+        {
+            bool inline = name.StartsWith("inset-inline", StringComparison.Ordinal);
+            string start = CssCascade.LogicalInsetValue(s, inline, false, static size => Dimension(size));
+            string end = CssCascade.LogicalInsetValue(s, inline, true, static size => Dimension(size));
+            return name.EndsWith("-end", StringComparison.Ordinal) ? end :
+                name.EndsWith("-start", StringComparison.Ordinal) || start == end ? start : start + " " + end;
+        }
         return name switch
         {
-            "display" => DisplayName(s.Display),
-            "position" => Position(s).ToString().ToLowerInvariant(),
+            "display" => s.Ruby ? "ruby" : s.RubyText ? "ruby-text" : DisplayName(s.Display),
+            "position" => s.Flow is { FixedOwner: >= 0 } ? "fixed" : Position(s).ToString().ToLowerInvariant(),
+            "direction" => "ltr",
+            "anchor-name" or "position-area" => "none",
+            "position-anchor" => "auto",
             "pointer-events" => s.IgnorePointer ? "none" : "auto",
+            "container-name" => s.ContainerName ?? "none",
+            "container-type" => s.ContainerScroll ? "scroll-state" : s.ContainerInline ? "inline-size" : "normal",
+            "scroll-behavior" or "overscroll-behavior" or "user-select" or "touch-action" => "auto",
+            "content-visibility" => "visible",
+            "scroll-snap-type" or "scroll-snap-align" or "contain" or "anchor-name" or "position-area" => "none",
+            "reading-flow" => "normal",
             "visibility" => s.Invisible ? "hidden" : "visible",
             "object-fit" => s.Fit == ObjectFit.ScaleDown ? "scale-down" : s.Fit.ToString().ToLowerInvariant(),
             "object-position" => (s.Placement.X != 0 ? Pixels(s.Placement.X) : NumberText(s.Placement.Fx * 100) + "%") + " " +
@@ -164,6 +184,7 @@ internal sealed partial class LayoutTree
             "box-shadow" => s.Shadow.Enabled ? $"{CssColor(s.Shadow.Color)} {Pixels(s.Shadow.X)} {Pixels(s.Shadow.Y)} {Pixels(s.Shadow.Effect?.Blur ?? 0)} {Pixels(s.Shadow.Effect?.Spread ?? 0)}{(s.Shadow.Effect?.Inset == true ? " inset" : "")}" : "none",
             "text-shadow" => s.TextShadow.Enabled ? $"{CssColor(s.TextShadow.Color)} {Pixels(s.TextShadow.X)} {Pixels(s.TextShadow.Y)} {Pixels(s.TextShadow.Effect?.Blur ?? 0)}" : "none",
             "color" => CssColor(s.Foreground), "background-color" => CssColor(s.Background),
+            "background-image" when s.Backdrop is { Candidate.Paint: not null } painted => painted.Candidate.Source,
             "background-image" when s.Backdrop is {} picture => "url(\""+picture.Candidate.Source.Replace("\"","\\\"")+"\")",
             "background-image" => s.ImageStack?.ComputedText ?? s.Image?.ComputedText ?? "none",
             "background-position-x"=>BackgroundOffset(s.Backdrop,true),
@@ -177,7 +198,8 @@ internal sealed partial class LayoutTree
             "background-size"=>BackgroundExtent(s.Backdrop?.Size??default),
             "opacity" => NumberText(s.Opacity),
             "clip-path" => ClipText(s.ClipPath),
-            "offset-path" => s.Motion?.Path is not { } path ? "none" : path.Shape == null ? "border-box" : ClipText(path.Shape),
+            "offset-path" => s.Motion?.Path is not { } path ? "none" : path.PathData != null ?
+                $"path(\"{path.PathData}\")" : path.Shape == null ? "border-box" : ClipText(path.Shape),
             "offset-distance" => Dimension(s.Motion?.Distance ?? default, "0px"),
             "offset-anchor" => s.Motion is not { } anchored || anchored.Anchor == ObjectPlacement.Center ? "auto" :
                 (anchored.Anchor.X != 0 ? Pixels(anchored.Anchor.X) : NumberText(anchored.Anchor.Fx * 100) + "%") + " " +
@@ -191,18 +213,33 @@ internal sealed partial class LayoutTree
             "border-bottom-style" => edges?.Hidden(2) == true ? "hidden" : BorderStyleName(edges?.BottomStyle ?? 0),
             "border-left-style" => edges?.Hidden(3) == true ? "hidden" : BorderStyleName(edges?.LeftStyle ?? 0),
             "filter" => FilterText(id, s.Filter),
+            "mask-image" or "mask" => s.MaskStack?.ComputedText ?? s.Mask?.ComputedText ?? "none",
+            "mask-composite" => "add",
+            "mix-blend-mode" or "background-blend-mode" or "font-variant-numeric" or "font-variation-settings" or
+                "font-feature-settings" or "font-palette" or "paint-order" or "initial-letter" => "normal",
+            "isolation" or "font-optical-sizing" or "image-rendering" or "text-underline-offset" or
+                "text-decoration-thickness" or "text-decoration-skip-ink" or "text-wrap-style" => "auto",
+            "text-box-trim" or "line-clamp" or "-webkit-line-clamp" or "text-emphasis-style" or "text-emphasis" or
+                "font-size-adjust" or "shape-outside" => "none",
+            "writing-mode" => "horizontal-tb",
+            "text-orientation" => "mixed",
+            "tab-size" => "8",
+            "hyphens" => "manual",
+            "background-clip" or "-webkit-background-clip" => "border-box",
+            "color-interpolation-filters" => "linearRGB",
             "backdrop-filter" => FilterText(id, s.BackdropFilter),
             "z-index" => s.Grid?.ZIndex?.ToString(CultureInfo.InvariantCulture) ?? "auto",
             "border-collapse" => s.Collapse ? "collapse" : "separate",
             "border-spacing" => s.SpacingX == s.SpacingY ? Pixels(s.SpacingX) : Pixels(s.SpacingX) + " " + Pixels(s.SpacingY),
+            "transform" when s.HasTransform && s.Transform.Spatial != null => Matrix3DText(s.Transform, rect),
             "transform" => !s.HasTransform ? "none" : $"matrix({NumberText(matrix.M11)}, {NumberText(matrix.M12)}, {NumberText(matrix.M21)}, {NumberText(matrix.M22)}, {NumberText(matrix.M31)}, {NumberText(matrix.M32)})",
             "transform-origin" => Pixels(s.TransformOrigin.X + rect.Width * s.TransformOrigin.Fx) + " " +
                 Pixels(s.TransformOrigin.Y + rect.Height * s.TransformOrigin.Fy),
             "overflow" when s.OverflowX != s.OverflowY => $"{s.OverflowX} {s.OverflowY}".ToLowerInvariant(),
             "overflow" or "overflow-x" => s.OverflowX.ToString().ToLowerInvariant(),
             "overflow-y" => s.OverflowY.ToString().ToLowerInvariant(),
-            "grid-template-columns" => pseudo != 0 ? "none" : TrackText((box.Flow as GridFlow)?.ColumnSizes),
-            "grid-template-rows" => pseudo != 0 ? "none" : TrackText((box.Flow as GridFlow)?.RowSizes),
+            "grid-template-columns" => pseudo != 0 ? "none" : s.Grid?.Columns?.Keyword ?? TrackText((box.Flow as GridFlow)?.ColumnSizes),
+            "grid-template-rows" => pseudo != 0 ? "none" : s.Grid?.Rows?.Keyword ?? TrackText((box.Flow as GridFlow)?.RowSizes),
             "font-size" => Pixels(s.FontSize), "line-height" => Pixels(s.LineHeight),
             "font-weight" => s.FontWeight.ToString(CultureInfo.InvariantCulture),
             // UA monospace defaults (notably pre/code/kbd/samp) must remain visible
@@ -223,7 +260,7 @@ internal sealed partial class LayoutTree
                 MarkerType.LowerRoman => "lower-roman", MarkerType.UpperRoman => "upper-roman",
                 _ => s.Marker.ToString().ToLowerInvariant()
             },
-            "text-indent" => Dimension(s.TextIndent, "0px"),
+            "text-indent" => Dimension(s.TextIndent, "0px") + (s.Visual?.Get(name) is { } flags ? " " + flags : ""),
             "vertical-align" => s.Vertical switch
             {
                 CellAlign.Length => Dimension(s.VerticalOffset, "0px"),
@@ -233,7 +270,7 @@ internal sealed partial class LayoutTree
             "word-break" => s.WordBreak switch
             {
                 CssWordBreak.BreakAll => "break-all", CssWordBreak.KeepAll => "keep-all",
-                CssWordBreak.BreakWord => "break-word", _ => "normal"
+                CssWordBreak.BreakWord => "break-word", CssWordBreak.AutoPhrase => "auto-phrase", _ => "normal"
             },
             "overflow-wrap" or "word-wrap" => s.OverflowWrap switch
             {
@@ -259,9 +296,25 @@ internal sealed partial class LayoutTree
             "transition-delay" => s.Transitions is not { } wait ? "0s" : string.Join(", ", wait.Delay.Select(v => NumberText(v / 1000) + "s")),
             "transition-timing-function" => s.Transitions is not { } timing ? "ease" : string.Join(", ", timing.Curves.Select(v => v.Text)),
             "transition-property" => s.Transitions is not { } props ? "all" : string.Join(", ", props.Properties.Select(v =>
-                v switch { 0 => "none", 1 => "opacity", 2 => "transform", _ => "all" })),
+                v switch { 0 => "none", 1 => "opacity", 2 => "transform", 4 => "display",
+                    8 => "visibility", 16 => "width", 32 => "height", _ => "all" })),
+            "transition-behavior" or "animation-range" => "normal",
+            "animation-composition" => "replace",
+            "animation-timeline" => "auto",
+            "interpolate-size" => "numeric-only",
             _ => pseudo != 0 ? "" : CssCascade.GetProperty(_dom.Attribute(id, "style"), name) ?? ""
         };
+    }
+
+    private static string Matrix3DText(CssTransform transform, Rect rect)
+    {
+        var matrix = transform.Full;
+        var shift = transform.Width * rect.Width + transform.Height * rect.Height;
+        matrix.M41 += shift.X;
+        matrix.M42 += shift.Y;
+        string[] entries = new string[16];
+        for (int i = 0; i < entries.Length; i++) entries[i] = NumberText(matrix[i / 4, i % 4]);
+        return "matrix3d(" + string.Join(", ", entries) + ")";
     }
 
     private static string BorderStyleName(byte style) => style switch
