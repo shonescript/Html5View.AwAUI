@@ -147,20 +147,26 @@ internal static class G3ImagesChecks
         using var page = HtmlDocument.ParseTrusted($$"""
             <style>body{margin:0}img{display:block}</style><img id=a src="asset:denied"><img id=b srcset="{{data}} 1x, asset:denied 2x"><div id=out></div>
             <script>const a=document.getElementById('a'),b=document.getElementById('b'),out=document.getElementById('out');
+            document.addEventListener('DOMContentLoaded',()=>out.textContent+='D');
+            window.onload=()=>out.textContent+='W';
             a.onerror=()=>{out.textContent+='A';b.srcset='';b.src='asset:missing'};
             b.onerror=()=>out.textContent+='B';b.onload=()=>out.textContent+='stale';</script>
             """);
         page.Layout(new TestTextEngine(), new Size(200, 100));
         Check(page.GetBoundingClientRect("b").Width == 12, "data comma in srcset");
         page.AdvanceFrame(0);
-        Check(page.GetText("out") == "A" && page.NeedsFrame, "callback invalidates queued load");
+        Check(page.GetText("out") == "ADBW" && page.NeedsFrame, "source change cancels stale load and delivers new error before window load");
         page.AdvanceFrame(1);
-        Check(page.GetText("out") == "AB" && !page.NeedsFrame, "new error delivered once");
+        Check(page.GetText("out") == "ADBW" && !page.NeedsFrame, "new error delivered once");
         var invalid = (byte[])png.Clone();
         System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(invalid.AsSpan(16), 4097);
         page.SetAttribute("b", "src", "data:image/png;base64," + Convert.ToBase64String(invalid));
         page.AdvanceFrame(2);
-        Check(page.GetText("out") == "ABB" && page.ImageVersions == 0, "dimension budget");
+        Check(page.GetText("out") == "ADBWB" && page.ImageVersions == 0, "invalid PNG header");
+        var tooWide = G3ImagesFixture.Png(8193, 1, "#1177bb");
+        page.SetAttribute("b", "src", "data:image/png;base64," + Convert.ToBase64String(tooWide));
+        page.AdvanceFrame(3);
+        Check(page.GetText("out") == "ADBWBB" && page.ImageVersions == 0, "dimension budget");
     }
 
     private static void Versions()
@@ -192,7 +198,7 @@ internal static class G3ImagesChecks
         using var gallery = HtmlDocument.Parse("<style>body{margin:0}img{display:block}</style><img id=single>");
         gallery.Layout(new TestTextEngine(), new Size(144, 96));
         var lists = new List<DisplayList>();
-        for (int k = 0; k < 256; k++)
+        for (int k = 0; k < 1024; k++)
         {
             gallery.SetAttribute("single", "src", k % 2 == 0 ? red : blue);
             gallery.AdvanceFrame(k);
@@ -200,6 +206,7 @@ internal static class G3ImagesChecks
             gallery.Paint(recording, new Rect(0, 0, 144, 96));
             lists.Add(recording.Finish());
         }
+        Check(gallery.GetBoundingClientRect("single").Width == 8, "last available image version remains usable");
         gallery.SetAttribute("single", "src", red);
         Check(gallery.GetBoundingClientRect("single").Width == 0, "bound versions retained by in-flight lists");
         GC.KeepAlive(lists);

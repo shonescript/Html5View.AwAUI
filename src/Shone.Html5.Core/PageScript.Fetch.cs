@@ -56,7 +56,7 @@ internal sealed partial class PageScript
         if (reply == null || token == null) throw c.TypeError("Synchronous XHR failed.");
         var request = token.Request;
         var body = request.Method == "HEAD" || reply.StatusCode is 204 or 205 or 304 ? default : reply.Body;
-        if (body.Length > 2_000_000) throw c.TypeError("Body limit exceeded.");
+        if (body.Length > MaxDecodedBytes) throw c.TypeError("Body limit exceeded.");
         var headers = ExposedHeaders(reply.Headers, IsCorsResponse(request, reply));
         return c.CreateArray([reply.StatusCode, reply.StatusText, reply.FinalUrl?.AbsoluteUri ?? request.Target,
             HeaderPairs(ref c, headers), body.Length, Convert.ToBase64String(body.Span)]);
@@ -190,6 +190,13 @@ internal sealed partial class PageScript
                     }
                 }
                 catch (JsException exception) { _reported ??= exception; }
+                catch (Exception limit) when (limit is JsLimitExceededException or TimeoutException or JsEngineFaultedException)
+                {
+                    var address = response?.FinalUrl ?? new Uri(state.Token.Request.Target);
+                    DescribeLimit(engine);
+                    LimitContext += $" ({address.GetLeftPart(UriPartial.Path)}, responseBytes={_responseBytes.Length})";
+                    throw;
+                }
                 finally { _responseBytes = default; _responseHeaders = []; }
                 Checkpoint(engine);
                 if (Stopwatch.GetElapsedTime(_start) >= TaskSlice) break;
@@ -379,10 +386,14 @@ internal sealed partial class PageScript
             if(text)return data===null?'':new TextDecoder().decode(data);
             return data;
           }
-          function bodyContent(self,consume,text=false){
+          function readableBody(self){
             const state=bodyState(self);
             if(state.signal?.aborted)throw state.signal.reason;
             if(state.used||state.stream?._disturbed||state.stream?.locked)throw new TypeError('Body already consumed');
+            return state;
+          }
+          function bodyContent(self,consume,text=false){
+            const state=readableBody(self);
             if(consume&&state.stream){
               state.used=true;
               state.stream._controller.close();
@@ -488,9 +499,14 @@ internal sealed partial class PageScript
             get ok(){return this.status>=200&&this.status<300}
             clone(){
               if(this.type==='error')return Response.error();
-              const copy=new Response(bodyContent(this,false),this);
+              // A network snapshot is immutable. Share its encoded contents,
+              // keeping separate streams and avoiding the upload size limit.
+              const state=readableBody(this);
+              const copy=typeof state.data==='string'
+                ?new Response({size:state.size,base64:state.data},this,networkResponse)
+                :new Response(state.data,this);
               responseStates.set(copy,{...responseStates.get(this)});
-              bodyState(copy).signal=bodyState(this).signal;
+              bodyState(copy).signal=state.signal;
               if(frozenHeaders.has(this.headers))frozenHeaders.add(copy.headers);
               return copy;
             }
@@ -565,8 +581,8 @@ internal sealed partial class PageScript
                 s.actions.delete(cancel);
                 try{
                   const empty=method==='HEAD'||[204,205,304].includes(status);
-                  if(!empty&&size>2000000)throw new RangeError('Body limit exceeded');
                   const body=empty?null:{size,base64:host.bodyData()};
+                  if(body&&body.base64==null)throw new RangeError('Body limit exceeded');
                   const response=new Response(body,{status,statusText,headers:host.responseHeaders()},networkResponse);
                   bodyState(response).signal=s;
                   frozenHeaders.add(response.headers);

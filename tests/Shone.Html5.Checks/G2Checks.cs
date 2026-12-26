@@ -131,7 +131,12 @@ internal static class G2Checks
             page.Layout(text, new Size(800, 600));
             page.AdvanceFrame(0);
             Console.WriteLine($"B1 rows={rows} nodes={page.NodeCount} parse+realm+layout={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms ownerBytes={GC.GetAllocatedBytesForCurrentThread()-allocated} paragraphs={page.Metrics.Paragraphs}");
-            Require(page.ContentHeight == (rows + 1) * 22 && page.Metrics.Paragraphs < 64, "fixed heights or exposure budget");
+            // The scroll surface is capped, but layout still positions the tail
+            // using all preceding rows, including those beyond the surface.
+            Require(page.ContentHeight == Math.Min((rows + 1) * 22, 1_048_576) && page.Metrics.Paragraphs < 64,
+                "fixed heights or exposure budget");
+            var tail = page.GetBoundingClientRect("end");
+            Require(tail.Top == rows * 22 && tail.Height == 22, "unclipped tail geometry");
             if (rows != 10_000) continue;
             foreach (int count in new[] { 1, 100, 1000 })
             {

@@ -218,7 +218,7 @@ internal static class G3FlexChecks
     {
         using var page = HtmlDocument.ParseTrusted("""
             <style>body{margin:0}main{display:flex;flex-flow:row wrap}main div{width:100px;height:20px;background:blue}</style>
-            <main><div id=front style="order:1;background:lime"></div>
+            <main><div id=front style="order:1;background:lime;transform:translateY(0px)"></div>
             """ + string.Concat(Enumerable.Repeat("<div></div>", 3999)) + "</main><div id=out></div>");
         page.Layout(text, new Size(400, 200));
         page.Evaluate("document.getElementById('front').addEventListener('click',()=>document.getElementById('out').textContent='hit')");

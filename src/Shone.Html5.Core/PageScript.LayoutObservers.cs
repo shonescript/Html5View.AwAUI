@@ -6,6 +6,8 @@ internal sealed partial class PageScript
 {
     private JsFunction? _resizeStep, _sampleIntersections, _intersectionTask, _sampleProgress;
     private LayoutTree? _sampling;
+    private const int MaxResizeDeliveriesPerFrame = 16;
+    private bool _resizePending;
     private long _resizedAt = -1, _intersectedAt = -1;
 
     private void BindLayoutObservers(JsEngine engine)
@@ -18,6 +20,7 @@ internal sealed partial class PageScript
         {
             _resizedAt = _intersectedAt = -1;
             _resizeStep = resize.IsFunction ? JsFunction.FromValue(engine, resize) : null;
+            if (_resizeStep == null) _resizePending = false;
             _sampleIntersections = intersection.IsFunction ? JsFunction.FromValue(engine, intersection) : null;
             if (_resizeStep != null || _sampleIntersections != null) _requestFrame?.Invoke();
             return default;
@@ -57,6 +60,7 @@ internal sealed partial class PageScript
 
     internal void AfterLayout(LayoutTree tree)
     {
+        _resizePending = false;
         // A running timer or paint-only frame does not by itself change an
         // observation. Registrations always invalidate the saved revisions.
         if ((_resizeStep == null || _resizedAt == tree.VisibilityRevision) &&
@@ -74,11 +78,16 @@ internal sealed partial class PageScript
                 _operation = "ResizeObserver";
                 _operationId = pass;
                 _resizedAt = tree.VisibilityRevision;
-                bool changed = engine.Invoke(_resizeStep, pass == 8).AsBoolean();
+                bool probe = pass == MaxResizeDeliveriesPerFrame;
+                bool changed = engine.Invoke(_resizeStep, probe).AsBoolean();
                 Checkpoint(engine);
                 if (!changed) break;
-                if (pass == 8)
+                if (probe)
                 {
+                    // A frame requested during layout is normally coalesced
+                    // into the current commit. Keep overflow work observable
+                    // until the next layout pass or the last disconnect.
+                    _resizePending = true;
                     _resizedAt = -1;
                     _requestFrame?.Invoke();
                     OnError?.Invoke("ResizeObserver", new InvalidOperationException("ResizeObserver loop completed with undelivered notifications."));

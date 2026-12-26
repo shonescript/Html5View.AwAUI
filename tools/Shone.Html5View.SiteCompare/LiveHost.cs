@@ -66,11 +66,12 @@ internal sealed class LiveHost : IDisposable
 
     public LiveHost()
     {
-        var handler = new HttpClientHandler
+        var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             UseCookies = false,
-            UseDefaultCredentials = false,
+            RequestHeaderEncodingSelector = static (name, _) =>
+                name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ? Encoding.UTF8 : null,
             AutomaticDecompression = DecompressionMethods.All
         };
         _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
@@ -320,6 +321,8 @@ internal sealed class LiveHost : IDisposable
 
     private static string FailureKind(Exception error) => error switch
     {
+        HttpRequestException { HttpRequestError: HttpRequestError.Unknown } http =>
+            $"Unknown/{http.GetBaseException().GetType().Name}",
         HttpRequestException http => http.HttpRequestError.ToString(),
         OperationCanceledException => "timeout-or-cancellation",
         _ => error.GetType().Name
@@ -369,19 +372,13 @@ internal sealed class LiveHost : IDisposable
                     : null;
                 CancellationToken requestCancellation = linkedCancellation?.Token ?? cancellation;
                 Interlocked.Increment(ref _requests);
-                HttpResponseMessage received;
-                try
-                {
-                    received = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead,
-                        requestCancellation).ConfigureAwait(false);
-                }
-                catch (HttpRequestException error) when (redirects == 0 && !credentials &&
-                    PackageAssetRetry.Allowed(info, address, error))
+                using var response = await PackageAssetRetry.SendAsync(_http, request, info,
+                    redirects == 0 && !credentials, requestCancellation).ConfigureAwait(false);
+                if (response == null)
                 {
                     address = new UriBuilder(address) { Host = "fastly.jsdelivr.net" }.Uri;
                     continue;
                 }
-                using var response = received;
                 if (credentials) StoreCookies(address, response.Headers);
                 if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
                 {

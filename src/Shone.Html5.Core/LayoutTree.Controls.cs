@@ -150,7 +150,10 @@ internal sealed partial class LayoutTree
             _controlText.TryGetValue(id, out var entry) && entry.Layout.LineCount > 0)
         {
             var line = entry.Layout.GetLine(0);
-            offset = line.Baseline - line.Height / 2;
+            // The native editor aligns its baseline to a device pixel even
+            // when the centered line box has a fractional CSS height.
+            float scale = Dpr > 0 ? Dpr : 1;
+            offset = MathF.Round(line.Baseline * scale) / scale - line.Height / 2;
             // The editor's value can use a taller fallback face than its UA
             // font. A placeholder is painted separately from the empty value.
             int index = entry.Value.AsSpan().IndexOfAnyExceptInRange('\0', '\x7f');

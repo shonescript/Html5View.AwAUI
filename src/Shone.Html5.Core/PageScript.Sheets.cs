@@ -3,6 +3,7 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     private const string SheetBindings = """
+          const maxSheetLength=host.sheetLimit();
           const sheetState=new WeakMap(),sheetOwners=new WeakMap(),rootSheets=new WeakMap(),ruleState=new WeakMap();
           class CSSRuleList {constructor(){throw new TypeError('Illegal constructor')}}
           class StyleSheetList {constructor(){throw new TypeError('Illegal constructor')}}
@@ -50,7 +51,9 @@ internal sealed partial class PageScript
             const depth=outer?outer.depth+1:0;
             if(depth>32)throw new RangeError('CSS rule nesting limit');
             const mixed=parent instanceof CSSStyleRule||!!outer?.mixed;
-            return host.rules(String(text),mixed).map(([css,selector,body])=>{
+            const rules=host.rules(String(text),mixed);
+            if(rules===null)throw new RangeError('Stylesheet budget exceeded');
+            return rules.map(([css,selector,body])=>{
               const keyword=/^@([a-z-]+)/i.exec(selector)?.[1]?.toLowerCase();
               const type=!selector?CSSNestedDeclarations:
                 keyword==='layer'?(body===null?CSSLayerStatementRule:CSSLayerBlockRule):
@@ -111,7 +114,7 @@ internal sealed partial class PageScript
               const query=sheet===current?media:state.mediaText;
               if(query)part='@media '+query+' { '+part+' }';
               length+=part.length+1;
-              if(length>2097152)throw new RangeError('Stylesheet budget exceeded');
+              if(length>maxSheetLength)throw new RangeError('Stylesheet budget exceeded');
               parts.push(part);
             }
             return parts.join('\n');
@@ -120,7 +123,7 @@ internal sealed partial class PageScript
             const state=sheetState.get(sheet);
             if(rules.length>16384)throw new RangeError('Rule limit exceeded');
             const text=rules.map(rule=>rule===edited?replacement.css:ruleState.get(rule).css).join('\n');
-            if(text.length>2097152)throw new RangeError('Stylesheet limit exceeded');
+            if(text.length>maxSheetLength)throw new RangeError('Stylesheet limit exceeded');
             if(state.owner){
               if(state.generation&&state.generation!==host.sheetGeneration(idOf(state.owner)))
                 throw new DOMException('Retired stylesheet','InvalidStateError');
@@ -147,7 +150,7 @@ internal sealed partial class PageScript
               pending.push([state,patch]);
               const parent=state.parent;
               patch={css:groupText(parent,ruleChildren(parent),rule,patch)};
-              if(patch.css.length>2097152)throw new RangeError('Stylesheet limit exceeded');
+              if(patch.css.length>maxSheetLength)throw new RangeError('Stylesheet limit exceeded');
               rule=parent;state=ruleState.get(parent);
             }
             if(state.sheet)refreshSheet(state.sheet);

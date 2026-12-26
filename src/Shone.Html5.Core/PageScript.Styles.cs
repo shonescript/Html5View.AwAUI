@@ -8,7 +8,11 @@ internal sealed partial class CssCascade
     internal static JsValue SplitRules(ref JsCallContext c)
     {
         string source = c.GetString(0)!;
-        Require(source.Length <= 2097152);
+        // A UTF-16 code unit needs at most three UTF-8 bytes. Only large
+        // strings need the extra scan before CSSOM tokenization.
+        if (source.Length > MaxSheetLength ||
+            source.Length > MaxSheetLength / 3 && System.Text.Encoding.UTF8.GetByteCount(source) > MaxSheetLength)
+            return JsValue.Null;
         bool mixed = c.ArgumentCount > 1 && c.GetBoolean(1);
         ReadOnlySpan<char> rest = WithoutComments(source);
         List<JsValue> rules = [];
@@ -130,6 +134,7 @@ internal sealed partial class PageScript
         engine.SetFunction<string, bool>("__page_cssSupports", CssCascade.SupportedCondition);
         engine.SetFunction<string, string, bool>("__page_cssSupportsProperty", CssCascade.SupportedProperty);
         engine.SetFunction("__page_cssAnimations", layout.AnimationList);
+        engine.SetFunction<int>("__page_sheetLimit", static () => DomTree.MaxStyleSheetBytes);
         engine.SetFunction("__page_rules", CssCascade.SplitRules);
         engine.SetFunction("__page_scopeLimits", CssCascade.ScopeLimits);
         engine.SetFunction("__page_publishScopes", (ref JsCallContext c) =>

@@ -117,7 +117,7 @@ internal sealed partial class PageScript
             MaxSourceLength = CompileOptions.MaxSourceLength,
             MaxNestingDepth = CompileOptions.MaxNestingDepth,
             MaxNodes = CompileOptions.MaxNodes,
-            Timeout = Deadline
+            Timeout = CompileDeadline
         };
 
         private static string DecodeUtf8(ReadOnlySpan<byte> bytes)
@@ -281,7 +281,7 @@ internal sealed partial class PageScript
             MaxSourceLength = CompileOptions.MaxSourceLength,
             MaxNestingDepth = CompileOptions.MaxNestingDepth,
             MaxNodes = CompileOptions.MaxNodes,
-            Timeout = Deadline
+            Timeout = CompileDeadline
         });
         if (_compiledExternalModules.Count < 128) _compiledExternalModules[cacheKey] = module;
         return module.RequestedModuleRequests;

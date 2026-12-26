@@ -18,7 +18,8 @@ public sealed partial class HtmlDocument
     // not install a CSSOM sheet or block the window load event.
     private readonly HashSet<int> _stylePreloads = [];
     private int BlockingStyleLinks => _styleOwners.Count - _stylePreloads.Count;
-    private int _styleGeneration, _styleBytes;
+    private int _styleGeneration;
+    private long _styleBytes;
     // Trusted pages run with external CSS and CSS image/font resources enabled by
     // default.  The request handler still owns transport and may reject each
     // request.  Keep an explicit opt-out for hosts that want to tighten this
@@ -208,7 +209,7 @@ public sealed partial class HtmlDocument
         _styleTransfers.Remove(target);
         // A single bundled sheet can legitimately account for most of the
         // document's CSS. Charge it against the same bounded aggregate budget.
-        if (response is { StatusCode: >= 200 and < 300 } && _styleBytes <= 2_097_152 &&
+        if (response is { StatusCode: >= 200 and < 300 } && _styleBytes <= DomTree.MaxStyleSheetBytes &&
             response.Headers.All(h => !h.Name.Equals("content-type", StringComparison.OrdinalIgnoreCase) ||
                 h.Value.Split(';', 2)[0].Trim().Equals("text/css", StringComparison.OrdinalIgnoreCase)))
         {
@@ -230,6 +231,7 @@ public sealed partial class HtmlDocument
         {
             opaqueSheet = data.Opaque || data.Address.GetLeftPart(UriPartial.Authority) != _address?.GetLeftPart(UriPartial.Authority);
             try { resolved = CssCascade.ResolveSheetUrls(data.Text, data.Address); }
+            catch (CssCascade.CssComplexityLimitException) { }
             catch (InvalidOperationException) { }
         }
         foreach (var (id, generation) in transfer.Owners)

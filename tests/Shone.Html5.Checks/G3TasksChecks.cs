@@ -175,7 +175,9 @@ internal static class G3TasksChecks
         window.Show();
         host.Mount(new Html5View { Document = page });
         platform.RunFrame();
-        Require(clock.PendingCount == 1 && clock.NextDue == TimeSpan.FromMilliseconds(10), "one nearest host wake");
+        // A deadline within one presentation interval shares the next host frame.
+        Require(page.NextTaskDue == 10 && clock.PendingCount == 0 && clock.NextDue == null,
+            "short timer retains its deadline without a duplicate host wake");
         clock.Advance(TimeSpan.FromMilliseconds(5));
         page.Evaluate("clearInterval(early)");
         Require(clock.PendingCount == 1 && clock.NextDue == TimeSpan.FromMilliseconds(30), "cancel reschedules later wake");
@@ -189,12 +191,26 @@ internal static class G3TasksChecks
         Require(page.ScrollY == 0, "wheel preventDefault");
         window.WheelNotches(new Point(40, 40), 1);
         Require(page.ScrollY > 0, "uncancelled wheel scrolls");
+        page.Evaluate("setTimeout(()=>out.textContent+='t',10)");
         page.ScrollTo(23);
         platform.RunFrame();
         Require(page.GetText("out") == "iis", "changed scroll coalesces once per frame");
+        clock.Advance(TimeSpan.FromMilliseconds(9));
+        platform.RunFrame();
+        Require(page.GetText("out") == "iis" && page.NextTaskDue == 70, "coalesced timer waits for deadline");
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        platform.RunFrame();
+        Require(page.GetText("out") == "iist" && page.NextTaskDue == null, "coalesced timer fires once at deadline");
+
+        // The host may already have an independent scrollbar fade timer.
+        var baseline = (clock.PendingCount, clock.NextDue);
         page.Evaluate("setTimeout(()=>out.textContent='stale',100)");
+        Require(clock.PendingCount == baseline.PendingCount + 1 && clock.NextDue == clock.Now + TimeSpan.FromMilliseconds(100),
+            "page arms a dedicated host wake for the longer timer");
         host.Dispose();
-        Require(clock.PendingCount == 0, "unmount releases timer registration");
+        Require((clock.PendingCount, clock.NextDue) == baseline, "unmount releases timer registration");
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        Require(page.GetText("out") == "iist", "unmounted timer never runs");
     }
 
     private static void CheckTaskBudget()

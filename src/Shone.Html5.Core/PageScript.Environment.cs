@@ -230,7 +230,8 @@ internal sealed partial class PageScript
             URL:{get(){return this===doc?host.environment('href'):'about:blank'}},
             documentURI:{get(){return this.URL}},
             domain:{get(){return host.environment('domain')},set(value){}},
-            location:{get(){return this===doc?globalThis.location:null},set(value){if(this===doc)currentLocation.assign(value)}}
+            location:{get(){return this===doc?globalThis.location:this.defaultView?.location??null},
+              set(value){if(this===doc)currentLocation.assign(value);else this.defaultView?.location?.assign(value)}}
           });
         """;
 }

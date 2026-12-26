@@ -37,7 +37,7 @@ internal sealed partial class CssCascade
                     {
                         result??=new(source.Length);
                         result.Append(source.AsSpan(offset,i-offset)).Append("url(\"").Append(resolved.AbsoluteUri).Append("\")");
-                        Require(result.Length<=2097152);
+                        Require(result.Length <= MaxSheetLength);
                         i+=n+1;offset=i+1;continue;
                     }
                 }
@@ -61,13 +61,13 @@ internal sealed partial class CssCascade
             {
                 result ??= new(source.Length);
                 result.Append(source.AsSpan(offset, i - offset)).Append("url(\"").Append(uri.AbsoluteUri).Append("\")");
-                Require(result.Length <= 2_097_152);
+                Require(result.Length <= MaxSheetLength);
                 offset = i + close + 5;
             }
             i += close + 4;
         }
         if (result == null) return source;
-        Require(result.Length + source.Length - offset <= 2_097_152);
+        Require(result.Length + source.Length - offset <= MaxSheetLength);
         return result.Append(source.AsSpan(offset)).ToString();
     }
 }

@@ -4,6 +4,8 @@ namespace Shone.Html5;
 
 internal sealed partial class DomTree
 {
+    internal const int MaxStyleSheetBytes = 4 * 1024 * 1024;
+
     // CSSOM edits change the sheet, leaving the owner's text nodes intact.
     private readonly Dictionary<int, string> _ruleText = [], _adopted = [];
     private readonly HashSet<int> _disabledSheets = [];
@@ -63,7 +65,7 @@ internal sealed partial class DomTree
     private void CacheResolvedSheet(int id, string? resolved)
     {
         if (_resolvedSheets.Remove(id, out var previous)) _resolvedSheetChars -= previous.Length;
-        if (resolved == null || resolved.Length > 2097152 - _resolvedSheetChars) return;
+        if (resolved == null || resolved.Length > MaxStyleSheetBytes - _resolvedSheetChars) return;
         _resolvedSheets[id] = resolved;
         _resolvedSheetChars += resolved.Length;
     }
@@ -116,7 +118,7 @@ internal sealed partial class DomTree
         // sharing one response still own separate generations and CSSOM state.
         int previous = ScopeBytes(0);
         int bytes = previous + (_documentSheetCount == 0 ? 0 : 1) + SheetCost(id, resolved, false);
-        if (bytes > 2097152 || ByteCount(css) > 2097152) throw new InvalidOperationException("Stylesheet budget exceeded.");
+        if (bytes > MaxStyleSheetBytes || ByteCount(css) > MaxStyleSheetBytes) throw new InvalidOperationException("Stylesheet budget exceeded.");
         if (_ruleText.Count >= 4096) throw new InvalidOperationException("Stylesheet count exceeded.");
         ReserveValues(css.Length);
         _linkSheets.Add(id, (generation, address, opaque));
@@ -208,7 +210,7 @@ internal sealed partial class DomTree
             if (id != 0 && ShadowHost(id) < 0) return false;
             if ((_adopted.GetValueOrDefault(id) ?? string.Empty) == css) continue;
             int size = ProjectedSize(id, css, false, out _);
-            if (size > (id == 0 ? 2097152 : 1048576)) return false;
+            if (size > MaxStyleSheetBytes) return false;
             sizes.Add(id, size);
             if (_adopted.TryGetValue(id, out var previous))
             {
@@ -297,8 +299,8 @@ internal sealed partial class DomTree
         bool linked = _linkSheets.TryGetValue(id, out var link);
         string resolved = linked && !disabled ? CssCascade.ResolveSheetUrls(css, link.Address) : css;
         int bytes = ProjectedSize(id, resolved, disabled, out int root);
-        int limit = root > 0 ? 1048576 : 2097152;
-        if (bytes > limit || ByteCount(css) > limit) throw new InvalidOperationException("Stylesheet budget exceeded.");
+        if (bytes > MaxStyleSheetBytes || ByteCount(css) > MaxStyleSheetBytes)
+            throw new InvalidOperationException("Stylesheet budget exceeded.");
         if ((!scope || css.Length != 0) && !table.ContainsKey(id) && table.Count >= 4096) throw new InvalidOperationException("Stylesheet count exceeded.");
         ReserveValues(css.Length - (table.GetValueOrDefault(id)?.Length ?? 0));
         if (root >= 0) _scopeBytes[root] = bytes;
@@ -333,10 +335,9 @@ internal sealed partial class DomTree
         if (_adopted.TryGetValue(root, out var text)) target.Append('\n').Append(text);
         // Text and media attribute mutations can rebuild the sheet directly,
         // without passing through the CSSOM byte projection.
-        int limit=root==0 ? 2097152 : 1048576;
-        if(target.Length>limit)throw new InvalidOperationException("Stylesheet budget exceeded.");
-        string result=target.ToString();
-        if(ByteCount(result)>limit)throw new InvalidOperationException("Stylesheet budget exceeded.");
+        if (target.Length > MaxStyleSheetBytes) throw new InvalidOperationException("Stylesheet budget exceeded.");
+        string result = target.ToString();
+        if (ByteCount(result) > MaxStyleSheetBytes) throw new InvalidOperationException("Stylesheet budget exceeded.");
         return result;
     }
 }

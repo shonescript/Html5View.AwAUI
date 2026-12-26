@@ -178,8 +178,10 @@ internal static class CssChecks
 
     private static void Limits()
     {
+        string atLimit = "width:1px".PadRight(65_536);
+        Require(CssCascade.GetProperty(atLimit, "width") == "1px", "inline CSS at the length limit");
         try { _ = CssCascade.SetProperty(null, "width", new string('0', 65_537)); }
-        catch (InvalidOperationException) { return; }
+        catch (CssCascade.CssComplexityLimitException) { return; }
         throw new InvalidOperationException("CSS inline length budget not enforced");
     }
 }

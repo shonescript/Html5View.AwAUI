@@ -34,6 +34,10 @@ internal sealed partial class DomTree
     private readonly Dictionary<string, int> _ids = new(StringComparer.Ordinal);
     private long _order, _attributeRevision;
     internal double QueryRevision => _order + _attributeRevision;
+    internal long TreeRevision => _order;
+    private (int Parent, int Child, long Revision) _tailRemoval;
+    internal int RemovedTail(int parent) =>
+        _tailRemoval.Parent == parent && _tailRemoval.Revision == _order ? _tailRemoval.Child : -1;
     private readonly Dictionary<int, long> _popovers = [];
     internal bool PopoverOpen(int id) => _popovers.ContainsKey(id);
     internal long PopoverOrder(int id) => _popovers.GetValueOrDefault(id);
@@ -85,7 +89,7 @@ internal sealed partial class DomTree
             if (p > 0) continue;
             if (result.Length > 0) result.Append('\n');
             AppendSheet(result, id, SheetText(id));
-            if (result.Length > 2_097_152) throw new InvalidOperationException("Stylesheet budget exceeded.");
+            if (result.Length > MaxStyleSheetBytes) throw new InvalidOperationException("Stylesheet budget exceeded.");
         }
         StyleText = FinishStyleText(result, 0);
         // The newly compiled cascade now tracks these @media conditions itself.
@@ -506,6 +510,9 @@ internal sealed partial class DomTree
         int parent = Parent(child);
         if (parent < 0) return;
         Mutations?.Children(parent, [], [child], PreviousSibling(child), NextSibling(child));
+        // Only a single removal from the end can be paired with an append.
+        // Any intervening tree edit, including a reentrant one, advances _order.
+        if (NextSibling(child) < 0 && IsElement(child)) _tailRemoval = (parent, child, _order + 1);
         Move(child, -1);
         Changed?.Invoke(parent, DomChange.Children, null);
     }

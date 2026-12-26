@@ -90,7 +90,8 @@ internal static class SemanticStyleChecks
         Rect Box(string id) => page.GetBoundingClientRect(id);
         Require(Box("a").Height == 14 && Box("c").Left == 40 && Box("empty").Height == 0,
             $"cross-run collapse: a={Box("a")} c={Box("c")} empty={Box("empty")}");
-        Require(Box("last").Left == 0 && Box("last").Top == Box("br").Top + 28 && Box("br").Height == 42,
+        Require(Box("last").Left == 0 && Box("last").Top == Box("br").Top + 2 * 14 + (14 - 10) / 2 &&
+            Box("last").Height == 10 && Box("br").Height == 42,
             $"consecutive and trailing br: {Box("br")}, {Box("last")}");
         Require(Box("tail").Left == 60 && Box("pre").Height == 28 && Box("spaces").Height == 14,
             $"pre width, spaces and terminal newline: {Box("tail")}, {Box("pre")}, {Box("spaces")}");
@@ -116,7 +117,7 @@ internal static class SemanticStyleChecks
     private static void InlinePaint()
     {
         using var page = HtmlDocument.Parse("""
-            <style>body{margin:0;font:10px/20px sans-serif}div{width:40px}</style>
+            <style>body{margin:0;font:10px/20px sans-serif}div{width:40px}mark strong{color:transparent}</style>
             <div>A <mark id=m><strong>B B</strong></mark></div>
             <div><u id=u style="color:red"><span style="color:black;text-decoration:none">A A</span></u></div>
             <div><del id=d style="color:blue"><span style="color:black">A A</span></del></div>
@@ -139,8 +140,10 @@ internal static class SemanticStyleChecks
             return pixels[p] == r && pixels[p + 1] == g && pixels[p + 2] == b;
         }
         var image = Snapshot();
-        Require(Pixel(image, 24, 1, 255, 255, 0) && Pixel(image, 4, 21, 255, 255, 0) &&
-            Pixel(image, 24, 21, 255, 255, 255), "nested mark must cover only its line fragments");
+        // Sample the font box without the test font's solid glyphs hiding it.
+        Require(Pixel(image, 24, 1, 255, 255, 255) && Pixel(image, 4, 21, 255, 255, 255) &&
+            Pixel(image, 24, 6, 255, 255, 0) && Pixel(image, 4, 26, 255, 255, 0) &&
+            Pixel(image, 24, 26, 255, 255, 255), "nested mark must cover only its line fragments");
         Require(Pixel(image, 15, 54, 255, 0, 0) && Pixel(image, 15, 70, 0, 0, 255), "decoration color and line placement");
         var before = page.Metrics;
         page.SetAttribute("u", "style", "text-decoration:none");
@@ -149,7 +152,8 @@ internal static class SemanticStyleChecks
         page.AdvanceFrame(1);
         var after = Snapshot();
         Require(before.Layouts == page.Metrics.Layouts && before.Paragraphs == page.Metrics.Paragraphs &&
-            Pixel(after, 15, 54, 255, 255, 255) && Pixel(after, 15, 70, 255, 255, 255) && Pixel(after, 24, 1, 0, 255, 0),
+            Pixel(after, 15, 54, 255, 255, 255) && Pixel(after, 15, 70, 255, 255, 255) &&
+            Pixel(after, 24, 6, 0, 255, 0) && Pixel(after, 4, 26, 0, 255, 0) && Pixel(after, 24, 26, 255, 255, 255),
             "paint-only changes must not cause layout");
         page.RecalculateForComparison();
         Require(after.AsSpan().SequenceEqual(Snapshot()), "incremental and full pixels differ");

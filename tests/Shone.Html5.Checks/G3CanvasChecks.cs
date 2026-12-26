@@ -52,6 +52,10 @@ internal static class G3CanvasChecks
             board.style.width='320px';
             """);
         page.AdvanceFrame(2);
+        Check(page.GetBoundingClientRect("board") == new Rect(0,0,320,200), "CSS width preserves intrinsic bitmap ratio");
+        page.Evaluate("board.style.height='100px';");
+        page.AdvanceFrame(2.5);
+        Check(page.GetBoundingClientRect("board") == new Rect(0,0,320,100), "independent CSS height");
         byte[] second = Snapshot();
         Check(Pixel(second,230,55)==Color.Parse("#0000ff") && Pixel(second,250,55)==Color.White &&
             Pixel(second,20,10)==Color.Parse("#ff0000"), "path, clip across frames and CSS size");

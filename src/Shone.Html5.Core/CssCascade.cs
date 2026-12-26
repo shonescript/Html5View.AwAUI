@@ -13,7 +13,7 @@ internal sealed partial class CssCascade
     private readonly HashSet<string> _ancestorAttributes = new(StringComparer.OrdinalIgnoreCase);
     private const string Whitespace = " \t\r\n\f";
     private const int MaxInlineLength = 65_536;
-    private const int MaxSheetLength = 2_097_152;
+    private const int MaxSheetLength = DomTree.MaxStyleSheetBytes;
     private const ulong Important = 1UL << 63, Inline = 1UL << 62;
     // Reserve a bit above specificity for encapsulation. A host declaration
     // loses to outer author declarations, except when both are important.

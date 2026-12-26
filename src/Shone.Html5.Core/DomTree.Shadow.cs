@@ -68,7 +68,7 @@ internal sealed partial class DomTree
         int bytes = 0;
         bool Admit(int owner, int cost)
         {
-            if (cost <= 1048576 - bytes)
+            if (cost <= MaxStyleSheetBytes - bytes)
             {
                 bytes += cost;
                 return true;

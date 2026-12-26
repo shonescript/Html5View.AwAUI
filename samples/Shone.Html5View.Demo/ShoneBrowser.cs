@@ -86,11 +86,12 @@ internal sealed partial class BrowserPageHost : IDisposable
     private readonly CookieContainer _cookies;
     private CancellationTokenSource? _loading;
 
-    internal static HttpClient CreatePageClient() => new(new HttpClientHandler
+    internal static HttpClient CreatePageClient() => new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
         UseCookies = false,
-        UseDefaultCredentials = false,
+        RequestHeaderEncodingSelector = static (name, _) =>
+            name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ? Encoding.UTF8 : null,
         AutomaticDecompression = DecompressionMethods.All
     });
 
@@ -334,20 +335,15 @@ internal sealed partial class BrowserPageHost : IDisposable
                     if (!request.Headers.Contains(header.Name)) request.Content.Headers.TryAddWithoutValidation(header.Name, header.Value);
             }
 
-            HttpResponseMessage received;
-            try
-            {
-                received = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
-            }
-            catch (HttpRequestException error) when (redirects == 0 && !credentials &&
-                PackageAssetRetry.Allowed(requestInfo, address, error))
+            using var response = await PackageAssetRetry.SendAsync(_http, request, requestInfo,
+                redirects == 0 && !credentials, cancellation).ConfigureAwait(false);
+            if (response == null)
             {
                 // Rebuild the request for the provider's alternate endpoint.
                 // Charge a redirect and run the host policy again for this URL.
                 address = new UriBuilder(address) { Host = "fastly.jsdelivr.net" }.Uri;
                 continue;
             }
-            using var response = received;
             if (credentials) StoreCookies(_cookies, address, response.Headers);
             if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
             {

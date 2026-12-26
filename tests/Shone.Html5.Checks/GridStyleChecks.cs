@@ -168,7 +168,7 @@ internal static class GridStyleChecks
     {
         using var page = HtmlDocument.ParseTrusted("""
             <style>body{margin:0} #child{display:grid;grid-template-columns:inherit;gap:inherit;font-size:8px}</style>
-            <div id=parent style="font-size:10px;grid-template-columns:2em 1fr;gap:1em"><div id=child><div></div><div id=second></div></div></div>
+            <div id=parent style="font-size:10px;grid-template-columns:2em 1fr;gap:1em;transform:translateX(0px)"><div id=child><div></div><div id=second></div></div></div>
             """);
         page.Layout(new TestTextEngine(), new Size(180, 100));
         Require(page.GetBoundingClientRect("second").Left == 30, "inherited lengths used the wrong font");
@@ -178,6 +178,23 @@ internal static class GridStyleChecks
         page.Evaluate("document.getElementById('parent').style.transform='translateX(5px)'");
         Require(page.GetBoundingClientRect("second").Left == 45 && page.Metrics.Layouts == layouts,
             "paint-only inline mutation must not invalidate a grid");
+
+        // Crossing the none/transform boundary also changes the containing
+        // block for fixed descendants. Subsequent translations are paint-only.
+        using var anchored = HtmlDocument.ParseTrusted("""
+            <body style="margin:0;padding:20px 0 0 40px"><div id=anchor style="height:40px">
+            <div id=fixed style="position:fixed;left:2px;top:1px;width:8px;height:8px"></div></div></body>
+            """);
+        anchored.Layout(new TestTextEngine(), new Size(180, 100));
+        bool At(float x, float y) => anchored.GetBoundingClientRect("fixed") == new Rect(x, y, 8, 8);
+        Require(At(2, 1), "fixed descendant starts in viewport coordinates");
+        anchored.Evaluate("document.getElementById('anchor').style.transform='translateX(0px)'");
+        Require(At(42, 21), "identity transform establishes a containing block");
+        layouts = anchored.Metrics.Layouts;
+        anchored.Evaluate("document.getElementById('anchor').style.transform='translateX(5px)'");
+        Require(At(47, 21) && anchored.Metrics.Layouts == layouts, "fixed child follows paint-only translation");
+        anchored.Evaluate("document.getElementById('anchor').style.transform='none'");
+        Require(At(2, 1), "removing transform restores viewport coordinates");
     }
 
     private static void Script()

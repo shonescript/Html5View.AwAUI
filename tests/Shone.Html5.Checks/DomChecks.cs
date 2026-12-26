@@ -47,11 +47,19 @@ internal static class DomChecks
             "<script TYPE=' Text/JavaScript '>last</script><script>unfinished");
         Require(tree.StyleText == "a{content:'<&amp;'}\nb{}" && tree.TextContent(tree.Query("script")) == source &&
             tree.TextContent(tree.Query("textarea")) == "<<script>inert</script>", "raw content");
-        Require(tree.Scripts.Count == 4 && tree.Scripts[0] is { Source: source, External: false } &&
-            tree.Scripts[1] is { Source: null, External: true } && tree.Scripts[2] is { Source: null, External: true } &&
-            tree.Scripts[3] is { Source: "last", External: false }, "closed classic scripts retain inline/external order");
+        var scripts = tree.Scripts.ToArray();
+        Require(scripts is [
+                { Source: source, External: false, Module: false },
+                { Source: null, External: true, Module: false },
+                { Source: null, External: true, Module: false },
+                { Source: "module", External: false, Module: true, Async: false, Defer: true, InlineModuleIndex: 0 },
+                { Source: "last", External: false, Module: false }] &&
+            scripts[0].Element == tree.Query("script") && tree.Attribute(scripts[1].Element, "src") == "" &&
+            tree.Attribute(scripts[2].Element, "src") == "other" && tree.Attribute(scripts[3].Element, "type") == "module" &&
+            tree.InlineModules is ["module"], "closed classic and module scripts retain parser order and source");
         tree.SetText(tree.Query("script"), "changed");
-        Require(tree.Scripts.Count == 4 && tree.Scripts[0].Source == source && tree.Scripts[3].Source == "last",
+        tree.SetText(scripts[3].Element, "changed module");
+        Require(tree.Scripts.SequenceEqual(scripts) && tree.InlineModules is ["module"],
             "no implicit script scheduling");
     }
 

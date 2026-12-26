@@ -138,12 +138,24 @@ internal static class G3ObserversChecks
             try{ro.observe(target,{box:'unknown'})}catch(e){if(e instanceof TypeError)errors++}
             try{ro.unobserve(null)}catch(e){if(e instanceof TypeError)errors++}
             if(errors!==2)throw Error('resize options');
-            new ResizeObserver(()=>{target.style.width=(target.offsetWidth+1)+'px'}).observe(target);
+            let passes=0;
+            const feedback=new ResizeObserver(()=>{
+              if (++passes<=16) target.style.width=(target.offsetWidth+1)+'px';
+              else feedback.disconnect();
+              log.textContent=String(passes);
+            });
+            feedback.observe(target);
             """);
-        bool stopped = false;
-        try { page.AdvanceFrame(48); }
-        catch (InvalidOperationException e) when (e.Message.Contains("ResizeObserver")) { stopped = true; }
-        Require(stopped, "feedback limit");
+        var failures = new List<(string Source, Exception Error)>();
+        page.ScriptError += (source, error) => failures.Add((source, error));
+        page.AdvanceFrame(48);
+        Require(page.GetText("out") == "16" && failures is [("ResizeObserver",
+            InvalidOperationException { Message: "ResizeObserver loop completed with undelivered notifications." })],
+            "feedback stops after sixteen deliveries and reports a single loop error");
+        Require(page.NeedsFrame, "undelivered notification must request the next frame");
+        page.AdvanceFrame(64);
+        Require(page.GetText("out") == "17" && failures.Count == 1 && !page.NeedsFrame,
+            "feedback resumes once and disconnect returns to idle");
     }
 
     private static void Intersections(TestTextEngine text)

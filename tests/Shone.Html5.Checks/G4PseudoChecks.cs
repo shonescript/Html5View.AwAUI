@@ -36,9 +36,14 @@ internal static class G4PseudoChecks
         var newFollower = page.GetBoundingClientRect("after-toggle");
         Check(newFollower.Left > oldFollower.Left, "class mutation relayouts generated inline content");
         Check(page.GetText("toggle") == "t", "generated content stays outside textContent");
-        Check(page.GetBoundingClientRect("bad").Width < 20 &&
-            page.GetBoundingClientRect("after-bad").Left > page.GetBoundingClientRect("bad").Left,
-            "unsupported attr() content does not widen matching");
+        var expanded = page.GetBoundingClientRect("bad");
+        Check(expanded.Width > 40 && page.GetText("bad") == "b", "attr(title) participates in inline layout only");
+        page.SetAttribute("bad", "title", "");
+        var collapsed = page.GetBoundingClientRect("bad");
+        Check(collapsed.Width is > 0 and < 20 && page.GetBoundingClientRect("after-bad").Left >= collapsed.Right,
+            "clearing the source attribute removes generated text");
+        page.SetAttribute("bad", "title", "not expanded");
+        Check(page.GetBoundingClientRect("bad").Equals(expanded), "restoring the attribute restores geometry");
         Check(page.GetBoundingClientRect("suppressed").Width > 40 &&
             page.GetBoundingClientRect("after-suppressed").Left >= page.GetBoundingClientRect("suppressed").Right,
             "important content survives a later normal declaration");

@@ -78,6 +78,7 @@ public sealed partial class HtmlDocument
     private bool _drainingDeferred;
     private bool _deferredWakePending;
     private bool _inlineModuleRegistryReady;
+    private bool _parserInteractive;
     private bool _lifecycleRequested;
     // Parser-blocking external classic scripts are admitted on the first frame
     // after initial layout. This keeps initial DOM construction synchronous while
@@ -194,8 +195,9 @@ public sealed partial class HtmlDocument
 
     private void ContinueParserScript()
     {
-        _parserScriptIndex++;
-        _dom.ContinueAfterScript();
+        // The tokenizer already read past async, defer and module scripts.
+        // Advancing twice moves the next document.write past its consumer.
+        if (_dom.Scripts[_parserScriptIndex++].ParserBlocking) _dom.ContinueAfterScript();
         _script?.InitializeImportMaps(_dom.InlineImportMaps);
     }
 
@@ -360,16 +362,23 @@ public sealed partial class HtmlDocument
 
     private void DrainDeferredScripts()
     {
-        if (_drainingDeferred || !_dom.ParserComplete) return;
+        if (_drainingDeferred || !_dom.ParserComplete || _pendingParserScript != null ||
+            _parserScriptIndex < _dom.Scripts.Count) return;
         if (_inlineModules && !_inlineModuleRegistryReady && _dom.InlineModules is { } modules && _script is { } runtime)
         {
             runtime.RegisterInlineModules(modules);
             _inlineModuleRegistryReady = true;
         }
-        if (_deferredScripts.Count == 0) return;
+        if (_parserInteractive && _deferredScripts.Count == 0) return;
         _drainingDeferred = true;
         try
         {
+            // Parsing finishes before deferred scripts run, even if their requests are still in flight.
+            if (!_parserInteractive)
+            {
+                _parserInteractive = true;
+                RunScriptTurn("readystatechange", static (runtime, _) => runtime.DispatchInput("@interactive", 0));
+            }
             while (_deferredScripts.Count != 0)
             {
                 ScheduledScript script = _deferredScripts[0];

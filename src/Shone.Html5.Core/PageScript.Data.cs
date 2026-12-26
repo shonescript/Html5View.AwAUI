@@ -8,6 +8,7 @@ namespace Shone.Html5;
 internal sealed partial class PageScript
 {
     private const int ChunkSize = 192 * 1024;
+    private const int MaxDecodedBytes = 4 * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private ReadOnlyMemory<byte> _responseBytes;
 
@@ -43,13 +44,10 @@ internal sealed partial class PageScript
             }
             finally { System.Buffers.ArrayPool<byte>.Shared.Return(rented); }
         });
-        // The Fetch body cap keeps this snapshot under 2.7M characters.
-        // Response.text()/json() can decode it without a JS typed-array round trip.
-        engine.SetFunction<string>("__page_bodyData", () =>
-        {
-            if (_responseBytes.Length > 2_000_000) throw new ArgumentException("Body limit exceeded.");
-            return Convert.ToBase64String(_responseBytes.Span);
-        });
+        // Keep the immutable snapshot within both the text decoder's input
+        // budget and the VM's string limit, including Base64 expansion.
+        engine.SetFunction<string?>("__page_bodyData", () =>
+            _responseBytes.Length > MaxDecodedBytes ? null : Convert.ToBase64String(_responseBytes.Span));
         engine.SetFunction("__page_binary", (ref JsCallContext c) =>
         {
             string op = c.GetString(0)!;
@@ -137,11 +135,11 @@ internal sealed partial class PageScript
             _ => 0
         };
         if (codePage == 0) return null;
-        if (input.Length > 5_592_408) throw new ArgumentException("Text decoder input budget exceeded.");
+        if (input.Length > (MaxDecodedBytes + 2) / 3 * 4) throw new ArgumentException("Text decoder input budget exceeded.");
         byte[] bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(input.Length / 4 * 3);
         try
         {
-            if (!Convert.TryFromBase64String(input, bytes, out int count) || count > 4 * 1024 * 1024)
+            if (!Convert.TryFromBase64String(input, bytes, out int count) || count > MaxDecodedBytes)
                 throw new ArgumentException("Invalid or oversized decoder input.");
             if (codePage == 65001) return (fatal ? StrictUtf8 : Encoding.UTF8).GetString(bytes, 0, count);
             var fallback = fatal ? DecoderFallback.ExceptionFallback : new DecoderReplacementFallback("\uFFFD");

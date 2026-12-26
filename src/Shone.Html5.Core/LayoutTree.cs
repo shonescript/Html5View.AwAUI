@@ -193,6 +193,32 @@ internal sealed partial class LayoutTree
         else _subtrees.Add(id);
     }
 
+    // Measuring text often removes a trailing element, restyles it off-tree and
+    // appends it back. Only defer the sibling selector pass. Attached still marks
+    // the element and its descendants, and both mutations invalidate layout.
+    private (int Parent, int Child, long Revision)? _removedTail;
+
+    private void InvalidateChildSelectors(int parent)
+    {
+        if (_removedTail is { } tail)
+        {
+            _removedTail = null;
+            if (tail.Parent == parent && _dom.TreeRevision == tail.Revision + 1 &&
+                _dom.LastChild(parent) == tail.Child && !_dom.HasShadow)
+            {
+                // Detached edits can still change a preceding :has(+ ...) or
+                // :has(~ ...) subject, even though the ordinals are identical.
+                if (_css.RelationalSiblings) InvalidateRelations(tail.Child);
+                return;
+            }
+            InvalidateSelectors(tail.Parent);
+        }
+        if (_dom.RemovedTail(parent) is > 0 and var child && !_dom.HasShadow &&
+            !_css.UsesFilteredOrdinals && !_css.UsesFocusWithin)
+            _removedTail = (parent, child, _dom.TreeRevision);
+        else InvalidateSelectors(parent);
+    }
+
     private void InvalidateShadowSelectors(int root)
     {
         _style.Add(_dom.ShadowHost(root));
@@ -427,7 +453,8 @@ internal sealed partial class LayoutTree
             {
                 // Insertion/removal changes sibling ordinals. Changes to :empty on
                 // the container can additionally affect its following siblings.
-                InvalidateSelectors(parent);
+                if (kind == DomChange.Children) InvalidateChildSelectors(parent);
+                else InvalidateSelectors(parent);
                 if (_css.Structural) InvalidateFollowing(parent);
             }
             if (_dom.Tag(parent) == "details" && kind == DomChange.Children ||
@@ -815,6 +842,11 @@ internal sealed partial class LayoutTree
     internal void Ensure(bool synchronous = false)
     {
         if (_documentRoot == 0) _dom.FlushLinkedStyles();
+        if (_removedTail is { } tail)
+        {
+            _removedTail = null;
+            if (!_all) InvalidateSelectors(tail.Parent);
+        }
         if (_contextChanges.Count != 0) FlushHostContexts();
         if (_refreshVisible || _all || _style.Count != 0 || _layout.Count != 0) _primaryScrollPort = null;
         if (!_all && _style.Count == 0 && _layout.Count == 0)

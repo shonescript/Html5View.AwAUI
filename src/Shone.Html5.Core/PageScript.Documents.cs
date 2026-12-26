@@ -95,6 +95,49 @@ internal sealed partial class PageScript
             if(host.blankFrame(id)){
               for(const name of Object.keys(blankIntrinsics))
                 Object.defineProperty(view,name,{value:blankIntrinsics[name],writable:true,configurable:true});
+              // Never forward frame navigation to the top-level Location.
+              const navigate=value=>{
+                if(active()&&host.blankFrame(id))frame.src=semanticString(value);
+              };
+              const frameLocation={
+                get href(){return 'about:blank'},set href(value){navigate(value)},
+                get protocol(){return 'about:'},get pathname(){return 'blank'},
+                get origin(){return 'null'},get host(){return ''},get hostname(){return ''},
+                get port(){return ''},get hash(){return ''},get search(){return ''},
+                assign:navigate,replace:navigate,reload(){navigate('about:blank')},
+                toString(){return this.href}
+              };
+              Object.defineProperty(view,'location',{enumerable:true,get:()=>frameLocation,set:navigate});
+              // Initial same-origin frames share the realm and its task quota,
+              // but timer handles and the callback receiver belong to the frame.
+              const handles=new Set();
+              const clear=handle=>{
+                handle=handle|0;
+                if(handles.delete(handle))host.clearTimer(handle);
+              };
+              function schedule(repeat,callback,delay,args){
+                if(!active()||!host.blankFrame(id))return 0;
+                const code=typeof callback==='function'?null:semanticString(callback);
+                const handle=timer(repeat?host.interval:host.timeout,()=>{
+                  if(!active()||!host.blankFrame(id)){clear(handle);return}
+                  if(!repeat)handles.delete(handle);
+                  if(code===null)Reflect.apply(callback,view,args);
+                  else evaluateTimerSource(code);
+                },delay,[]);
+                handles.add(handle);
+                return handle;
+              }
+              Object.assign(view,{
+                setTimeout(callback,delay,...args){
+                  if(!arguments.length)throw new TypeError('Missing timer handler');
+                  return schedule(false,callback,delay,args);
+                },
+                setInterval(callback,delay,...args){
+                  if(!arguments.length)throw new TypeError('Missing timer handler');
+                  return schedule(true,callback,delay,args);
+                },
+                clearTimeout:clear,clearInterval:clear
+              });
               view.globalThis=view;
             }
             view.window=view.self=view.frames=view;

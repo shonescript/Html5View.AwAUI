@@ -22,6 +22,7 @@ internal static class G2Fixture
             <!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><style>
             body{margin:0;background-color:#ffffff}
             .banner{width:960px;height:160px;background-color:#194368}
+            #probe{transform:translateX(0px)}
             .idle{width:224px;height:64px;background-color:#16a080;color:#ffffff}
             .active{width:224px;height:64px;background-color:#113355;color:#ffdd99}
             .bit{width:192px;height:16px;background-color:#182030}

@@ -8,8 +8,8 @@ namespace Shone.Html5;
 internal sealed partial class PageScript : IDisposable
 {
     private const int MaxFrames = 4096;
-    private const long WorkLimit = 20_000_000;
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
+    private const long WorkLimit = 40_000_000;
+    private static readonly TimeSpan ExecutionDeadline = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan CompileDeadline = TimeSpan.FromSeconds(5);
     private static readonly JsCompileOptions CompileOptions = new()
     {
@@ -21,7 +21,7 @@ internal sealed partial class PageScript : IDisposable
     // bounded options above, while bootstrap code keeps its smaller fixed budget.
     private static readonly JsScript Bindings = JsCompiler.CompileScript(Bootstrap, new JsCompileOptions
     {
-        Timeout = Deadline, MaxSourceLength = Bootstrap.Length, MaxNodes = 256 * 1024, MaxNestingDepth = 128
+        Timeout = CompileDeadline, MaxSourceLength = Bootstrap.Length, MaxNodes = 256 * 1024, MaxNestingDepth = 128
     });
 
     private readonly int _owner = Environment.CurrentManagedThreadId;
@@ -81,7 +81,10 @@ internal sealed partial class PageScript : IDisposable
             CompileOptions = CompileOptions,
             Limits = new JsLimits
             {
-                Timeout = Deadline, MaxInstructions = WorkLimit, MaxStackDepth = 512,
+                Timeout = ExecutionDeadline, MaxInstructions = WorkLimit, MaxStackDepth = 1024,
+                // Browser code can recover from a JS recursion limit. Jaunt still
+                // faults the realm when the native stack is running out.
+                CatchableStackOverflow = true,
                 // Jaunt counts cumulative allocations, including objects already
                 // collected between turns. Keep a finite lifetime cap for feeds.
                 MaxPendingJobs = 4096, MaxTrackedBytes = 2L * 1024 * 1024 * 1024, MaxStringLength = 8 * 1024 * 1024
@@ -464,7 +467,7 @@ internal sealed partial class PageScript : IDisposable
     internal bool HasFrameWork => _focusEvents.Count != 0 || _channels?.Pending == true || _mediaLoads.Count != 0 || _pending.Count != 0 || _lifecyclePending && _openModules.Count == 0 || ImagesReady || _scrollPending || _hashChanges.Count != 0 ||
         _pictureWindowClosed > 0 || _fragmentTarget > 0 || _elementScroll is { Count: > 0 } || _toggles is { Count: > 0 } || MutationsPending || _intersectionTask != null ||
         _fetchCompletions.Count != 0 || !_dynamicModuleCompletions.IsEmpty || !_dynamicModuleCancellations.IsEmpty ||
-        _paintPending || _pickerControl != null || _insertedScripts != null || _connectivity.HasValue;
+        _paintPending || _resizePending || _pickerControl != null || _insertedScripts != null || _connectivity.HasValue;
     internal double? NextTaskDue => _tasks.NextDue;
     internal void SetTime(double now) => _now = now;
 
@@ -595,7 +598,7 @@ internal sealed partial class PageScript : IDisposable
     private void Checkpoint(JsEngine engine)
     {
         _work += engine.GetStatistics().LastWorkUnits;
-        if (_work <= WorkLimit && Stopwatch.GetElapsedTime(_start) <= Deadline) return;
+        if (_work <= WorkLimit && Stopwatch.GetElapsedTime(_start) <= ExecutionDeadline) return;
         DescribeLimit(engine);
         Dispose();
         throw new TimeoutException("Page script turn exceeded its cumulative work or time budget.");
@@ -605,7 +608,8 @@ internal sealed partial class PageScript : IDisposable
     {
         var stats = engine.GetStatistics();
         string callback = _operation == null ? "" : $" {_operation} #{_operationId}";
-        LimitContext = $"{callback} (pageTime={_now:F0}ms, turnBytes={stats.TrackedBytes - _turnBytes}, " +
+        LimitContext = $"{callback} (pageTime={_now:F0}ms, elapsed={Stopwatch.GetElapsedTime(_start).TotalMilliseconds:F0}ms, " +
+            $"turnBytes={stats.TrackedBytes - _turnBytes}, " +
             $"realmBytes={stats.TrackedBytes}, lastWork={stats.LastWorkUnits}, executions={stats.Executions})";
     }
 
@@ -1288,13 +1292,14 @@ internal sealed partial class PageScript : IDisposable
             if(type==='@media'){prepareMedia(node(id));return true}
             if(type==='@pictureclosed'){retireDocumentWindow(id);return true}
             if(type==='@reveal'){const target=node(id);if(target?.isConnected)revealMatchedNode(target);return true}
+            if(type==='@interactive'){readyState='interactive';type='readystatechange'}
             if(type==='DOMContentLoaded')applyAutofocus();
             if(type==='@submit'){implicitSubmit(node(id));return true}
             if(type==='@picker'){applyInputPicker(node(id),host.takePicker());return true}
-            if (type === 'DOMContentLoaded' || type === 'load' && id === -1) {
-              readyState = type === 'DOMContentLoaded' ? 'interactive' : 'complete';
+            if (type === 'load' && id === -1) {
+              readyState = 'complete';
               const changes=dispatch('readystatechange',0,false,false,null,null,0,null,null,true);
-              const lifecycle=dispatch(type,id,type==='DOMContentLoaded',false,null,null,0,null,null,true);
+              const lifecycle=dispatch(type,id,false,false,null,null,0,null,null,true);
               let changed=false;
               return ()=>{
                 if(!changed){
@@ -1303,14 +1308,14 @@ internal sealed partial class PageScript : IDisposable
                 }
                 const step=lifecycle.next();
                 if(!step.done)return 1;
-                if(type==='load')notifyWindowLoad();
+                notifyWindowLoad();
                 return step.value?0:-1;
               };
             }
             const input = type === 'click' || type === 'wheel' || type === 'keydown' || type === 'keyup';
             const crossing=type==='mouseenter'||type==='mouseleave'||type==='pointerenter'||type==='pointerleave';
             const cancelable = input || type === 'beforeinput' || pointerTypes.has(type)&&!crossing&&type!=='pointercancel';
-            const bubbles = input || cancelable || type==='pointercancel' || type === 'input' || type === 'change' || type.startsWith('composition') ||
+            const bubbles = input || cancelable || type==='DOMContentLoaded' || type==='pointercancel' || type === 'input' || type === 'change' || type.startsWith('composition') ||
               (type === 'scroll' && (id === 0 || id > 0 && host.tag(id)==='#document'));
             const supplied = type==='popstate'?new PopStateEvent(type,{state:globalThis.history.state}):null;
             const steps = dispatch(type, id, bubbles, cancelable, supplied, null, deltaY, inputType, data, true);
