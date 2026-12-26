@@ -209,7 +209,7 @@ internal sealed partial class CssCascade
     }
 
     private List<string>? _currentColors;
-    private bool _usesColorScheme;
+    private bool _usesColorScheme, _darkInk;
     private static bool ParseInk(ReadOnlySpan<char> text, CssCascade? owner, out Declaration result)
     {
         result = default;
@@ -235,7 +235,7 @@ internal sealed partial class CssCascade
     private Color Ink(Declaration value, Color foreground)
     {
         if (value.Unit == Unit.CurrentColor) return foreground;
-        return value.FractionX > 0 && TryColor(_currentColors![(int)value.FractionX - 1], out var color, current: foreground, dark: _viewport.Dark)
+        return value.FractionX > 0 && TryColor(_currentColors![(int)value.FractionX - 1], out var color, current: foreground, dark: _darkInk)
             ? color : value.Color;
     }
 

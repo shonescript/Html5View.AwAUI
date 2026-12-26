@@ -174,6 +174,11 @@ internal sealed partial class LayoutTree
                 }
             }
         }
+        if (_dom.PopoverOpen(id))
+        {
+            if (!left.HasValue && !right.HasValue) centerX ??= width / 2;
+            if (!top.HasValue && !bottom.HasValue) centerY ??= height / 2;
+        }
         bool replaced = _dom.Tag(id) is "canvas" or "img" or "svg" or "iframe" or "video";
         float available = width;
         if (s.WidthSize.Unit == SizeUnit.Auto && !replaced)

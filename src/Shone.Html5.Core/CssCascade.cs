@@ -355,7 +355,11 @@ internal sealed partial class CssCascade
                 Read(winners[(int)Property.SvgStrokeWidth]));
         }
         _element = id;
-        bool hidden = _dom.Attribute(id, "hidden") != null || tag == "dialog" && _dom.Attribute(id, "open") == null && !_dom.PopoverOpen(id) ||
+        var hiddenAttribute = _dom.Attribute(id, "hidden");
+        bool untilFound = string.Equals(hiddenAttribute, "until-found", StringComparison.OrdinalIgnoreCase);
+        if (untilFound && winners[(int)Property.ContentVisibility].Rank == 0)
+            ParseLayoutDeclaration("content-visibility", "hidden", 0, winners, this);
+        bool hidden = hiddenAttribute != null && !untilFound || tag == "dialog" && _dom.Attribute(id, "open") == null && !_dom.PopoverOpen(id) ||
             tag == "input" && string.Equals(_dom.Attribute(id, "type"), "hidden", StringComparison.OrdinalIgnoreCase);
         return Resolve(tag, hidden, inherited, winners,
             tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null,

@@ -33,12 +33,13 @@ internal sealed partial class DomTree
     private readonly Dictionary<string, int> _ids = new(StringComparer.Ordinal);
     private long _order, _attributeRevision;
     internal double QueryRevision => _order + _attributeRevision;
-    private readonly HashSet<int> _popovers = [];
-    internal bool PopoverOpen(int id) => _popovers.Contains(id);
+    private readonly Dictionary<int, long> _popovers = [];
+    internal bool PopoverOpen(int id) => _popovers.ContainsKey(id);
+    internal long PopoverOrder(int id) => _popovers.GetValueOrDefault(id);
     internal void SetPopover(int id, bool open)
     {
         if (open && (!ComposedConnected(id) || Attribute(id, "popover") == null)) return;
-        if (!(open ? _popovers.Add(id) : _popovers.Remove(id))) return;
+        if (!(open ? _popovers.TryAdd(id, _attributeRevision + 1) : _popovers.Remove(id))) return;
         _attributeRevision++;
         Changed?.Invoke(id, DomChange.Attribute, "popover");
     }

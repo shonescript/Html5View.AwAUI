@@ -76,7 +76,7 @@ internal sealed partial class CssCascade
         if (work.Extra != null)
             foreach (var (css, rank) in work.Extra) ApplyDeferred(css, rank, variables, winners);
         _element = id;
-        return Resolve("span", false, parent, winners, null, false, false, variables);
+        return Resolve("span", false, parent, winners, null, false, false, variables, pseudo: true);
     }
 
     internal string? PseudoContent(int id, bool before)

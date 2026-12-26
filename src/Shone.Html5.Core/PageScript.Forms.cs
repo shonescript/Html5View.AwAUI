@@ -537,6 +537,13 @@ internal sealed partial class PageScript
               if(check&&!el.checked)continue;
               const value=check?(el.getAttribute('value')??'on'):el.localName==='button'?(el.getAttribute('value')??''):el.value;
               yield [name,value];
+              if(el.dirName&&(el.localName==='textarea'||['text','search','url','tel','email','hidden'].includes(type))){
+                const direction=el.closest('[dir]')?.getAttribute('dir')?.toLowerCase();
+                if(direction==='auto'){
+                  const strong=String(value).match(/[A-Za-z\u00c0-\u02af\u0370-\u058f\u0590-\u08ff\u3040-\u9fff]/)?.[0]??'';
+                  yield [el.dirName,/[\u0590-\u08ff]/.test(strong)?'rtl':'ltr'];
+                }else yield [el.dirName,direction==='rtl'?'rtl':'ltr'];
+              }
             }
           }
           function sendForm(form,button){

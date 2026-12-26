@@ -23,6 +23,8 @@ internal sealed partial class LayoutTree
         if (_fixedPaint.Count < 2) return;
         _fixedPaint.Sort((a, b) =>
         {
+            int topLayer = _dom.PopoverOrder(a).CompareTo(_dom.PopoverOrder(b));
+            if (topLayer != 0) return topLayer;
             int order = Layer(_boxes[a].Style).CompareTo(Layer(_boxes[b].Style));
             if (order != 0) return order;
             int scopeA = _dom.ShadowScope(a), scopeB = _dom.ShadowScope(b);

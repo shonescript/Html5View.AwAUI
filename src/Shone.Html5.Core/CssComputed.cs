@@ -12,7 +12,7 @@ internal sealed partial class CssCascade
     private bool _mayHaveFlow, _mayHaveEdges;
 
     private BoxStyle Resolve(string tag, bool hidden, BoxStyle parent, Span<Declaration> values, string? listType, bool link, bool root,
-        CssVariableEnvironment? pseudoVariables = null)
+        CssVariableEnvironment? pseudoVariables = null, bool pseudo = false)
     {
         bool special = tag is "head" or "style" or "script" or "js" or "lua" or "py" or "cs" or "lisp" or "title" or "meta" or "link" or "base" or "template";
         BoxDisplay display = tag switch
@@ -33,10 +33,12 @@ internal sealed partial class CssCascade
         };
         if (hidden || tag == "noscript" && _dom.Scripting) display = BoxDisplay.None;
         display = (BoxDisplay)Scalar(values, Property.Display, (int)display, (int)parent.Display, (int)BoxDisplay.Inline);
-        if (_element >= 0 && _dom.Attribute(_element, "popover") != null && !_dom.PopoverOpen(_element) &&
+        bool openPopover = !pseudo && _dom.PopoverOpen(_element);
+        if (!pseudo && _element >= 0 && _dom.Attribute(_element, "popover") != null && !openPopover &&
             !(tag == "dialog" && _dom.Attribute(_element, "open") != null)) display = BoxDisplay.None;
+        if (openPopover && display == BoxDisplay.Inline) display = BoxDisplay.Block;
         float margin = tag == "body" ? 8 : 0;
-        float padding = tag is "td" or "th" ? 1 : 0;
+        float padding = openPopover ? 4 : tag is "td" or "th" ? 1 : 0;
         var verticalAlign = tag switch
         {
             "thead" or "tbody" or "tfoot" => CellAlign.Middle,
@@ -76,6 +78,10 @@ internal sealed partial class CssCascade
             "dark" or "only dark" => true,
             "dark light" or "light dark" => _viewport.Dark,
             _ => false
+        };
+        _darkInk = options?.Get("color-scheme") switch
+        {
+            "dark" or "only dark" => true, "light" or "only light" => false, _ => _viewport.Dark
         };
         if (root) _rootFont = font;
         if (_relativeLengths)
@@ -136,6 +142,11 @@ internal sealed partial class CssCascade
             _ => Ink(bg, foreground)
         };
         if (nativeControl && bg.Rank == 0 && darkControl) background = Color.FromRgb(42, 42, 42);
+        if (openPopover)
+        {
+            if (bg.Rank == 0) background = darkControl ? Color.FromRgb(42,42,42) : Color.White;
+            if (fg.Rank == 0) foreground = darkControl ? Color.White : Color.Black;
+        }
         ref readonly var shadowValue = ref values[(int)Property.BoxShadow];
         BoxShadow shadow = shadowValue.Unit switch
         {
@@ -178,8 +189,8 @@ internal sealed partial class CssCascade
             matrix = matrix.Then(new CssTransform(System.Numerics.Matrix3x2.CreateScale(factor),default,default));
         }
         FlowStyle? flow = _mayHaveFlow ? Flow(values, parent.Flow, font) : null;
-        if (_dom.PopoverOpen(_element) && values[(int)Property.Position].Rank == 0)
-            flow = (flow ?? FlowStyle.Default) with { Position = BoxPosition.Fixed, Top = new(0, SizeUnit.Pixels), Left = new(0, SizeUnit.Pixels) };
+        if (openPopover && values[(int)Property.Position].Rank == 0)
+            flow = (flow ?? FlowStyle.Default) with { Position = BoxPosition.Fixed };
         bool collapse = Flag(values, Property.Collapse, parent.Collapse, tag != "table" && parent.Collapse);
         float borderScale = !collapse ? 1 : display switch
         {
@@ -187,7 +198,7 @@ internal sealed partial class CssCascade
             BoxDisplay.Row or BoxDisplay.HeaderGroup or BoxDisplay.RowGroup or BoxDisplay.FooterGroup => 0,
             _ => 1
         };
-        float uaBorderWidth = tag == "fieldset" || buttonControl || textInput ? 2 : tag is "select" or "textarea" or "hr" ? 1 : 0;
+        float uaBorderWidth = tag == "fieldset" || openPopover || buttonControl || textInput ? 2 : tag is "select" or "textarea" or "hr" ? 1 : 0;
         if (noAppearance && nativeControl) uaBorderWidth = 0;
         float topInset = textArea || buttonControl ? 2 : tag == "fieldset" ? .35f * font : textInput ? 1 : padding;
         float bottomInset = tag == "fieldset" ? .625f * font : topInset;

@@ -380,6 +380,7 @@ internal sealed partial class PageScript
           semanticStringAttribute(HTMLInputElement, 'inputMode', 'inputmode');
           semanticStringAttribute(HTMLInputElement, 'autocomplete');
           semanticStringAttribute(HTMLInputElement, 'dirName', 'dirname');
+          semanticStringAttribute(HTMLTextAreaElement, 'dirName', 'dirname');
           semanticStringAttribute(HTMLInputElement, 'capture');
           semanticBooleanAttribute(HTMLInputElement, 'autofocus');
           semanticBooleanAttribute(HTMLInputElement, 'webkitdirectory');
