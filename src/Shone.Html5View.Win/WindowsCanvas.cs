@@ -86,7 +86,7 @@ public static class WindowsCanvas
             using var dc = new DrawingContext();
             var reader = list.GetReader();
             int depth = 0, rotated = 0;
-            bool emitted = false;
+            bool emitted = false, submitted = false;
             _quads.Clear();
             _buildPixels = 0;
             _drawPixels = 0;
@@ -146,10 +146,21 @@ public static class WindowsCanvas
                 }
                 if (commands == null || rotated < 128 || _quads.Count == 0) return null;
                 Submit(commands, size);
+                submitted = true;
                 if (!emitted) dc.DrawGpuSurface(_surface, new Rect(0, 0, size.Width, size.Height));
                 return dc.Finish();
             }
-            finally { commands?.Dispose(); }
+            finally
+            {
+                // A later unsupported draw can discard the entire command list,
+                // including uploads already recorded for new atlas entries.
+                if (!submitted && _buildPixels != 0)
+                {
+                    _tiles.Clear();
+                    _x = _y = _rowHeight = 0;
+                }
+                commands?.Dispose();
+            }
         }
 
         private bool Add(GpuCommandList commands, Bitmap image, in DrawImageCmd draw, Matrix3x2 transform, PixelSize size)

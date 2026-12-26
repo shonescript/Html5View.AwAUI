@@ -10,8 +10,7 @@ public sealed partial class HtmlDocument
     // the owner thread. The existing completion queue orders all execution,
     // validates generations and drives the next frame while work is in flight.
     private static readonly SemaphoreSlim CompilerSlots = new(2, 2);
-    private readonly Dictionary<HtmlHostRequestToken, Task<PreparedClassic>> _preparing = [];
-    private CancellationTokenSource? _compileCancellation;
+    private readonly Dictionary<HtmlHostRequestToken, (Task<PreparedClassic> Task, CancellationTokenSource Cancellation)> _preparing = [];
 
     private void PrepareClassic(HtmlHostRequestToken token, HtmlHostResponse response)
     {
@@ -37,7 +36,8 @@ public sealed partial class HtmlDocument
 
     private Task<PreparedClassic> StartPreparation(HtmlHostRequestToken token, HtmlHostResponse response, string name)
     {
-        var cancellation = (_compileCancellation ??= new()).Token;
+        var sourceCancellation = new CancellationTokenSource();
+        var cancellation = sourceCancellation.Token;
         var task = Task.Run(async () =>
         {
             await CompilerSlots.WaitAsync(cancellation).ConfigureAwait(false);
@@ -53,20 +53,30 @@ public sealed partial class HtmlDocument
             }
             finally { CompilerSlots.Release(); }
         }, cancellation);
-        _preparing.Add(token, task);
+        _preparing.Add(token, (task, sourceCancellation));
         return task;
     }
 
     private static string ClassicSource(HtmlHostResponse response, Task<PreparedClassic>? task) =>
         task is { IsCompletedSuccessfully: true } ? task.Result.Source : DecodeExternalScript(response.Body.Span);
 
+    private void CancelPreparation(HtmlHostRequestToken token)
+    {
+        // A downloaded response is no longer a live host request. Stop waiting
+        // for its compiler now, but still deliver the queued response for byte
+        // accounting and the existing generation check.
+        if (!_preparing.Remove(token, out var work)) return;
+        work.Cancellation.Cancel();
+        _ = work.Task.ContinueWith(static (finished, state) =>
+        {
+            if (finished.IsFaulted) _ = finished.Exception;
+            ((CancellationTokenSource)state!).Dispose();
+        }, work.Cancellation, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     private void CancelPreparations()
     {
-        if (_compileCancellation == null) return;
-        _compileCancellation.Cancel();
-        _compileCancellation.Dispose();
-        _compileCancellation = null;
-        _preparing.Clear();
+        foreach (var token in _preparing.Keys.ToArray()) CancelPreparation(token);
         if (_pendingParserScript != null) _pendingParserScript.Preparation = null;
         foreach (var script in _scheduledScripts) script.Preparation = null;
     }

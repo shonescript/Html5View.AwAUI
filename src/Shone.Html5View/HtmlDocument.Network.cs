@@ -253,9 +253,10 @@ public sealed partial class HtmlDocument
         {
             if (_preparing.TryGetValue(item.Token, out var work))
             {
-                if (!work.IsCompleted) break;
+                if (!work.Task.IsCompleted) break;
                 _preparing.Remove(item.Token);
-                if (work.IsFaulted) _ = work.Exception; // Fall back to owner-thread compilation.
+                work.Cancellation.Dispose();
+                if (work.Task.IsFaulted) _ = work.Task.Exception; // Fall back to owner-thread compilation.
             }
             _hostCompletions.Dequeue();
             item.Token.Deliver(item.Response, item.Error);

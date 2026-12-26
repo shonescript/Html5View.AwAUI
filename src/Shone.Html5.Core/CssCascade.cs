@@ -673,6 +673,26 @@ internal sealed partial class CssCascade
     internal bool UsesPointerState { get; private set; }
     internal bool UsesFocusWithin { get; private set; }
     internal bool UsesHostContext { get; private set; }
+    private HashSet<string>? _contextAttributes;
+    private bool _complexContext;
+    internal bool ContextDependsOn(string? name) =>
+        _complexContext || name != null && _contextAttributes?.Contains(name) == true;
+
+    // A simple :host-context(.theme) can only change when an ancestor's
+    // class changes or the host moves. Attachment already resolves moved trees.
+    private void RegisterContext(Group group)
+    {
+        UsesHostContext = true;
+        foreach (var parts in group.Alternatives)
+        {
+            if (parts.Length != 1) { _complexContext = true; return; }
+            foreach (var test in parts[0].Tests)
+            {
+                if (test.Options != null || test.Op is ':' or '@' or 'S') { _complexContext = true; return; }
+                (_contextAttributes ??= new(StringComparer.OrdinalIgnoreCase)).Add(test.Name);
+            }
+        }
+    }
     internal bool UsesFilteredOrdinals { get; private set; }
     internal bool UsesFormAggregate { get; private set; }
     internal bool UsesTarget { get; private set; }
@@ -703,17 +723,27 @@ internal sealed partial class CssCascade
         }
         return false;
 
-        bool Possible(Part subject, int node)
+    }
+
+    private bool Possible(Part subject, int node)
+    {
+        if (subject.Tag != null && !_dom.MatchesType(node, subject.Tag)) return false;
+        foreach (var test in subject.Tests)
         {
-            if (subject.Tag != null && !_dom.MatchesType(node, subject.Tag)) return false;
-            foreach (var test in subject.Tests)
-            {
-                if (test.Op == '=' && test.Name == "id" && _dom.Attribute(node, "id") != test.Value ||
-                    test.Op == '~' && test.Name == "class" && !HasWord(_dom.Attribute(node, "class"), test.Value))
-                    return false;
-            }
-            return true;
+            if (test.Op == '=' && test.Name == "id" && _dom.Attribute(node, "id") != test.Value ||
+                test.Op == '~' && test.Name == "class" && !HasWord(_dom.Attribute(node, "class"), test.Value))
+                return false;
         }
+        return true;
+    }
+
+    private List<Part>? _siblingTargets;
+    internal bool MayDependOnSibling(int id)
+    {
+        if (_siblingTargets == null || _siblingTargets.Count > 256) return true;
+        foreach (var target in _siblingTargets)
+            if (Possible(target, id)) return true;
+        return false;
     }
 
     private void RegisterDependencies(Part[] parts, bool nested, Part[]? outer = null, int outerIndex = 0)
@@ -724,12 +754,13 @@ internal sealed partial class CssCascade
             while (first > 0 && parts[first].Adjacent) first--;
             AdjacentDepth = parts[i].General || nested && parts[i].Adjacent
                 ? int.MaxValue : Math.Max(AdjacentDepth, i - first);
+            if (i > 0 && parts[i].Adjacent) (_siblingTargets ??= []).Add(parts[i - 1]);
             foreach (var test in parts[i].Tests)
             {
                 if (test.Options is { } group)
                 {
                     if (test.Nth != null) UsesFilteredOrdinals = Structural = true;
-                    UsesHostContext |= test.Name == "host-context";
+                    if (test.Name == "host-context") RegisterContext(group);
                     if (test.Op == 'H')
                     {
                         Relational = true;

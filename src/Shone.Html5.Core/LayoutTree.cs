@@ -35,7 +35,8 @@ internal sealed partial class LayoutTree
     private readonly HashSet<int> _hostContexts = [], _changedCompositions = [];
     // Unlike moved subtrees, selector invalidations normally end at the
     // current tree scope. A shadow root marker starts inside its host.
-    private readonly HashSet<int> _selectorSubtrees = [], _contextChanges = [];
+    private readonly HashSet<int> _selectorSubtrees = [];
+    private readonly Dictionary<int, string?> _contextChanges = [];
     private bool _usesFilters;
     private bool _hasNestedWheelPort;
     internal bool UsesBackdrop { get; private set; }
@@ -349,7 +350,14 @@ internal sealed partial class LayoutTree
                 scope.Relational || scope.UsesFilteredOrdinals || scope.AffectsDescendants(name!) ||
                 name is "slot" or "name" or "part" or "exportparts" or "dir" or "open" or "disabled"))
                 InvalidateShadowSelectors(shadowRoot);
-            if (_dom.ShadowRootOf(id) is >= 0 and var innerRoot) InvalidateShadowSelectors(innerRoot);
+            // The host itself is always recomputed. Cascade changes are
+            // propagated by Resolve, including inherited custom properties.
+            // Only force the inner tree for selectors that can cross it.
+            if (_dom.ShadowRootOf(id) is >= 0 and var innerRoot &&
+                (kind != DomChange.Attribute || !_scopes.TryGetValue(innerRoot, out var inner) ||
+                 inner.AffectsDescendants(name!) || inner.Relational || inner.UsesFilteredOrdinals ||
+                 inner.UsesControlState || name is "part" or "exportparts" or "slot" or "dir" or "lang" or "inert"))
+                InvalidateShadowSelectors(innerRoot);
         }
         if (!_all && _visibleOptions.Count != 0 && (kind != DomChange.Attribute ||
             name is "label" or "hidden" or "disabled" or "selected" or "multiple" or "size"))
@@ -370,7 +378,7 @@ internal sealed partial class LayoutTree
         {
             InvalidateRelations(id);
             InvalidateOrdinals(id);
-            if (_dom.HasShadow) InvalidateHostContexts(id);
+            if (_dom.HasShadow) InvalidateHostContexts(id, name);
             if (kind != DomChange.Attribute || name == "dir") InvalidateAutomaticDirection(_dom.IsElement(id) ? id : _dom.FlatParent(id));
             if (kind != DomChange.Attribute || name is "required" or "disabled" or "readonly" or "type" or "value" or
                 "selected" or "multiple" or "size" or "form" or "name" or "min" or "max" or "step" or "minlength" or
@@ -444,7 +452,7 @@ internal sealed partial class LayoutTree
         while (remaining > 0 && (id = _dom.FlatNext(id)) >= 0)
         {
             if (!_dom.IsElement(id)) continue;
-            InvalidateSelectors(id);
+            if (_css.MayDependOnSibling(id)) InvalidateSelectors(id);
             remaining--;
         }
     }
@@ -649,7 +657,7 @@ internal sealed partial class LayoutTree
         {
             // Blockification changes layout of the positioned box, but its
             // hypothetical position still belongs to the original inline row.
-            if (position == BoxPosition.Absolute && !gridChild &&
+            if (position is BoxPosition.Absolute or BoxPosition.Fixed && !gridChild &&
                 after.Flow is { Top.Unit: SizeUnit.Auto, Bottom.Unit: SizeUnit.Auto } or { Left.Unit: SizeUnit.Auto, Right.Unit: SizeUnit.Auto })
                 after = after with { Flow = after.Flow with { InlineStaticPosition = true } };
             after = after with { Display = after.Display switch { BoxDisplay.InlineGrid => BoxDisplay.Grid, BoxDisplay.InlineFlex => BoxDisplay.Flex, _ => BoxDisplay.Block } };

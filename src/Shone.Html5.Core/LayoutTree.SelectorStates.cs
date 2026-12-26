@@ -21,19 +21,25 @@ internal sealed partial class LayoutTree
         StateChanged(current);
     }
 
-    private void InvalidateHostContexts(int id)
+    private void InvalidateHostContexts(int id, string? name = null)
     {
-        if (_hostContexts.Count != 0) _contextChanges.Add(id);
+        if (_hostContexts.Count == 0) return;
+        // An empty string represents several attributes changed in this turn.
+        if (_contextChanges.TryGetValue(id, out var previous) && previous != name)
+            name = previous == null ? name : name == null ? previous : "";
+        _contextChanges[id] = name;
     }
 
     private void FlushHostContexts()
     {
         if (!_all) foreach (int host in _hostContexts)
         {
+            int root = _dom.ShadowRootOf(host);
+            if (!_scopes.TryGetValue(root, out var scope)) continue;
             for (int n = host; n > 0; n = _dom.SelectorParent(n))
             {
-                if (!_contextChanges.Contains(n)) continue;
-                InvalidateShadowSelectors(_dom.ShadowRootOf(host));
+                if (!_contextChanges.TryGetValue(n, out var name) || name != "" && !scope.ContextDependsOn(name)) continue;
+                InvalidateShadowSelectors(root);
                 break;
             }
         }

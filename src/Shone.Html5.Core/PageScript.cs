@@ -364,12 +364,16 @@ internal sealed partial class PageScript : IDisposable
             MaxNodes = CompileOptions.MaxNodes, MaxNestingDepth = CompileOptions.MaxNestingDepth
         }, cancellation);
 
-    internal void Evaluate(string source, string? origin = null, int scriptElement = -1, JsScript? prepared = null)
+    internal void Evaluate(string source, string? origin = null, int scriptElement = -1, JsScript? prepared = null,
+        Exception? preparationError = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var engine = Enter();
         try
         {
+            // Publish parser-created roots, named properties and pending DOM
+            // reactions in Enter before surfacing an off-thread compile error.
+            if (preparationError != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(preparationError);
             // A repeated host driver (for example advance()) need not be parsed every frame.
             if (_lastSource != source || _lastScript?.SourceName != (origin ?? CompileOptions.SourceName))
             {

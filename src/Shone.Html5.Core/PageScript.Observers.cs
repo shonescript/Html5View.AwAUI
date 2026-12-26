@@ -93,6 +93,12 @@ internal sealed partial class PageScript
               previousSibling:node(r[6]),nextSibling:node(r[7])
             }));
           }
+          function drainComponentReactions(id,delivering){
+            const batch=host.records(id,delivering);
+            if(batch){
+              try{processReactions(batch)}catch(error){host.report(error)}
+            }
+          }
           function notifyMutations(){
             mutationQueued=false;
             for(const id of host.mutationBatch()){
@@ -101,8 +107,7 @@ internal sealed partial class PageScript
               // Internal slot consumers only need a wake-up. Component reactions
               // consume stable handles directly, without materializing NodeLists.
               if(observer===componentObserver){
-                const batch=host.records(id,true);
-                if(batch)processReactions(batch);
+                drainComponentReactions(id,true);
                 continue;
               }
               if(slotObservers.has(observer)){
@@ -120,10 +125,7 @@ internal sealed partial class PageScript
           // Only the journal decides whether a mutation occurred. At the return edge
           // of a DOM write, enqueue one job on Jaunt's existing Promise FIFO.
           function scheduleMutations(){
-            if(componentObserverId){
-              const batch=host.records(componentObserverId,false);
-              if(batch)processReactions(batch);
-            }
+            if(componentObserverId)drainComponentReactions(componentObserverId,false);
             if(!mutationQueued && host.mutationPending()){
               mutationQueued=true;
               enqueue(notifyMutations);

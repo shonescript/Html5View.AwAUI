@@ -179,8 +179,7 @@ public sealed partial class HtmlDocument
             if (preparation is { IsCompletedSuccessfully: true } && preparation.Result is { } prepared &&
                 prepared.Name == name && prepared.Source == source)
             {
-                if (prepared.Error != null) { ReportTurnError(name, prepared.Error); return; }
-                runtime.Evaluate(source, name, element, prepared.Script);
+                runtime.Evaluate(source, name, element, prepared.Script, prepared.Error);
             }
             else runtime.Evaluate(source, name, element);
         }
@@ -649,7 +648,11 @@ public sealed partial class HtmlDocument
             pending.Token = null;
             pending.Generation = ++_externalScriptGeneration;
             pending.Preparation = null;
-            if (previous != null) CancelHostRequest(previous);
+            if (previous != null)
+            {
+                CancelPreparation(previous);
+                CancelHostRequest(previous);
+            }
             StartPendingParserScript();
             return;
         }
@@ -669,7 +672,11 @@ public sealed partial class HtmlDocument
             scheduled.ModuleStarted = false;
             scheduled.ModuleCompleted = false;
             scheduled.ModuleError = null;
-            if (previous != null) CancelHostRequest(previous);
+            if (previous != null)
+            {
+                CancelPreparation(previous);
+                CancelHostRequest(previous);
+            }
             StartScheduledScripts();
             return;
         }
