@@ -20,13 +20,15 @@ internal sealed partial class LayoutTree
         if (_dom.Tag(id) != "select" || !_visibleOptions.TryGetValue(id, out var options) || options.Count == 0)
             return false;
         int rows = SelectRows(id), selected = _dom.SelectedOption(id), current = options.IndexOf(selected);
+        bool listBox = IsListBox(id, rows);
         int start = Math.Clamp(_selectStart.GetValueOrDefault(id), 0, Math.Max(0, options.Count - rows));
         int next;
-        if (click.HasValue && rows > 1)
+        if (click is { } point && listBox)
         {
+            if (!InversePoint(VisualMatrix(id), ref point)) return false;
             var style = _boxes[id].Style;
             float top = Bounds(id).Y + style.PaddingTop;
-            int row = (int)MathF.Floor((click.Value.Y - top) / SelectRowHeight(style));
+            int row = (int)MathF.Floor((point.Y - top) / SelectRowHeight(style));
             if (row < 0 || row >= rows) return false;
             next = start + row;
         }
@@ -46,7 +48,7 @@ internal sealed partial class LayoutTree
         }
         if ((uint)next >= options.Count || _dom.OptionDisabled(options[next])) return false;
         int choice = options[next];
-        if (_dom.Attribute(id, "multiple") != null && click.HasValue && rows > 1)
+        if (_dom.Attribute(id, "multiple") != null && click.HasValue)
             _dom.SetChecked(choice, !_dom.Checked(choice));
         else
         {
@@ -54,7 +56,7 @@ internal sealed partial class LayoutTree
             foreach (int option in _dom.Options(id))
                 if (option == choice || _dom.Checked(option)) _dom.SetChecked(option, option == choice);
         }
-        if (rows > 1) SetChoiceStart(id, Math.Clamp(start, Math.Max(0, next - rows + 1), next));
+        if (listBox) SetChoiceStart(id, Math.Clamp(start, Math.Max(0, next - rows + 1), next));
         return true;
     }
 
@@ -72,10 +74,12 @@ internal sealed partial class LayoutTree
         double value;
         if (click is { } point)
         {
+            if (!InversePoint(VisualMatrix(id), ref point)) return false;
             var bounds = Bounds(id);
             var style = _boxes[id].Style;
             double width = bounds.Width - style.PaddingLeft - style.PaddingRight;
-            double radius = Math.Min(7, Math.Min(width, bounds.Height) / 2);
+            double height = bounds.Height - style.PaddingTop - style.PaddingBottom;
+            double radius = Math.Min(7, Math.Min(width, height) / 2);
             if (width <= radius * 2) return false;
             value = min + (max - min) * (point.X - bounds.Left - style.PaddingLeft - radius) / (width - 2 * radius);
         }
@@ -99,7 +103,7 @@ internal sealed partial class LayoutTree
     {
         if (id <= 0 || delta == 0 || !float.IsFinite(delta) || !_visibleOptions.TryGetValue(id, out var options)) return false;
         int rows = SelectRows(id);
-        if (rows <= 1 || options.Count <= rows || _dom.Disabled(id)) return false;
+        if (!IsListBox(id, rows) || options.Count <= rows || _dom.Disabled(id)) return false;
         int first = Math.Clamp(_selectStart.GetValueOrDefault(id), 0, options.Count - rows);
         float lines = pages ? delta * rows : delta / SelectRowHeight(_boxes[id].Style);
         int next = (int)Math.Clamp(first + Math.Sign(delta) * Math.Max(1, MathF.Round(Math.Abs(lines))), 0, options.Count - rows);
@@ -118,16 +122,19 @@ internal sealed partial class LayoutTree
     private int SelectRows(int id) => int.TryParse(_dom.Attribute(id,"size"),out int size) && size>0
         ? Math.Min(1024,size) : _dom.Attribute(id,"multiple")!=null ? 4 : 1;
 
+    private bool IsListBox(int id, int rows) => rows > 1 || _dom.Attribute(id, "multiple") != null;
+
     private static float SelectRowHeight(in BoxStyle style) => Math.Max(style.LineHeight + 3, style.FontSize * 1.425f);
 
     private string OptionLabel(int option) => _dom.Attribute(option,"label") ?? _dom.TextContent(option).Trim();
 
-    private ControlText ChoiceLabel(int id,string value,BoxStyle style)
+    private ControlText ChoiceLabel(int id, string value, BoxStyle style, Dictionary<int, ControlText>? cache = null)
     {
-        if (_controlText.TryGetValue(id,out var entry) && entry.Value==value && entry.Style==style) return entry;
+        cache ??= _controlText;
+        if (cache.TryGetValue(id, out var entry) && entry.Value == value && entry.Style == style) return entry;
         var layout = LayoutText(value, style with { WhiteSpace = WhiteSpace.NoWrap }, 1_000_000);
         _paragraphs++;
-        return _controlText[id]=new(value,style,layout.Width,layout);
+        return cache[id] = new(value, style, layout.Width, layout);
     }
 
     private void MeasureControl(int id, BoxStyle s, ref float? width, ref float? height)
@@ -137,7 +144,8 @@ internal sealed partial class LayoutTree
         {
             float longest = 0;
             int selectRows = SelectRows(id);
-            bool fitSelection = selectRows == 1 && s.Options?.Get("field-sizing") == "content";
+            bool listBox = IsListBox(id, selectRows);
+            bool fitSelection = !listBox && s.Options?.Get("field-sizing") == "content";
             int selected = fitSelection ? _dom.SelectedOption(id) : -1;
             if (!_visibleOptions.TryGetValue(id, out var options)) _visibleOptions[id] = options = [];
             options.Clear();
@@ -151,12 +159,9 @@ internal sealed partial class LayoutTree
                     longest = Math.Max(longest,ChoiceLabel(option,OptionLabel(option),s).Width);
             }
             if (_selectStart.TryGetValue(id, out int start))
-            {
-                int visibleRows = SelectRows(id);
-                _selectStart[id] = visibleRows <= 1 ? 0 : Math.Min(start, Math.Max(0, options.Count - visibleRows));
-            }
-            width ??= longest + (selectRows != 1 ? 19 : s.Options?.Get("appearance") == "none" ? 6 : 22);
-            height ??= selectRows == 1 ? Math.Max(s.LineHeight, s.FontSize * 1.23f) : selectRows * SelectRowHeight(s);
+                _selectStart[id] = listBox ? Math.Min(start, Math.Max(0, options.Count - selectRows)) : 0;
+            width ??= longest + (listBox ? 6 + ScrollBarWidth(s) : s.Options?.Get("appearance") == "none" ? 6 : 22);
+            height ??= listBox ? selectRows * SelectRowHeight(s) : Math.Max(s.LineHeight, s.FontSize * 1.23f);
             return;
         }
         if (tag is "progress" or "meter") { width ??= (tag == "meter" ? 5 : 10)*s.FontSize; height ??= s.FontSize; return; }
@@ -168,7 +173,10 @@ internal sealed partial class LayoutTree
                 case "range": width ??= 129; height ??= 16; return;
                 case "color": width ??= 50; height ??= 27; return;
                 case "date": width ??= 9*s.FontSize; break;
-                case "file": width ??= 16*s.FontSize; break;
+                case "file":
+                    width ??= 16*s.FontSize;
+                    height ??= s.LineHeight + 6;
+                    return;
                 case "button": case "submit": case "reset":
                     width ??= ChoiceLabel(id,ButtonText(id),s).Width;
                     height ??= s.LineHeight;
@@ -272,12 +280,13 @@ internal sealed partial class LayoutTree
                 dc.FillRect(box,color.Length==7&&color[0]=='#'&&int.TryParse(color.AsSpan(1),NumberStyles.HexNumber,
                     CultureInfo.InvariantCulture,out int rgb)?Color.FromRgb((byte)(rgb>>16),(byte)(rgb>>8),(byte)rgb):Color.Black);
                 return true;
-            case "button": case "submit": case "reset": case "file":
-                if (kind == "file" && CascadeAt(id).HasPseudo(CssCascade.PseudoTarget.FileButton) &&
-                    PaintFileButton(dc, id, box, style, track)) return true;
-                var label = ChoiceLabel(id,kind=="file"?"\u9009\u62e9\u6587\u4ef6    \u672a\u9009\u62e9\u6587\u4ef6":ButtonText(id),style);
-                if (style.Background.IsTransparent)dc.FillRect(kind=="file"?new Rect(x,y,style.FontSize*4+12,h):box,track);
-                label.Layout.Paint(dc,new Point(kind=="file"?x+5:cx-label.Width/2,cy-label.Layout.Height/2),new Paint(ink));
+            case "file":
+                PaintFileButton(dc, id, box, style, track);
+                return true;
+            case "button": case "submit": case "reset":
+                var label = ChoiceLabel(id,ButtonText(id),style);
+                if (style.Background.IsTransparent)dc.FillRect(box,track);
+                label.Layout.Paint(dc,new Point(cx-label.Width/2,cy-label.Layout.Height/2),new Paint(ink));
                 return true;
             case "date":
                 float side=Math.Min(16,Math.Min(w,h));
@@ -288,33 +297,36 @@ internal sealed partial class LayoutTree
             case "select":
                 int rows=SelectRows(id),chosen=_dom.SelectedOption(id),index=0;
                 bool multiple=_dom.Attribute(id,"multiple")!=null;
-                float line=rows==1?h:SelectRowHeight(style);
+                bool listBox=rows>1 || multiple;
+                float line=listBox?SelectRowHeight(style):h;
                 if (!_visibleOptions.TryGetValue(id, out var options)) return true;
                 int total = options.Count;
-                int first = rows == 1 ? 0 : Math.Clamp(_selectStart.GetValueOrDefault(id), 0, Math.Max(0, total - rows));
+                int first = listBox ? Math.Clamp(_selectStart.GetValueOrDefault(id), 0, Math.Max(0, total - rows)) : 0;
                 for (int i = first; i < total && index < rows; i++)
                 {
                     int option = options[i];
-                    if (rows == 1 && option != chosen) continue;
+                    if (!listBox && option != chosen) continue;
                     float top=y+line*index++;
-                    bool selected=rows>1 && (multiple?_dom.Checked(option):chosen==option);
+                    bool selected=listBox && (multiple?_dom.Checked(option):chosen==option);
                     if (selected) dc.FillRect(new Rect(x,top,w,line),accent);
                     var text = _controlText.TryGetValue(option, out var cached) && cached.Style == style
                         ? cached : ChoiceLabel(option, OptionLabel(option), style);
                     text.Layout.Paint(dc,new Point(x+3,top+(line-text.Layout.Height)/2),
                         new Paint(selected?Color.White:_dom.OptionDisabled(option)?ink.WithAlpha(.5f):ink));
                 }
-                if (rows==1 && style.Options?.Get("appearance") != "none")
+                if (listBox) PaintVerticalScrollBar(dc, id, box, box);
+                else if (style.Options?.Get("appearance") != "none")
                 {
                     for(int i=0;i<4;i++)dc.FillRect(new Rect(box.Right-13+i,cy-2+i,7-i*2,1),ink);
                 }
-                else if(rows>1 && total>rows)
-                {
-                    dc.FillRect(new Rect(box.Right-10,y,10,h),track);
-                    dc.FillRect(new Rect(box.Right-9,y+1+(h-2)*first/total,8,Math.Max(4,(h-2)*rows/total)),accent);
-                }
                 return true;
-            default: return false;
+            default:
+                if (style.Options?.Get("appearance") != "none" && SuggestionList(id) >= 0)
+                {
+                    for (int i = 0; i < 4; i++) dc.FillRect(new Rect(box.Right - 11 + i, cy - 2 + i, 7 - i * 2, 1), ink);
+                    dc.ClipRect(new Rect(x, y, Math.Max(0, w - 15), h));
+                }
+                return false;
         }
 
         static float Read(string? text,float fallback) => float.TryParse(text,NumberStyles.Float,CultureInfo.InvariantCulture,out float number)

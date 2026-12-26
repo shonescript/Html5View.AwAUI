@@ -54,9 +54,10 @@ internal sealed partial class DomTree
         return version;
     }
 
-    private void ChangedList(int parent)
+    private void ChangedList(int parent, int child)
     {
         if (_childVersions?.ContainsKey(parent) == true) _childVersions[parent] = _order;
+        if (HasShadow) ShadowChildrenChanged(parent, child);
     }
     private int _nameChars, _valueChars, _attributeCount, _formValueChars;
 
@@ -275,6 +276,7 @@ internal sealed partial class DomTree
             if (attributeNamespace != null) _attributeNamespaces[(id,name)] = attributeNamespace;
         }
         node.Attributes = attributes.Length == 0 ? null : attributes;
+        if (HasShadow && name is "slot" or "name") ShadowAttributeChanged(id, name);
         if (name == "async" && node.Tag == "script") node.ForceAsync = false;
         if (name == "onwheel")
         {
@@ -558,8 +560,8 @@ internal sealed partial class DomTree
         node.Previous = node.Next = -1;
         if (parent >= 0) LinkChild(parent, child, before);
         else _order++;
-        if (previousParent >= 0 && previousParent != parent) ChangedList(previousParent);
-        if (parent >= 0) ChangedList(parent);
+        if (previousParent >= 0 && previousParent != parent) ChangedList(previousParent, child);
+        if (parent >= 0) ChangedList(parent, child);
         bool connected = Connected(parent);
         int delta = (parent < 0 ? 0 : At(parent).Depth + 1) - node.Depth;
         if ((StyleSheetsChanged != null || _documentSheetCandidates != null) && (node.Connected || connected))

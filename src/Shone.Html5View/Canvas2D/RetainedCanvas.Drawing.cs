@@ -41,6 +41,8 @@ internal sealed partial class RetainedCanvas
         };
     }
 
+    internal override void SetGlobalAlpha(int id, float value) => Get(id).Context.GlobalAlpha = value;
+
     internal override void SetStyle(int id, string name, object value)
     {
         var ctx = Get(id).Context;

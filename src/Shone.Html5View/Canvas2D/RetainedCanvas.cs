@@ -32,6 +32,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
         internal Color? EncodedFill;
         internal readonly DrawingContext Recorder = new();
         private Canvas2DContext? _context, _player;
+        private int _previousBytes;
         internal Canvas2DContext Context => _context ??= new(Recorder, text, new Size(Size.Width, Size.Height), retained: true);
         internal readonly Canvas2DCommandBuffer Pending = new();
         // Sealed segments are readable by the page, but are not published to Paint until Commit.
@@ -64,6 +65,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
             if (resize)
             {
                 _context = _player = null;
+                _previousBytes = 0;
                 PathCost = 0;
             }
             Recorder.Reset(0);
@@ -82,7 +84,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
         private void Flush()
         {
             if (OpenCommands == 0)
-                Recorder.ResetForRetained(64 + 16 * Pending.FillRectangles.Length + 48 * Pending.Images.Count);
+                Recorder.ResetForRetained(Math.Max(_previousBytes, 64 + 16 * Pending.FillRectangles.Length + 48 * Pending.Images.Count));
             if (Pending.CommandCount == 0) return;
             _player ??= new Canvas2DContext(Recorder, text, new Size(Size.Width, Size.Height));
             Canvas2DCommandPlayer.Replay(Pending, _player);
@@ -108,6 +110,10 @@ internal sealed partial class RetainedCanvas : PageCanvas
             if (OpenCommands == 0 && Pending.CommandCount == 0) return;
             Flush();
             var segment = Recorder.Finish();
+            // Transformed draws bypass Pending. Estimate the next segment from the
+            // last one, without ever reusing bytes still owned by a published list.
+            int bytes = Math.Min(segment.CommandBytes.Length, 1 << 20);
+            _previousBytes = bytes <= 4096 ? bytes : (bytes + 4095) & ~4095;
             Recorder.Reset(0);
             if (!segment.IsEmpty) Sealed.Add(segment);
             HistoryCommands += OpenCommands;

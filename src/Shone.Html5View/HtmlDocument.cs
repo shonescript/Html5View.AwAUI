@@ -162,6 +162,7 @@ public sealed partial class HtmlDocument : IDisposable
 
     internal void Detach()
     {
+        _layout?.CloseChoiceMenu();
         ReleaseInputPicker(true);
         _layout?.EndViewTransition();
         ReleaseScreen();
@@ -503,12 +504,14 @@ public sealed partial class HtmlDocument : IDisposable
 
     private void OnFocusChanged(int previous, int next)
     {
+        if (Tree.ChoiceMenuOwner != next) Tree.CloseChoiceMenu();
         SetTextControl(next, previous, next);
         Request();
     }
 
     private void OnScroll(int id)
     {
+        Tree.CloseChoiceMenu();
         _script?.QueueScroll(id);
         Request();
     }
@@ -523,8 +526,10 @@ public sealed partial class HtmlDocument : IDisposable
     {
         Check();
         if (!Initialized) return;
+        if (PickChoice(local)) return;
         int hit = Tree.HitTest(local);
         if (hit > 0 && _dom.CanDisable(hit) && _dom.Disabled(hit)) return;
+        if (Tree.PressScrollBar(hit, local).HasValue) return;
         if (_children.TryGetValue(hit, out var frame) && !frame.Invalid &&
             frame.Child is { Initialized: true, _frameRoot: 0 } child && Tree.TryFramePoint(hit, local, out var framePoint))
         {
@@ -569,8 +574,12 @@ public sealed partial class HtmlDocument : IDisposable
             if (pointer.Detail == 2 && _dom.ComposedConnected(hit)) _script.DispatchPointer("dblclick", hit, pointer);
             if (!allowed) return;
         }
-        if (_dom.ComposedConnected(hit) && _dom.Tag(hit) is "select" or "input" && Tree.ChangeChoice(hit, local))
-            ChoiceChanged(hit);
+        if (_dom.ComposedConnected(hit) && _dom.Tag(hit) is "select" or "input")
+        {
+            if (Tree.IsDropdown(hit) || _script == null && Tree.SuggestionList(hit) >= 0)
+                ShowChoices(hit);
+            else if (Tree.ChangeChoice(hit, local)) ChoiceChanged(hit);
+        }
         if (fallback && _dom.Connected(hit) && _dom.HasDefaultSummary(hit))
             _dom.SetAttribute(hit, "open", _dom.Attribute(hit, "open") == null ? "" : null);
     }
@@ -579,6 +588,12 @@ public sealed partial class HtmlDocument : IDisposable
     {
         Check();
         if (!Initialized) return false;
+        if (Tree.ChoiceMenuContains(local))
+        {
+            Tree.ScrollChoiceMenu(deltaY, pages);
+            Request();
+            return true;
+        }
         var script = _script;
         bool dispatch = script != null && (script.HasWheelListeners || _dom.HasInlineWheel);
         int hit = Tree.HitTest(local, wheelScrollOnly: !dispatch);

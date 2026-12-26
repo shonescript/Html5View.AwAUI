@@ -56,9 +56,9 @@ internal sealed partial class LayoutTree
             return (metric == 4 ? box.Local.Width : RightEdge(id, 0, true)) - edgesX;
         }
         float border = box.Style.Flow?.Edges is { } edges ? edges.Top + edges.Bottom : 0;
-        if (_visibleOptions.TryGetValue(id, out var options) && SelectRows(id) is > 1 and var rows)
+        if (_visibleOptions.TryGetValue(id, out var options) && SelectRows(id) is var rows && IsListBox(id, rows))
         {
-            float line = Math.Max(16, box.Style.LineHeight);
+            float line = SelectRowHeight(box.Style);
             return metric switch
             {
                 0 => _selectStart.GetValueOrDefault(id) * line,
@@ -119,9 +119,9 @@ internal sealed partial class LayoutTree
             return oldX != ScrollX || oldY != ScrollY;
         }
         if (!InViewportTree(id)) return false;
-        if (_visibleOptions.TryGetValue(id, out var options) && SelectRows(id) is > 1 and var rows)
+        if (_visibleOptions.TryGetValue(id, out var options) && SelectRows(id) is var rows && IsListBox(id, rows))
         {
-            float row = float.IsFinite(y) ? y / Math.Max(16, _boxes[id].Style.LineHeight) : 0;
+            float row = float.IsFinite(y) ? y / SelectRowHeight(_boxes[id].Style) : 0;
             return SetChoiceStart(id, (int)Math.Clamp(MathF.Round(row), 0, Math.Max(0, options.Count - rows)));
         }
         Point current = _scrolled?.GetValueOrDefault(id) ?? default;
@@ -145,7 +145,7 @@ internal sealed partial class LayoutTree
         if (!InViewportTree(hit)) return false;
         for (int id = hit; id > 0 && id != _documentRoot && id != _html; id = _dom.FlatParent(id))
         {
-            if (_visibleOptions.ContainsKey(id) && SelectRows(id) > 1)
+            if (_visibleOptions.ContainsKey(id) && IsListBox(id, SelectRows(id)))
             {
                 if (ScrollChoices(id, delta, pages)) return true;
                 continue;

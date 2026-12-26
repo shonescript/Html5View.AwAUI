@@ -64,6 +64,38 @@ internal sealed partial class LayoutTree
         return Math.Max(0, height - overlap);
     }
 
+    // Fit a whole number of gaps to each side. Both ends then meet their
+    // neighbours, and clipping a paint band never restarts the dash phase.
+    private void PaintDashedEdge(DrawingContext dc, Rect strip, bool horizontal, Color color, Rect? clip = null)
+    {
+        if (strip.IsEmpty || !strip.IsFinite || color.IsTransparent || clip is { } area && !area.Intersects(strip)) return;
+        float start = horizontal ? strip.Left : strip.Top;
+        float end = horizontal ? strip.Right : strip.Bottom;
+        float width = horizontal ? strip.Height : strip.Width;
+        double length = end - (double)start;
+        double gaps = Math.Round((length - 3 * width) / (5 * width));
+        if (gaps < 1 || !double.IsFinite(gaps)) { Fill(dc, strip, color); return; }
+        double unit = length / (5 * gaps + 3);
+        double step = unit * 5;
+        double first = 0, last = gaps;
+        if (clip is { } visible)
+        {
+            first = Math.Max(first, Math.Floor(((horizontal ? visible.Left : visible.Top) - start) / step));
+            last = Math.Min(last, Math.Floor(((horizontal ? visible.Right : visible.Bottom) - start) / step));
+        }
+        if (last - first >= 4096 || start + step == start || first + 1 == first) { Fill(dc, strip, color); return; }
+        for (int i = 0; i <= last - first; i++)
+        {
+            double index = first + i;
+            float pos = (float)(start + index * step);
+            float stop = index == gaps ? end : (float)(start + index * step + 3 * unit);
+            Fill(dc, horizontal ? new Rect(pos, strip.Top, stop - pos, width) :
+                new Rect(strip.Left, pos, width, stop - pos), color);
+        }
+    }
+
+    private static float DoubleStripe(float width) => width < 3 ? width : MathF.Round(width / 3);
+
     private void PaintBorder(DrawingContext dc, Rect r, BoxEdges edges)
     {
         float middle = r.Height - edges.Top - edges.Bottom;
@@ -75,13 +107,15 @@ internal sealed partial class LayoutTree
         void PaintHorizontal(DrawingContext dc, float x, float y, float width, float thickness, Color color, byte style, bool topOrLeft)
         {
             if (thickness <= 0 || style == 0) return;
-            if (style == 1) { Fill(dc, new Rect(x, y, width, thickness), color); return; }
+            if (style == 1 || style == 4 && thickness < 3) { Fill(dc, new Rect(x, y, width, thickness), color); return; }
             if (style is >= 5 and <= 8) { PaintRelief(x, y, width, thickness, color, style, topOrLeft, true); return; }
             if (style == 4)
             {
-                float line = Math.Max(1, thickness / 3);
-                Fill(dc, new Rect(x, y, width, line), color);
-                Fill(dc, new Rect(x, y + thickness - line, width, line), color);
+                float line = DoubleStripe(thickness);
+                float left = edges.LeftStyle == 4 ? edges.Left - DoubleStripe(edges.Left) : 0;
+                float right = edges.RightStyle == 4 ? edges.Right - DoubleStripe(edges.Right) : 0;
+                Fill(dc, new Rect(x, topOrLeft ? y : y + thickness - line, width, line), color);
+                Fill(dc, new Rect(x + left, topOrLeft ? y + thickness - line : y, width - left - right, line), color);
                 return;
             }
             if (style == 3)
@@ -98,29 +132,20 @@ internal sealed partial class LayoutTree
                 dc.Restore();
                 return;
             }
-            float dash = Math.Max(3, thickness * 3), gap = dash, advance = dash + gap;
-            double runCount = Math.Ceiling(width / (double)advance);
-            if (runCount > 4096 || x + advance == x) { Fill(dc, new Rect(x, y, width, thickness), color); return; }
-            int count = (int)runCount;
-            for (int i = 0; i < count; i++)
-            {
-                double offset = i * (double)advance;
-                if (offset >= width) break;
-                float start = (float)((double)x + offset);
-                float len = (float)Math.Min(dash, width - offset);
-                Fill(dc, new Rect(start, y, len, thickness), color);
-            }
+            PaintDashedEdge(dc, new Rect(x, y, width, thickness), true, color);
         }
         void PaintVertical(DrawingContext dc, float x, float y, float height, float thickness, Color color, byte style, bool topOrLeft)
         {
             if (thickness <= 0 || style == 0) return;
-            if (style == 1) { Fill(dc, new Rect(x, y, thickness, height), color); return; }
+            if (style == 1 || style == 4 && thickness < 3) { Fill(dc, new Rect(x, y, thickness, height), color); return; }
             if (style is >= 5 and <= 8) { PaintRelief(x, y, thickness, height, color, style, topOrLeft, false); return; }
             if (style == 4)
             {
-                float line = Math.Max(1, thickness / 3);
-                Fill(dc, new Rect(x, y, line, height), color);
-                Fill(dc, new Rect(x + thickness - line, y, line, height), color);
+                float line = DoubleStripe(thickness);
+                float top = edges.TopStyle == 4 ? edges.Top - DoubleStripe(edges.Top) : 0;
+                float bottom = edges.BottomStyle == 4 ? edges.Bottom - DoubleStripe(edges.Bottom) : 0;
+                Fill(dc, new Rect(topOrLeft ? x : x + thickness - line, y - top, line, height + top + bottom), color);
+                Fill(dc, new Rect(topOrLeft ? x + thickness - line : x, y, line, height), color);
                 return;
             }
             if (style == 3)
@@ -137,18 +162,7 @@ internal sealed partial class LayoutTree
                 dc.Restore();
                 return;
             }
-            float dash = Math.Max(3, thickness * 3), gap = dash, advance = dash + gap;
-            double runCount = Math.Ceiling(height / (double)advance);
-            if (runCount > 4096 || y + advance == y) { Fill(dc, new Rect(x, y, thickness, height), color); return; }
-            int count = (int)runCount;
-            for (int i = 0; i < count; i++)
-            {
-                double offset = i * (double)advance;
-                if (offset >= height) break;
-                float start = (float)((double)y + offset);
-                float len = (float)Math.Min(dash, height - offset);
-                Fill(dc, new Rect(x, start, thickness, len), color);
-            }
+            PaintDashedEdge(dc, new Rect(x, y, thickness, height), false, color);
         }
 
         void PaintRelief(float x, float y, float width, float height, Color color, byte style, bool topOrLeft, bool horizontal)

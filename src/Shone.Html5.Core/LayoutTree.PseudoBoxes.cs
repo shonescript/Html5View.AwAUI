@@ -329,19 +329,19 @@ internal sealed partial class LayoutTree
             if (width <= 0 || color.IsTransparent || borderStyle == 0) return;
             if (borderStyle == 4 && width >= 3)
             {
-                float line = width / 3;
+                float line = DoubleStripe(width);
                 dc.StrokeRoundRect(path.Inflate(-line / 2), color, new Stroke(line));
                 dc.StrokeRoundRect(path.Inflate(-width + line / 2), color, new Stroke(line));
                 return;
             }
-            if (borderStyle is not (2 or 3) || borderStyle == 4)
+            if (borderStyle is not (2 or 3))
             {
                 dc.StrokeRoundRect(path.Inflate(-width / 2), color, new Stroke(width));
                 return;
             }
 
             float dash = borderStyle == 2 ? width * 3 : Math.Max(float.Epsilon, width * .01f);
-            float gap = borderStyle == 2 ? dash : Math.Max(float.Epsilon, width * 2 - dash);
+            float gap = borderStyle == 2 ? width * 2 : Math.Max(float.Epsilon, width * 2 - dash);
             double step = dash + gap;
             double runs = Math.Ceiling(2 * ((double)rect.Width + rect.Height) / step);
             if (!double.IsFinite(runs) || runs > 4096)

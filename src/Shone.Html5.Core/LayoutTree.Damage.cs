@@ -13,7 +13,7 @@ internal sealed partial class LayoutTree
     private Rect _overlayDamage;
     private bool _viewportMoved, _hasSticky;
 
-    internal bool HasFixedContent => _fixedPaint.Count != 0;
+    internal bool HasFixedContent => _fixedPaint.Count != 0 || _choiceMenu != null;
     // An unbounded change inside a fixed subtree can invalidate the entire
     // overlay without evicting any of the document underneath it.
     private void DamageSubtree(int id)

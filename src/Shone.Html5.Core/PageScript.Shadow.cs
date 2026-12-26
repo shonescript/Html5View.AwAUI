@@ -6,8 +6,14 @@ internal sealed partial class PageScript
           const shadowRoots=new WeakMap(),shadowInfo=new WeakMap();
           let hasShadow=false;
           function watchSlots(owner,root){
-            let previous=new Map();
+            const ownerId=idOf(owner);
+            let previous=new Map(),version=0;
             const observer=new MutationObserver(()=>{
+              // Descendant writes also reach this observer. Only changes to
+              // slot names or the host's direct light children can redistribute.
+              const current=host.slotVersion(ownerId);
+              if(current===version)return;
+              version=current;
               const next=new Map();
               for(const slot of root.querySelectorAll('slot')){
                 const assigned=slot.assignedNodes(),old=previous.get(slot)??[];
@@ -82,7 +88,7 @@ internal sealed partial class PageScript
             assignedNodes(options={}){
               const root=this.getRootNode();
               if(!(root instanceof ShadowRoot))return [];
-              let result=Array.from(root.host.childNodes).filter(n=>host.assignedSlot(idOf(n))===idOf(this));
+              let result=host.assignedNodes(idOf(this)).map(node);
               if(!options.flatten)return result;
               if(!result.length)result=Array.from(this.childNodes);
               return result.flatMap(n=>n instanceof HTMLSlotElement?n.assignedNodes(options):[n]);

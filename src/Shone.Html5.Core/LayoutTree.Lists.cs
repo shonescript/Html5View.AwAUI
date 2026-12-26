@@ -13,7 +13,8 @@ internal sealed partial class LayoutTree
     // Compute ordinals while building the block index, but shape markers only when
     // their rows are exposed. Color is deliberately not part of the shaping key.
     private readonly record struct MarkerKey(MarkerType Type, int Value, float Size, float Height, int Weight,
-        FontStyle Style, GenericFamily Family, FontFamilyList? List, float LetterSpacing, float WordSpacing, string? Text = null);
+        FontStyle Style, GenericFamily Family, FontFamilyList? List, float LetterSpacing, float WordSpacing,
+        TextTransform Casing, string? Text = null);
     private readonly Dictionary<MarkerKey, TextLayout> _markerCache = [];
     private readonly Dictionary<int, (TextLayout Layout, Color? Ink)> _visibleMarkers = [];
 
@@ -29,7 +30,8 @@ internal sealed partial class LayoutTree
     {
         bool open = _dom.Attribute(id, "open") != null;
         var key = new MarkerKey(MarkerType.None, open ? 1 : 0, style.FontSize, style.LineHeight,
-            style.FontWeight, style.FontStyle, style.Family, style.FontList, style.LetterSpacing, style.WordSpacing);
+            style.FontWeight, style.FontStyle, style.Family, style.FontList, style.LetterSpacing, style.WordSpacing,
+            style.Visual?.Casing ?? TextTransform.None);
         if (!_markerCache.TryGetValue(key, out var layout))
         {
             if (_markerCache.Count >= 512) _markerCache.Clear();
@@ -122,7 +124,8 @@ internal sealed partial class LayoutTree
         if (style.Marker == MarkerType.None && text == null) return;
         int number = style.Marker <= MarkerType.Square ? 0 : box.Ordinal;
         var key = new MarkerKey(style.Marker, number, style.FontSize, style.LineHeight,
-            style.FontWeight, style.FontStyle, style.Family, style.FontList, style.LetterSpacing, style.WordSpacing, text);
+            style.FontWeight, style.FontStyle, style.Family, style.FontList, style.LetterSpacing, style.WordSpacing,
+            style.Visual?.Casing ?? TextTransform.None, text);
         if (!_markerCache.TryGetValue(key, out var layout))
         {
             if (_markerCache.Count >= 512) _markerCache.Clear();

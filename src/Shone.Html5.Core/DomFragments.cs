@@ -127,16 +127,12 @@ internal sealed partial class DomTree
         node.Depth = target.Depth + 1;
         node.Parent = parent;
         LinkChild(parent, id, before);
-        ChangedList(parent);
+        ChangedList(parent, id);
         node.Connected = target.Connected;
         if (Mutations?.TracksChildren(parent) == true) Mutations.Children(parent, [id], [], node.Previous, node.Next);
         if (!node.Connected)
         {
-            if (HasShadow && ShadowScope(parent) >= 0)
-            {
-                InvalidateSlots();
-                Changed?.Invoke(parent, DomChange.Children, null);
-            }
+            if (HasShadow && ShadowScope(parent) >= 0) Changed?.Invoke(parent, DomChange.Children, null);
             return;
         }
         if (node.Attributes != null) Index(id, Attribute(id, "id"));

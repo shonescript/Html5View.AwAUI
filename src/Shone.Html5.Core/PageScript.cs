@@ -164,6 +164,9 @@ internal sealed partial class PageScript : IDisposable
             engine.SetFunction<string>("__page_write", dom.WriteMarkup);
             engine.SetFunction<JsValue>("__page_receiveRoot", callback => _receiveRoot = JsFunction.FromValue(engine, callback));
             engine.SetFunction<int,int>("__page_assignedSlot",dom.AssignedSlot);
+            engine.SetFunction<int, double>("__page_slotVersion", dom.SlotVersion);
+            engine.SetFunction("__page_assignedNodes", (ref JsCallContext c) =>
+                HandleArray(ref c, dom.AssignedNodes(c.GetInt32(0))));
             engine.SetFunction<string,bool>("__page_validTransform", layout.ValidTransform);
             engine.SetFunction("__page_webEffect", (ref JsCallContext c) =>
             {
@@ -350,14 +353,6 @@ internal sealed partial class PageScript : IDisposable
             Dispose();
             throw;
         }
-    }
-
-    private static float Coordinate(ref JsCallContext c, int index, JsValue number)
-    {
-        var value = c[index];
-        if (value.IsNumber) return (float)value.AsNumber();
-        if (value.IsBigInt) throw c.TypeError("Expected a number, not a BigInt.");
-        return (float)c.Call(number, default, [value]).AsNumber();
     }
 
     internal void Evaluate(string source, string? origin = null, int scriptElement = -1)
@@ -1155,7 +1150,7 @@ internal sealed partial class PageScript : IDisposable
             'animationDelay','animationDirection','animationTimingFunction','animationPlayState',
             'transformOrigin','userSelect','borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius',
             'offsetPath','offsetAnchor','offsetDistance','offsetRotate','clipPath','filter','backdropFilter','mask','maskImage','visibility','aspectRatio','container','containerName','containerType',
-            'borderRadius','objectFit','objectPosition','overflowX','textOverflow','letterSpacing','wordSpacing',
+            'borderRadius','objectFit','objectPosition','overflowX','textOverflow','textTransform','letterSpacing','wordSpacing',
             'wordBreak','overflowWrap','wordWrap','textIndent','resize',
             'cursor','pointerEvents','boxShadow','textShadow','outline','outlineOffset',
             'display','font','fontSize','fontWeight','fontStyle','fontFamily','whiteSpace','lineHeight','textDecoration',
@@ -1164,7 +1159,7 @@ internal sealed partial class PageScript : IDisposable
             'hyphens','textDecorationThickness','textUnderlineOffset','textDecorationSkipInk','textEmphasis','textEmphasisStyle',
             'WebkitTextStroke','fontVariationSettings','fontOpticalSizing','fontVariantNumeric','fontFeatureSettings','fontSynthesis',
             'fontSizeAdjust','fontPalette','tabSize','imageRendering','paintOrder','colorInterpolationFilters',
-            'fill','fillRule','fillOpacity','stroke','strokeWidth','strokeOpacity','strokeLinecap','strokeLinejoin','strokeDasharray','strokeDashoffset',
+            'fill','fillRule','fillOpacity','stroke','strokeWidth','strokeOpacity','strokeLinecap','strokeLinejoin','strokeMiterlimit','strokeDasharray','strokeDashoffset',
             'textDecorationLine','textDecorationStyle','listStyleType','overflow','overflowY','position','top','left','boxSizing',
             'textDecorationColor','outlineWidth','outlineStyle','outlineColor','borderTopColor','borderBottomColor','borderLeftColor','borderRightColor',
             'tableLayout','borderSpacing','borderCollapse','verticalAlign','textAlign','captionSide',

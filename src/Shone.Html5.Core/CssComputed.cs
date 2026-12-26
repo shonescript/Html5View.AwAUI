@@ -71,7 +71,7 @@ internal sealed partial class CssCascade
         bool nativeControl = tag is "button" or "select" or "textarea" || tag == "input" && inputType != "hidden";
         bool disabledControl = nativeControl && _dom.Disabled(_element);
         bool textArea = tag == "textarea";
-        bool buttonControl = tag == "button" || tag == "input" && inputType is "button" or "submit" or "reset" or "file";
+        bool buttonControl = tag == "button" || tag == "input" && inputType is "button" or "submit" or "reset";
         bool textInput = tag == "input" && inputType is not ("hidden" or "button" or "submit" or "reset" or "file" or "checkbox" or "radio" or "range" or "color");
         float uaControlFont = nativeControl && values[(int)Property.FontSize].Rank == 0
             ? 13.333333f : Math.Min(16_777_216, parent.FontSize * scale);
@@ -165,6 +165,7 @@ internal sealed partial class CssCascade
             _ => Ink(bg, foreground)
         };
         if (nativeControl && bg.Rank == 0 && darkControl) background = Color.FromRgb(42, 42, 42);
+        if (inputType == "file" && bg.Rank == 0) background = Color.Transparent;
         if (openPopover)
         {
             if (bg.Rank == 0) background = darkControl ? Color.FromRgb(42,42,42) : Color.White;

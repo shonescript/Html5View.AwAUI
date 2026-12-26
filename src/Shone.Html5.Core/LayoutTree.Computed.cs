@@ -266,6 +266,8 @@ internal sealed partial class LayoutTree
                 "font-size-adjust" or "shape-outside" => "none",
             "writing-mode" => "horizontal-tb",
             "text-orientation" => "mixed",
+            "text-overflow" => "clip",
+            "text-transform" => "none",
             "tab-size" => "8",
             "hyphens" => "manual",
             "background-clip" or "-webkit-background-clip" => "border-box",

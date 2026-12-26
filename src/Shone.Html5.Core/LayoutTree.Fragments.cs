@@ -136,7 +136,12 @@ internal sealed partial class LayoutTree
                 b.Owner = id;
                 b.Slot = flow.Rows.Count;
                 b.Inline = false;
-                if (s.Fixed) { MeasureFixed(child); continue; }
+                if (s.Fixed)
+                {
+                    if (NeedsStaticPosition(s)) _fixedOrigins[child] = StaticPosition(s, flow, inlineSlot, y);
+                    MeasureFixed(child);
+                    continue;
+                }
                 if (flow.AtomicColumns && s.Display >= BoxDisplay.Block && s.Flow is not
                     { AvoidBreak: true, SpanAll: false, BreakAfter: false, BreakBefore: false }) flow.AtomicColumns = false;
                 hasPositioned |= Position(s) is BoxPosition.Absolute or BoxPosition.Relative;

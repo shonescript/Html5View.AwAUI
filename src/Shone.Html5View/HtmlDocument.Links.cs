@@ -210,6 +210,12 @@ public sealed partial class HtmlDocument
         Check();
         if (!Initialized) return false;
         if (type == "pointerdown" && pointer.Primary) _cancelledMouseDown = false;
+        if (pointer.Primary && type is "pointerdown" or "pointermove" or "pointerup" &&
+            Tree.ChoiceMenuContains(new Point(pointer.X, pointer.Y)))
+        {
+            if (type == "pointermove" && Tree.HoverChoiceMenu(new Point(pointer.X, pointer.Y))) Request();
+            return true;
+        }
         bool listening = _script?.HasPointerListeners == true;
         if (!listening && !Tree.TracksPointer && LinkHintChanged == null && _dom.HoverTarget < 0 && _dom.PressedTarget < 0) return true;
         int previous = _dom.HoverTarget;
@@ -282,18 +288,24 @@ public sealed partial class HtmlDocument
 
     private bool _selecting, _dragged;
     private LayoutTree.ResizeDrag? _resizeDrag;
+    private LayoutTree.ScrollBarDrag? _scrollBarDrag;
     private Point _down;
     internal bool PointerDown(Point local, bool shift = false)
     {
         Check();
         _selecting = _dragged = false;
         _resizeDrag = null;
+        _scrollBarDrag = null;
         if (!Initialized) return false;
         _dom.SetKeyboardFocus(false);
         _down = local;
+        if (Tree.ChoiceMenuContains(local)) return false;
         int target = Tree.HitTest(local);
         _resizeDrag = Tree.PickResizeGrip(target, local);
         if (_resizeDrag.HasValue) return true;
+        _scrollBarDrag = Tree.PressScrollBar(target, local);
+        if (_scrollBarDrag.HasValue) return _dragged = true;
+        if (TryBeginRange(target, local)) return true;
         if (Tree.TextHit(local, target) is not { } hit)
         {
             if (_dom.Selected != null) _dom.SelectRange(null);
@@ -306,6 +318,12 @@ public sealed partial class HtmlDocument
     internal void PointerMove(Point local)
     {
         Check();
+        if (UpdateRange(local)) return;
+        if (_scrollBarDrag is { } bar)
+        {
+            Tree.DragScrollBar(bar, local);
+            return;
+        }
         if (_resizeDrag is { } resize)
         {
             if ((_dragged || _down != local) && Tree.DragResizeGrip(resize, _down, local))
@@ -323,15 +341,19 @@ public sealed partial class HtmlDocument
 
     internal bool PointerUp(Point local)
     {
+        if (FinishRange(local)) return true;
         PointerMove(local);
         _selecting = false;
         _resizeDrag = null;
+        _scrollBarDrag = null;
         return _dragged;
     }
 
     internal void CancelSelectionDrag()
     {
+        FinishRange(null);
         _resizeDrag = null;
+        _scrollBarDrag = null;
         _selecting = _dragged = false;
     }
 
@@ -372,6 +394,7 @@ public sealed partial class HtmlDocument
         if (_script != null && !_script.DispatchKey(active > 0 ? active : Math.Max(0, _dom.Body), key, shift, control, false,
             native?.PhysicalKey.ToString() ?? "", native == null ? -1 : (int)native.Modifiers, native == null ? 0 : (int)native.Location,
             native?.IsRepeat == true, _textClient?.Composition != null)) return true;
+        if (!control && _textClient?.Composition == null && active == Tree.Focused && ChoiceKey(active, key)) return true;
         if (active > 0 && active == _textControl && active == Tree.Focused &&
             HandleEditingKey(active, key, shift, control, copy)) return true;
         if (control)

@@ -17,15 +17,37 @@ internal sealed partial class PageScript
         var patterns = new Dictionary<JsValue, PagePattern>();
         var patternWrappers = new Dictionary<PagePattern, JsValue>();
         var paths = new Dictionary<JsValue,PagePath>();
-        var number = engine.GetGlobal("Number");
+        // Coerce only on the uncommon non-numeric path. Unary plus also rejects
+        // objects whose primitive value is a BigInt, like Web IDL ToNumber.
+        JsValue number = default;
+        engine.SetFunction<JsValue>("__page_canvasNumber", convert => number = convert);
+        double Numeric(ref JsCallContext c, int index)
+        {
+            ref readonly var value = ref c.Arguments[index];
+            return value.IsNumber ? value.AsNumber() : c.Call(number, default, c.Arguments.Slice(index, 1)).AsNumber();
+        }
+        float Coordinate(ref JsCallContext c, int index) => (float)Numeric(ref c, index);
+        JsValue lastContext = default;
+        int lastId = 0;
         engine.SetFunction<JsValue, int, JsValue>("__page_context", (context, id) => { contexts.Add(context, id); return default; });
-        engine.SetFunction<JsValue>("__page_dropPaintContext", context => contexts.Remove(context));
+        engine.SetFunction<JsValue>("__page_dropPaintContext", context =>
+        {
+            if (context == lastContext) lastContext = default;
+            contexts.Remove(context);
+        });
         engine.SetFunction("__page_source", (ref JsCallContext c) =>
         {
             images.Add(c[0], (c.GetInt32(1), c.GetBoolean(2)));
             return default;
         });
-        int Id(ref JsCallContext c) => contexts.TryGetValue(c.This, out int id) ? id : throw c.TypeError("Expected a canvas context.");
+        int Id(ref JsCallContext c)
+        {
+            var receiver = c.This;
+            if (receiver.IsObject && receiver == lastContext) return lastId;
+            if (!contexts.TryGetValue(receiver, out int id)) throw c.TypeError("Expected a canvas context.");
+            lastContext = receiver;
+            return lastId = id;
+        }
 
         engine.SetFunction("__page_canvasPng",(ref JsCallContext c)=>
         {
@@ -71,8 +93,8 @@ internal sealed partial class PageScript
         {
             int id = Id(ref c);
             if (c.ArgumentCount < 4) throw c.TypeError("Expected rectangle coordinates.");
-            float x = Coordinate(ref c, 0, number), y = Coordinate(ref c, 1, number);
-            float w = Coordinate(ref c, 2, number), h = Coordinate(ref c, 3, number);
+            float x = Coordinate(ref c, 0), y = Coordinate(ref c, 1);
+            float w = Coordinate(ref c, 2), h = Coordinate(ref c, 3);
             if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(w) || !float.IsFinite(h)) return default;
             if (clear) canvas.ClearRect(id, x, y, w, h);
             else canvas.FillRect(id, x, y, w, h);
@@ -83,10 +105,11 @@ internal sealed partial class PageScript
             int id = Id(ref c);
             if (c.ArgumentCount is not (3 or 5 or >= 9) || !images.TryGetValue(c[0], out var source))
                 throw c.TypeError("Expected an image or canvas and 2, 4 or 8 coordinates.");
-            Span<float> args = stackalloc float[Math.Min(c.ArgumentCount - 1, 8)];
-            for (int i = 0; i < args.Length; i++)
-                if (!float.IsFinite(args[i] = Coordinate(ref c, i + 1, number))) return default;
-            canvas.DrawImage(id, source.Id, source.Canvas, args);
+            Span<float> args = stackalloc float[8];
+            int count = Math.Min(c.ArgumentCount - 1, args.Length);
+            for (int i = 0; i < count; i++)
+                if (!float.IsFinite(args[i] = Coordinate(ref c, i + 1))) return default;
+            canvas.DrawImage(id, source.Id, source.Canvas, args[..count]);
             return default;
         }, 3);
         void Bind(string name, CanvasAction action, int count)
@@ -96,7 +119,7 @@ internal sealed partial class PageScript
                 {
                     if(!paths.TryGetValue(c.This,out var path) || c.ArgumentCount<count)throw c.TypeError("Invalid Path2D call.");
                     Span<float> args=stackalloc float[count];
-                    for(int i=0;i<count;i++)if(!float.IsFinite(args[i]=Coordinate(ref c,i,number)))return default;
+                    for(int i=0;i<count;i++)if(!float.IsFinite(args[i]=Coordinate(ref c,i)))return default;
                     path.Command(action,args);
                     return default;
                 },count);
@@ -104,10 +127,15 @@ internal sealed partial class PageScript
             {
                 int id = Id(ref c);
                 if (c.ArgumentCount < count) throw c.TypeError("Missing canvas arguments.");
-                Span<float> args = stackalloc float[count];
+                if (count == 0)
+                {
+                    canvas.Execute(id, action, []);
+                    return default;
+                }
+                Span<float> args = stackalloc float[8];
                 for (int i = 0; i < count; i++)
-                    if (!float.IsFinite(args[i] = Coordinate(ref c, i, number))) return default;
-                canvas.Execute(id, action, args);
+                    if (!float.IsFinite(args[i] = Coordinate(ref c, i))) return default;
+                canvas.Execute(id, action, args[..count]);
                 return default;
             }, count);
         }
@@ -135,6 +163,14 @@ internal sealed partial class PageScript
             c.SetProperty(result, "e", m.M31); c.SetProperty(result, "f", m.M32);
             return result;
         });
+        engine.SetFunction("__page_setGlobalAlpha", (ref JsCallContext c) =>
+        {
+            int id = Id(ref c);
+            if (c.ArgumentCount == 0) return default;
+            double alpha = Numeric(ref c, 0);
+            if (alpha is >= 0 and <= 1) canvas.SetGlobalAlpha(id, (float)alpha);
+            return default;
+        }, 1);
         engine.SetFunction("__page_canvasStyle", (ref JsCallContext c) =>
         {
             int id = Id(ref c);
@@ -225,7 +261,7 @@ internal sealed partial class PageScript
         {
             if (c.ArgumentCount > 128) throw c.TypeError("Dash budget exceeded.");
             Span<float> args = stackalloc float[c.ArgumentCount];
-            for (int i = 0; i < args.Length; i++) args[i] = Coordinate(ref c, i, number);
+            for (int i = 0; i < args.Length; i++) args[i] = Coordinate(ref c, i);
             canvas.Execute(Id(ref c), CanvasAction.SetLineDash, args);
             return default;
         });
@@ -251,6 +287,7 @@ internal sealed partial class PageScript
     }
 
     private const string CanvasBindings = """
+          host.canvasNumber(value=>+value);
           function radius(r) {
             r=+r;
             if (r < 0 && Number.isFinite(r)) throw new DOMException('Negative radius','IndexSizeError');
@@ -454,14 +491,19 @@ internal sealed partial class PageScript
             fillRect:host.fillRect, clearRect:host.clearRect, drawImage:host.image,
             getTransform:host.getTransform, getLineDash:host.getLineDash
           });
-          for (const key of ['fillStyle','strokeStyle','lineWidth','lineCap','lineJoin','miterLimit','lineDashOffset','globalAlpha',
+          Object.defineProperty(CanvasRenderingContext2D.prototype,'globalAlpha',{
+            enumerable:true,configurable:true,
+            get(){return host.canvasStyle.call(this,'globalAlpha');},
+            set:host.setGlobalAlpha
+          });
+          for (const key of ['fillStyle','strokeStyle','lineWidth','lineCap','lineJoin','miterLimit','lineDashOffset',
             'globalCompositeOperation','font','textAlign','textBaseline','letterSpacing','wordSpacing','fontKerning',
             'imageSmoothingEnabled','filter','shadowBlur','shadowColor','shadowOffsetX','shadowOffsetY']) {
             Object.defineProperty(CanvasRenderingContext2D.prototype,key,{
               enumerable:true,configurable:true,
               get(){return host.canvasStyle.call(this,key);},
               set(value){
-                if (key==='lineWidth'||key==='miterLimit'||key==='lineDashOffset'||key==='globalAlpha'||
+                if (key==='lineWidth'||key==='miterLimit'||key==='lineDashOffset'||
                     key==='shadowBlur'||key==='shadowOffsetX'||key==='shadowOffsetY') value=+value;
                 else if (key==='imageSmoothingEnabled') value=!!value;
                 else if (!((key==='fillStyle'||key==='strokeStyle') && (value instanceof CanvasGradient || value instanceof CanvasPattern))) value=String(value);

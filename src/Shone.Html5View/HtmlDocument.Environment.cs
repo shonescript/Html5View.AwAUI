@@ -245,8 +245,10 @@ public sealed partial class HtmlDocument
 
     private bool RequestPicker(int id)
     {
-        if (InputPickerRequested == null && InputPickerOpening == null ||
-            !_dom.ComposedConnected(id) || _dom.Tag(id) != "input" || _dom.Disabled(id)) return false;
+        if (!_dom.ComposedConnected(id) || _dom.Tag(id) != "input" || _dom.Disabled(id)) return false;
+        if (InlineSuggestionsEnabled && Tree.SuggestionList(id) >= 0)
+            return ShowChoices(id);
+        if (InputPickerRequested == null && InputPickerOpening == null) return false;
         string kind = _dom.InputType(id);
         List<HtmlInputSuggestion> suggestions = [];
         if (kind is not ("hidden" or "password" or "checkbox" or "radio" or "file" or "button" or "reset" or "submit" or "image")

@@ -13,7 +13,11 @@ internal sealed partial class DomTree
     private readonly Dictionary<int, ShadowOptions> _shadowOptions = [];
     internal ShadowOptions ShadowFlags(int root) => _shadowOptions.GetValueOrDefault(root);
     private readonly Dictionary<int,int> _assigned = [], _slotFirst = [], _slotNext = [];
-    private bool _slotsDirty;
+    private readonly Dictionary<int, Dictionary<string, int>> _slotsByName = [];
+    private readonly HashSet<int> _dirtyAssignments = [], _dirtySlotNames = [];
+    private readonly Dictionary<int, int> _slotTail = [];
+    private readonly Dictionary<int, long> _slotVersions = [];
+    internal event Action<int>? CompositionChanged;
     internal readonly List<(int Root, int Owner, string Mode)> DeclaredRoots = [];
     internal bool CanHostShadow(int id) => IsElement(id) && !IsSvg(id) &&
         (Tag(id).Contains('-') || Tag(id) is "article" or "aside" or "blockquote" or "body" or "div" or
@@ -31,7 +35,7 @@ internal sealed partial class DomTree
         _shadowRoots.Add(host,root);
         _shadowHosts.Add(root,host);
         _shadowOptions.Add(root,options);
-        _slotsDirty = true;
+        CompositionChanged?.Invoke(host);
         Changed?.Invoke(host,DomChange.Children,null);
         return root;
     }
@@ -68,33 +72,99 @@ internal sealed partial class DomTree
         return FinishStyleText(css, root);
     }
 
-    internal void InvalidateSlots() => _slotsDirty = true;
+    // A subtree can move between roots without changing connectedness. Track
+    // both ends at link time, before any reader can inspect the new flat tree.
+    private void ShadowChildrenChanged(int parent, int child)
+    {
+        if (IsShadowHost(parent)) InvalidateSlots(parent, names: false);
+        int root = ShadowScope(parent);
+        if (root < 0) return;
+        bool slots = false, styles = false;
+        for (int i = child; i >= 0 && !(slots && styles); i = NextWithin(child, i))
+        {
+            if (Tag(i) == "slot") slots = true;
+            if (Tag(i) == "style" && !IsSvg(i)) styles = true;
+        }
+        if (slots) InvalidateSlots(ShadowHost(root), names: true);
+        if (styles)
+        {
+            _scopeBytes.Remove(root);
+            ScopeSheetsChanged?.Invoke(root);
+        }
+    }
+
+    private void ShadowAttributeChanged(int id, string name)
+    {
+        if (name == "slot" && IsShadowHost(Parent(id))) InvalidateSlots(Parent(id), names: false);
+        if (name == "name" && Tag(id) == "slot" && ShadowScope(id) is >= 0 and var root)
+            InvalidateSlots(ShadowHost(root), names: true);
+    }
+
+    private void InvalidateSlots(int host, bool names)
+    {
+        if (names) _dirtySlotNames.Add(host);
+        else if (!_slotsByName.ContainsKey(host) && !_dirtySlotNames.Contains(host)) return;
+        _dirtyAssignments.Add(host);
+        _slotVersions[host] = _slotVersions.GetValueOrDefault(host) + 1;
+        CompositionChanged?.Invoke(host);
+    }
+
+    internal double SlotVersion(int host) => _slotVersions.GetValueOrDefault(host);
 
     private void Distribute()
     {
-        if (!_slotsDirty) return;
-        _assigned.Clear();
-        _slotFirst.Clear();
-        _slotNext.Clear();
-        Dictionary<string,int> slots = new(StringComparer.Ordinal);
-        Dictionary<int,int> last = [];
-        foreach (var (host,root) in _shadowRoots)
+        if (_dirtyAssignments.Count == 0) return;
+        // Unlink every affected old chain first. A slot or a light child
+        // may already belong to a different host in this same batch.
+        foreach (int host in _dirtyAssignments)
         {
-            slots.Clear();
-            for (int i=FirstChild(root); i>=0; i=NextWithin(root,i))
-                if (Tag(i)=="slot") slots.TryAdd(Attribute(i,"name")??"",i);
+            if (!_slotsByName.TryGetValue(host, out var previous)) continue;
+            foreach (int slot in previous.Values)
+            {
+                if (!_slotFirst.Remove(slot, out int child)) continue;
+                while (child >= 0)
+                {
+                    _assigned.Remove(child);
+                    if (!_slotNext.Remove(child, out int next)) break;
+                    child = next;
+                }
+            }
+        }
+        foreach (int host in _dirtyAssignments)
+        {
+            if (_dirtySlotNames.Contains(host))
+            {
+                int root = ShadowRootOf(host);
+                _slotsByName.Remove(host);
+                Dictionary<string, int>? names = null;
+                for (int i = FirstChild(root); i >= 0; i = NextWithin(root, i))
+                    if (Tag(i) == "slot") (names ??= new(StringComparer.Ordinal)).TryAdd(Attribute(i, "name") ?? "", i);
+                if (names != null) _slotsByName[host] = names;
+            }
+            if (!_slotsByName.TryGetValue(host, out var slots)) continue;
+            _slotTail.Clear();
             for (int i=FirstChild(host); i>=0; i=NextSibling(i))
             {
                 if (!IsElement(i) && Tag(i)!="#text") continue;
                 if (!slots.TryGetValue(Attribute(i,"slot")??"",out int slot)) continue;
                 _assigned[i]=slot;
-                if (last.TryGetValue(slot,out int previous)) _slotNext[previous]=i;
+                if (_slotTail.TryGetValue(slot,out int previous)) _slotNext[previous]=i;
                 else _slotFirst[slot]=i;
-                last[slot]=i;
+                _slotTail[slot]=i;
                 _slotNext[i]=-1;
             }
         }
-        _slotsDirty = false;
+        _dirtySlotNames.Clear();
+        _dirtyAssignments.Clear();
+    }
+
+    internal int[] AssignedNodes(int slot)
+    {
+        Distribute();
+        if (!_slotFirst.TryGetValue(slot, out int child)) return [];
+        List<int> result = [];
+        for (; child >= 0; child = _slotNext[child]) result.Add(child);
+        return result.ToArray();
     }
 
     internal int AssignedSlot(int id)
@@ -109,7 +179,12 @@ internal sealed partial class DomTree
         if (_shadowRoots.TryGetValue(id,out int root)) return FirstChild(root);
         return _slotFirst.TryGetValue(id,out int child) ? child : FirstChild(id);
     }
-    internal int FlatNext(int id) => HasShadow && _slotNext.TryGetValue(id,out int next) ? next : NextSibling(id);
+    internal int FlatNext(int id)
+    {
+        if (!HasShadow) return NextSibling(id);
+        Distribute();
+        return _slotNext.TryGetValue(id, out int next) ? next : NextSibling(id);
+    }
     internal int FlatParent(int id)
     {
         int parent=Parent(id);

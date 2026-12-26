@@ -32,6 +32,7 @@ internal sealed partial class LayoutTree
     private readonly HashSet<int> _style = [], _subtrees = [], _layout = [], _fixed = [];
     private CssCascade _css;
     private readonly Dictionary<int,CssCascade> _scopes = [];
+    private readonly HashSet<int> _hostContexts = [], _changedCompositions = [];
     private bool _usesFilters;
     private bool _hasNestedWheelPort;
     internal bool UsesBackdrop { get; private set; }
@@ -120,20 +121,23 @@ internal sealed partial class LayoutTree
         if (documentRoot != 0) return;
         dom.Attached += id =>
         {
-            if (dom.HasShadow) dom.InvalidateSlots();
-            if (_all || !dom.Connected(id)) return;
+            if (_all || !dom.ComposedConnected(id)) return;
             _subtrees.Add(id);
             _style.Add(id);
             // Detached nodes may have changed without invalidating an active formatting context.
             MarkMoved(id);
         };
+        dom.CompositionChanged += CompositionChanged;
         dom.StyleSheetsChanged += () => _newSheet = _all = true;
         dom.ScopeSheetsChanged += root =>
         {
-            if (root == 0) _newSheet = true;
-            else if (_dom.Tag(root) == "#document") return;
-            else _scopes.Remove(root);
-            _all = _fullDamage = true;
+            if (root == 0) _newSheet = _all = _fullDamage = true;
+            else if (dom.ShadowHost(root) is > 0 and var host)
+            {
+                _scopes.Remove(root);
+                _hostContexts.Remove(host);
+                CompositionChanged(host);
+            }
         };
         dom.ControlDetached += id =>
         {
@@ -154,6 +158,7 @@ internal sealed partial class LayoutTree
         if (kind == DomChange.Children || _dom.Tag(id) == "style" || _dom.Tag(_dom.Parent(id)) == "style")
         {
             _scopes.Clear();
+            _hostContexts.Clear();
             _newSheet = _all = true;
         }
         else if (!_all)
@@ -166,6 +171,16 @@ internal sealed partial class LayoutTree
     }
 
     internal BoxStyle ContainerStyleAt(int id) => (uint)id < _boxes.Length ? _boxes[id].Style : default;
+
+    private void CompositionChanged(int host)
+    {
+        if (_all || !_dom.ComposedConnected(host)) return;
+        // Do not walk a half-moved slot chain here. At the next style barrier
+        // the same host may already have received several more light children.
+        _changedCompositions.Add(host);
+        _style.Add(host);
+        _subtrees.Add(host);
+    }
 
     private void MarkMoved(int id)
     {
@@ -184,6 +199,7 @@ internal sealed partial class LayoutTree
         foreach (var scope in _scopes.Values)
             if (scope.UpdateMedia(Media)) _all = true;
         if (!resized) return;
+        CloseChoiceMenu();
         _fullDamage = true;
         Invalidate(_documentRoot);
         foreach (int id in _fixed) Invalidate(id);
@@ -283,6 +299,7 @@ internal sealed partial class LayoutTree
 
     private void Changed(int id, DomChange kind, string? name)
     {
+        if (_choiceMenu != null) DismissChangedMenu(id, kind, name);
         if(BackgroundOwners.Count!=0 && (kind==DomChange.Children || name is "slot" or "name"))BackgroundsChanged=true;
         if (_modals.Count != 0)
         {
@@ -309,17 +326,25 @@ internal sealed partial class LayoutTree
         if (kind == DomChange.Children && _animations.Count > 0)
             foreach (int animated in _animations.Keys)
                 if (!_dom.ComposedConnected(animated)) _animations.Remove(animated);
-        if (_dom.HasShadow && (kind == DomChange.Children || name is "slot" or "name" || _dom.ShadowScope(id) >= 0))
-        {
-            if(kind==DomChange.Children || name is "slot" or "name") _dom.InvalidateSlots();
-            int root = _dom.ShadowScope(id);
-            if(root>=0 && (kind==DomChange.Children || _dom.Tag(_dom.Parent(id))=="style")) _scopes.Remove(root);
-            if(root>=0 || _dom.IsShadowHost(id) || name=="slot" && _dom.IsShadowHost(_dom.Parent(id)))
-                _all = _fullDamage = true;
-        }
         if (!_dom.ComposedConnected(id)) return;
         if (_boxes.Length < _dom.Count) _boxes.Grow(Math.Max(_boxes.Length * 2, _dom.Count));
-        if (kind == DomChange.Attribute && _dom.IsShadowHost(id)) _subtrees.Add(id);
+        int shadowRoot = _dom.ShadowScope(id);
+        if (!_all && _dom.HasShadow)
+        {
+            // :host, ::part and ::slotted may cross the nearest scope boundary.
+            // Resolve from that host, keeping other component trees intact.
+            if (shadowRoot >= 0)
+            {
+                int host = _dom.ShadowHost(shadowRoot);
+                _style.Add(host);
+                _subtrees.Add(host);
+            }
+            if (_dom.IsShadowHost(id))
+            {
+                _style.Add(id);
+                _subtrees.Add(id);
+            }
+        }
         if (!_all && _visibleOptions.Count != 0 && (kind != DomChange.Attribute ||
             name is "label" or "hidden" or "disabled" or "selected" or "multiple" or "size"))
         {
@@ -379,8 +404,9 @@ internal sealed partial class LayoutTree
         }
         else
         {
-            int parent = kind == DomChange.Text ? _dom.FlatParent(id) : id;
-            if (_dom.Tag(parent) == "style") _newSheet = _all = true;
+            int parent = kind == DomChange.Text ? _dom.FlatParent(id) :
+                id == shadowRoot ? _dom.ShadowHost(shadowRoot) : id;
+            if (shadowRoot < 0 && _dom.Tag(parent) == "style") _newSheet = _all = true;
             if (_dom.Tag(parent) == "textarea") FormValueChanged(parent);
             if (!_all && (_css.Structural || _css.AdjacentDepth > 0 && kind == DomChange.Children))
             {
@@ -474,7 +500,7 @@ internal sealed partial class LayoutTree
                 _boxes[p].Flow is FragmentFlow || style.Flow?.Columns == true) owner = p;
             if (style.Fixed) break;
         }
-        while (owner > 0 && _boxes[owner].Style.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex && !_boxes[owner].Style.Fixed)
+        while (owner > 0 && _boxes[owner].Style.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex or BoxDisplay.Contents && !_boxes[owner].Style.Fixed)
             owner = _dom.FlatParent(owner);
         for (int p = id; p != owner; p = _dom.FlatParent(p)) _boxes[p].Dirty = true;
         return owner;
@@ -482,7 +508,7 @@ internal sealed partial class LayoutTree
 
     private void Invalidate(int id)
     {
-        while (id > 0 && _boxes[id].Style.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex && !_boxes[id].Style.Fixed)
+        while (id > 0 && _boxes[id].Style.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex or BoxDisplay.Contents && !_boxes[id].Style.Fixed)
         {
             _boxes[id].Dirty = true;
             id = _dom.FlatParent(id);
@@ -514,6 +540,7 @@ internal sealed partial class LayoutTree
             _scopes[root] = scope = new(_dom, ContainerStyleAt, _dom.ShadowStyles(root), _dom.ShadowHost(root))
                 { GetScrollState = QueryScrollState, CapRatio = CapRatio };
             scope.UpdateMedia(Media);
+            if (scope.UsesHostContext) _hostContexts.Add(_dom.ShadowHost(root));
         }
         return scope;
     }
@@ -593,7 +620,7 @@ internal sealed partial class LayoutTree
         // until the next complete style pass. Include non-scrolling auto boxes
         // because overscroll-behavior can still stop the chain there.
         if (!_hasNestedWheelPort && id != _html && id != _documentRoot)
-            _hasNestedWheelPort = after.Overflow >= OverflowMode.Auto || _dom.Tag(id) == "select" && SelectRows(id) > 1;
+            _hasNestedWheelPort = after.Overflow >= OverflowMode.Auto || _dom.Tag(id) == "select" && IsListBox(id, SelectRows(id));
         bool floating = !gridChild && Floating(after);
         if ((gridChild || floating || position is BoxPosition.Absolute or BoxPosition.Fixed) &&
             after.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex && _dom.IsElement(id))
@@ -650,6 +677,7 @@ internal sealed partial class LayoutTree
                 Invalidate(parent);
             }
             else if (GeometryKey(before) != GeometryKey(after) ||
+                UsesEllipsis(before) != UsesEllipsis(after) ||
                 before.Clip != after.Clip && (gridChild || _hasFragments))
             {
                 DamageSubtree(id);
@@ -682,7 +710,8 @@ internal sealed partial class LayoutTree
         }
         else if(before.Backdrop!=null && BackgroundOwners.Remove(id))BackgroundsChanged=true;
         if(before.Display!=after.Display && BackgroundOwners.Count!=0)BackgroundsChanged=true;
-        if (after.Fixed) _fixed.Add(id); else _fixed.Remove(id);
+        if (after.Fixed) _fixed.Add(id);
+        else if (_fixed.Remove(id)) _fixedOrigins.Remove(id);
         if (changed)
         {
             if (effect || before.Shadow != after.Shadow || before.TextShadow != after.TextShadow || before.OutlineExtent != after.OutlineExtent)
@@ -726,6 +755,17 @@ internal sealed partial class LayoutTree
         if (reanchor) Invalidate(parent); // also invalidate a newly discovered outer containing block
     }
 
+    // A recursive resolve already visits the complete flat subtree. Processing
+    // individual queued children again can also apply stale inherited values
+    // when a child happened to be queued before its parent.
+    private bool CoveredByStyleSubtree(int id)
+    {
+        if (_style.Count < 2 || _subtrees.Count == 0) return false;
+        for (int parent = _dom.FlatParent(id); parent >= 0; parent = _dom.FlatParent(parent))
+            if (_subtrees.Contains(parent) && _style.Contains(parent)) return true;
+        return false;
+    }
+
     // A geometry getter drains dirty dependencies, but never executes tasks or submits a frame.
     internal void Ensure(bool synchronous = false)
     {
@@ -765,6 +805,7 @@ internal sealed partial class LayoutTree
             RefreshFontSelection();
             _detailsStyles?.Clear();
             _fixed.Clear();
+            _fixedOrigins.Clear();
             _hasSticky = false;
             _hasNestedWheelPort = false;
             _anchorCandidates.Clear();
@@ -784,14 +825,20 @@ internal sealed partial class LayoutTree
         else
         {
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            foreach (int host in _changedCompositions)
+            {
+                if (!InViewportTree(host)) continue;
+                MarkMoved(host);
+                Invalidate(host);
+            }
             foreach (int id in _style)
-                if (_documentRoot == 0 ? _dom.ComposedConnected(id) : InViewportTree(id)) Resolve(id, _subtrees.Contains(id));
+                if (InViewportTree(id) && !CoveredByStyleSubtree(id)) Resolve(id, _subtrees.Contains(id));
             long resolved = System.Diagnostics.Stopwatch.GetTimestamp();
             StyleTicks += resolved - started;
             foreach (int id in _layout)
             {
                 ref var box = ref _boxes[id];
-                if (!box.Dirty || !(_documentRoot == 0 ? _dom.ComposedConnected(id) : InViewportTree(id))) continue;
+                if (!box.Dirty || !InViewportTree(id)) continue;
                 if (CanUpdateGridText(id)) UpdateGridText(id);
                 else if (box.Style.Display == BoxDisplay.Cell && CanUpdateCell(id)) UpdateCell(id);
                 else if (box.Style.Fixed) MeasureFixed(id);
@@ -806,12 +853,14 @@ internal sealed partial class LayoutTree
         }
         _style.Clear();
         _subtrees.Clear();
+        _changedCompositions.Clear();
         _layout.Clear();
         if (_fixed.Count > 0 || _fixedPaint.Count > 0)
         {
             OrderFixed();
             foreach (int id in _fixedPaint)
-                if (_boxes[id].Style.Options?.AnchorDependent == true && FixedVisible(id)) MeasureFixed(id);
+                if (_boxes[id].Style.Options?.AnchorDependent == true || NeedsStaticPosition(_boxes[id].Style))
+                    MeasureFixed(id, FixedPlaceholder(id));
         }
         float previousX = ScrollX, previousY = ScrollY;
         _horizontalExtent = null;
@@ -1418,6 +1467,7 @@ internal sealed partial class LayoutTree
             FontFamilies = families, FontSize = size, LineHeight = LineHeight.Pixels(s.LineHeight),
             LetterSpacing = s.LetterSpacing, WordSpacing = s.WordSpacing, BaselineShift = baselineShift,
             FontWeight = weight, FontStyle = faceStyle,
+            TextTransform = s.Visual?.Casing ?? TextTransform.None,
             Features = s.Visual?.Features, Variation = s.Visual?.Axes ?? default
         };
     }
@@ -1429,9 +1479,15 @@ internal sealed partial class LayoutTree
     private ParagraphStyle? _lastFormat;
     private BoxStyle _lastStyle;
 
+    // Only clipped inline overflow takes a marker. It does not impose a line
+    // limit, and changing overflow alone must invalidate the shaped paragraph.
+    private static bool UsesEllipsis(in BoxStyle style) =>
+        style.Visual is { MaxLines: > 0 } || style.OverflowX != OverflowMode.Visible && style.Visual is { Ellipsis: true };
+
     private static bool SameParagraph(in BoxStyle a, in BoxStyle b) =>
         a.WhiteSpace == b.WhiteSpace && a.Align == b.Align && a.WordBreak == b.WordBreak &&
-        a.OverflowWrap == b.OverflowWrap && a.TextIndent == b.TextIndent && SameFont(a, b);
+        a.OverflowWrap == b.OverflowWrap && a.TextIndent == b.TextIndent &&
+        UsesEllipsis(a) == UsesEllipsis(b) && SameFont(a, b);
 
     private ParagraphStyle Formatting(in BoxStyle style)
     {
@@ -1441,7 +1497,7 @@ internal sealed partial class LayoutTree
         {
             TextStyle = Font(style), LineHeight = LineHeight.Pixels(style.LineHeight),
             WhiteSpace = style.Visual?.Get("text-wrap") == "nowrap" ? WhiteSpace.NoWrap : style.WhiteSpace, TextAlign = style.Align,
-            MaxLines = style.Visual?.MaxLines ?? 0, Ellipsis = style.Visual is { MaxLines: > 0 } ? "…" : null,
+            MaxLines = style.Visual?.MaxLines ?? 0, Ellipsis = UsesEllipsis(style) ? ParagraphStyle.HorizontalEllipsis : null,
             TabSize = style.Visual?.TabSize ?? 8, TabSizeIsLength = style.Visual?.LengthTabs == true,
             HangingIndent = style.Visual?.Hanging == true, IndentEachLine = style.Visual?.EachLine == true,
             TextWrapStyle = style.Visual?.Wrap ?? TextWrapStyle.Auto,
@@ -1518,6 +1574,8 @@ internal sealed partial class LayoutTree
 
     private Paragraph SingleText(int owner, int first, int slot, TextLayout line, float width = 0, float height = 0)
     {
+        if (_boxes[owner].Style.OverflowY >= OverflowMode.Auto)
+            ReserveScrollBarForText(owner, line, ref width, height);
         ref var leaf = ref _boxes[first];
         leaf.Owner = owner;
         leaf.Slot = slot;
@@ -1636,6 +1694,8 @@ internal sealed partial class LayoutTree
         var fragments = scratch.Fragments;
         var layout = builder.Build();
         layout.Layout(width);
+        if (root.OverflowY >= OverflowMode.Auto && runStyle == null)
+            ReserveScrollBarForText(owner, layout, ref width, height);
         foreach (var (node, start, finish, shift, edges) in ranges)
         {
             if (edges >= 0)

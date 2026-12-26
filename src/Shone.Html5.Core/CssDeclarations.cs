@@ -432,13 +432,14 @@ internal sealed partial class CssCascade
                 continue;
             }
             if (key is "fill" or "stroke" or "stroke-width" or "stroke-dasharray" or "stroke-dashoffset" or
-                "stroke-linecap" or "stroke-linejoin" or "fill-rule" or "fill-opacity" or "stroke-opacity")
+                "stroke-linecap" or "stroke-linejoin" or "stroke-miterlimit" or "fill-rule" or "fill-opacity" or "stroke-opacity")
             {
                 var property = key switch
                 {
                     "fill" => Property.SvgFill, "stroke" => Property.SvgStroke, "stroke-width" => Property.SvgStrokeWidth,
                     "stroke-dasharray" => Property.SvgDashArray, "stroke-dashoffset" => Property.SvgDashOffset,
                     "stroke-linecap" => Property.SvgCap, "stroke-linejoin" => Property.SvgJoin,
+                    "stroke-miterlimit" => Property.SvgMiterLimit,
                     "fill-rule" => Property.SvgFillRule, "fill-opacity" => Property.SvgFillOpacity,
                     _ => Property.SvgStrokeOpacity
                 };

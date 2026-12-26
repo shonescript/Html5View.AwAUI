@@ -1,5 +1,6 @@
 using AwAUI;
 using AwAUI.Graphics;
+using AwAUI.Text;
 using Target = Shone.Html5.CssCascade.PseudoTarget;
 
 namespace Shone.Html5;
@@ -64,13 +65,25 @@ internal sealed partial class LayoutTree
             ChangedPixels(id);
     }
 
-    private bool PaintFileButton(DrawingContext dc, int id, Rect bounds, in BoxStyle owner, Color track)
+    private void PaintFileButton(DrawingContext dc, int id, Rect bounds, in BoxStyle owner, Color track)
     {
-        var data = CascadeAt(id).ResolvePseudo(id, Target.FileButton, owner);
-        if (!data.Matched) return false;
-        var style = data.Style;
+        var cascade = CascadeAt(id);
+        var data = cascade.HasPseudo(Target.FileButton) ? cascade.ResolvePseudo(id, Target.FileButton, owner) : default;
+        var style = data.Matched ? data.Style : owner;
         float next = bounds.X;
-        if (style.Display != BoxDisplay.None)
+        if (!data.Matched)
+        {
+            var label = ChoiceLabel(id, "选择文件", owner);
+            float width = Math.Min(bounds.Width, label.Width + 14);
+            var button = new Rect(bounds.X, bounds.Y, width, bounds.Height);
+            dc.FillRoundRect(new RoundRect(button, 2), Color.FromRgb(118, 118, 118));
+            if (width > 2 && bounds.Height > 2)
+                dc.FillRoundRect(new RoundRect(button.Inflate(-1), 1), Color.FromRgb(239, 239, 239));
+            label.Layout.Paint(dc, new Point(bounds.Left + 7, bounds.Y + (bounds.Height - label.Layout.Height) / 2),
+                new Paint(_dom.Disabled(id) ? Color.FromRgb(117, 117, 117) : Color.Black));
+            next = button.Right + 5;
+        }
+        else if (style.Display != BoxDisplay.None)
         {
             var label = ChoiceLabel(id, "选择文件", style);
             float h = Math.Min(bounds.Height, style.HeightSize.Resolve(bounds.Height) ?? bounds.Height);
@@ -91,9 +104,9 @@ internal sealed partial class LayoutTree
         string value = _dom.FormValue(id);
         int start = Math.Max(value.LastIndexOf('/'), value.LastIndexOf('\\')) + 1;
         string text = start < value.Length ? value[start..] : "未选择文件";
-        var caption = LayoutText(text, owner, Math.Max(1, bounds.Right - next));
+        if (next >= bounds.Right) return;
+        var caption = LayoutText(text, owner with { WhiteSpace = WhiteSpace.NoWrap }, Math.Max(1, bounds.Right - next));
         caption.Paint(dc, new Point(next, bounds.Y + (bounds.Height - caption.Height) / 2), new Paint(owner.Foreground));
-        return true;
     }
 
     private void PaintTopLayerBackdrop(DrawingContext dc, int id, Rect clip)

@@ -136,7 +136,7 @@ internal sealed class DemoApplication : Application
         var window = new Window(new WindowOptions
         {
             Title = "Shone.Html5View  /  G1 绘制与任务验证",
-            Size = new Size(940, 600)
+            Size = new Size(1280, 900)
         })
         {
             Content = new Html5View

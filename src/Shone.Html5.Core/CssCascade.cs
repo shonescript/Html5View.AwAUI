@@ -257,10 +257,16 @@ internal sealed partial class CssCascade
     private List<string>? _svgPaints;
     private Dictionary<int, SvgPaint>? _htmlSvgPaint;
     internal readonly record struct SvgPaint(string? Fill, string? Stroke, string? Width, string? DashArray,
-        string? DashOffset, string? Cap, string? Join, string? FillRule, string? FillOpacity, string? StrokeOpacity)
+        string? DashOffset, string? Cap, string? Join, string? MiterLimit, string? FillRule, string? FillOpacity, string? StrokeOpacity)
     {
+        internal string? Color { get; init; }
+        internal string? ViewportWidth { get; init; }
+        internal string? ViewportHeight { get; init; }
+
         internal string? Value(string name) => name switch
         {
+            "color" => Color, "width" => ViewportWidth, "height" => ViewportHeight,
+            "stroke-miterlimit" => MiterLimit,
             "fill" => Fill, "stroke" => Stroke, "stroke-width" => Width, "stroke-dasharray" => DashArray,
             "stroke-dashoffset" => DashOffset, "stroke-linecap" => Cap, "stroke-linejoin" => Join,
             "fill-rule" => FillRule, "fill-opacity" => FillOpacity, "stroke-opacity" => StrokeOpacity,
@@ -269,7 +275,7 @@ internal sealed partial class CssCascade
 
         internal SvgPaint Inherit(in SvgPaint basis) => new(Fill ?? basis.Fill, Stroke ?? basis.Stroke, Width ?? basis.Width,
             DashArray ?? basis.DashArray, DashOffset ?? basis.DashOffset, Cap ?? basis.Cap, Join ?? basis.Join,
-            FillRule ?? basis.FillRule, FillOpacity ?? basis.FillOpacity, StrokeOpacity ?? basis.StrokeOpacity);
+            MiterLimit ?? basis.MiterLimit, FillRule ?? basis.FillRule, FillOpacity ?? basis.FillOpacity, StrokeOpacity ?? basis.StrokeOpacity);
     }
 
     // HTML ancestors can supply inherited presentation properties to an
@@ -371,7 +377,7 @@ internal sealed partial class CssCascade
                 paint = new(Read(winners[(int)Property.SvgFill]), Read(winners[(int)Property.SvgStroke]),
                     Read(winners[(int)Property.SvgStrokeWidth]), Read(winners[(int)Property.SvgDashArray]),
                     Read(winners[(int)Property.SvgDashOffset]), Read(winners[(int)Property.SvgCap]),
-                    Read(winners[(int)Property.SvgJoin]), Read(winners[(int)Property.SvgFillRule]),
+                    Read(winners[(int)Property.SvgJoin]), Read(winners[(int)Property.SvgMiterLimit]), Read(winners[(int)Property.SvgFillRule]),
                     Read(winners[(int)Property.SvgFillOpacity]), Read(winners[(int)Property.SvgStrokeOpacity]));
                 break;
             }
@@ -392,9 +398,31 @@ internal sealed partial class CssCascade
             ParseLayoutDeclaration("content-visibility", "hidden", 0, winners, this);
         bool hidden = hiddenAttribute != null && !untilFound || tag == "dialog" && _dom.Attribute(id, "open") == null && !_dom.PopoverOpen(id) ||
             tag == "input" && string.Equals(_dom.Attribute(id, "type"), "hidden", StringComparison.OrdinalIgnoreCase);
-        return Resolve(tag, hidden, inherited, winners,
+        var resolved = Resolve(tag, hidden, inherited, winners,
             tag is "ol" or "ul" or "li" ? _dom.Attribute(id, "type") : null,
             tag == "a" && _dom.Attribute(id, "href") != null, tag == "html" && _dom.Tag(_dom.Parent(id)) == "#document");
+        if (!starting && _dom.IsSvg(id))
+        {
+            // Preserve inherited color inside a symbol. currentColor must be
+            // resolved against each use instance, not the shared definition.
+            var color = winners[(int)Property.Foreground];
+            if (color.Rank != 0)
+                paint = paint with { Color = color.Unit is Unit.CurrentColor or Unit.Inherit ? "inherit" : ColorText(resolved.Foreground) };
+            if (tag is "use" or "symbol")
+                paint = paint with
+                {
+                    ViewportWidth = resolved.WidthSpecified ? Length(resolved.WidthSize) : null,
+                    ViewportHeight = resolved.HeightSpecified ? Length(resolved.HeightSize) : null
+                };
+        }
+        return resolved;
+
+        static string? Length(BoxSize size) => size.Unit switch
+        {
+            SizeUnit.Pixels => size.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            SizeUnit.Fraction when size.Offset == 0 => (size.Value * 100).ToString(System.Globalization.CultureInfo.InvariantCulture) + "%",
+            _ => null
+        };
     }
 
     // HTML presentational hints have lower priority than any author declaration, including auto.

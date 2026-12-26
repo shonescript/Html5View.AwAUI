@@ -16,12 +16,13 @@ internal sealed class DomMutations(DomTree dom, Action wake)
         int[]? Added = null, int[]? Removed = null, int Previous = -1, int Next = -1, string? Namespace = null);
     private sealed record Registration(int Observer, int Origin, Options Flags, HashSet<string>? Filter);
     private readonly Dictionary<int, List<Registration>> _targets = [];
+    private readonly Dictionary<int, List<int>> _observed = [];
     private readonly Dictionary<int, List<Record>> _queues = [];
-    private readonly List<(int Node, Registration Source)> _transient = [];
+    private readonly Dictionary<int, List<(int Node, Registration Source)>> _transient = [];
     private readonly Dictionary<int, bool> _matched = [];
     private readonly List<int> _pending = [];
     private readonly HashSet<int> _scheduled = [];
-    private int _registrations, _records, _handles, _chars;
+    private int _registrations, _transientCount, _records, _handles, _chars;
     private bool _overflow;
     private const int MaxHandles = 65536;
     // Each shadow tree can register two slot observers, a component root
@@ -35,9 +36,9 @@ internal sealed class DomMutations(DomTree dom, Action wake)
         var registration = new Registration(observer, target, flags, filter);
         if (_targets.TryGetValue(target, out var list))
         {
-            int i = list.FindIndex(r => r.Origin == target && r.Observer == observer);
-            if (i >= 0)
+            for (int i = 0; i < list.Count; i++)
             {
+                if (list[i].Origin != target || list[i].Observer != observer) continue;
                 ClearTransient(observer, target);
                 list[i] = registration;
                 return;
@@ -46,7 +47,12 @@ internal sealed class DomMutations(DomTree dom, Action wake)
         if (_registrations >= MaxRegistrations) throw new InvalidOperationException("MutationObserver registration limit exceeded.");
         _registrations++;
         Add(target, registration);
-        _queues.TryAdd(observer, []);
+        if (!_observed.TryGetValue(observer, out var nodes))
+        {
+            _observed.Add(observer, nodes = []);
+            _queues.Add(observer, []);
+        }
+        nodes.Add(target);
     }
 
     private void Add(int target, Registration registration)
@@ -57,9 +63,11 @@ internal sealed class DomMutations(DomTree dom, Action wake)
 
     internal void Disconnect(int observer)
     {
+        if (!_observed.Remove(observer, out var nodes)) return;
         ClearTransient(observer);
-        foreach (var (target, list) in _targets)
+        foreach (int target in nodes)
         {
+            var list = _targets[target];
             _registrations -= list.RemoveAll(r => r.Observer == observer);
             if (list.Count == 0) _targets.Remove(target);
         }
@@ -70,16 +78,21 @@ internal sealed class DomMutations(DomTree dom, Action wake)
 
     private void ClearTransient(int observer, int origin = -1)
     {
-        for (int i = _transient.Count - 1; i >= 0; i--)
+        // Delivery can involve hundreds of component roots in one turn. Visit
+        // only this observer's temporarily retained descendants.
+        if (!_transient.TryGetValue(observer, out var retained)) return;
+        for (int i = retained.Count - 1; i >= 0; i--)
         {
-            var (node, r) = _transient[i];
-            if (r.Observer != observer || origin >= 0 && origin != r.Origin) continue;
+            var (node, r) = retained[i];
+            if (origin >= 0 && origin != r.Origin) continue;
             var list = _targets[node];
             list.Remove(r);
             if (list.Count == 0) _targets.Remove(node);
-            _transient[i] = _transient[^1];
-            _transient.RemoveAt(_transient.Count - 1);
+            retained[i] = retained[^1];
+            retained.RemoveAt(retained.Count - 1);
+            _transientCount--;
         }
+        if (retained.Count == 0) _transient.Remove(observer);
     }
 
     internal int[] BeginDelivery()
@@ -189,9 +202,11 @@ internal sealed class DomMutations(DomTree dom, Action wake)
                     foreach (int child in removed)
                     {
                         if (_targets.TryGetValue(child, out var existing) && existing.Contains(r)) continue;
-                        if (_transient.Count >= 8192) { Overflow(); return; }
+                        if (_transientCount >= 8192) { Overflow(); return; }
                         Add(child, r);
-                        _transient.Add((child, r));
+                        if (!_transient.TryGetValue(r.Observer, out var retained)) _transient.Add(r.Observer, retained = []);
+                        retained.Add((child, r));
+                        _transientCount++;
                     }
                     Schedule(r.Observer);
                 }

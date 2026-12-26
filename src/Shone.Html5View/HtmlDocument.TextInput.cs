@@ -40,6 +40,7 @@ public sealed partial class HtmlDocument
 
     private void OnFormValueChanged(int id)
     {
+        if (Tree.ChoiceMenuOwner == id) Tree.CloseChoiceMenu();
         if (id == _textControl && _textClient?.IsEditing != true)
         {
             _textClient?.ForgetComposition();
@@ -290,6 +291,9 @@ public sealed partial class HtmlDocument
                 owner._script?.DispatchControlInput("compositionend", id, "", text);
             }
             owner._script?.DispatchControlInput("input", id, type, text);
+            // Re-read the list after the input handler has had a chance to replace its options.
+            if (id == Id && owner.InlineSuggestionsEnabled && owner._dom.Attribute(id, "list") != null)
+                owner.ShowChoices(id, filter: true);
         }
 
         internal void ForgetComposition()

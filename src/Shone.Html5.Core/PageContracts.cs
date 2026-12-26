@@ -91,7 +91,7 @@ internal readonly record struct BoxShadow(float X, float Y, Color Color, bool En
         rect.Union(rect.Inflate(Outset).Offset(X,Y));
 }
 
-internal enum OutlineStroke : byte { None, Solid, Dashed, Dotted }
+internal enum OutlineStroke : byte { None, Solid, Dashed, Dotted, Double }
 
 internal sealed record FontFamilyList(string Source, string[] Names);
 
@@ -264,6 +264,7 @@ internal abstract class PageCanvas : IDisposable
     internal abstract byte[]? ExportPng(int id);
     internal abstract object GetStyle(int id, string name);
     internal abstract void SetStyle(int id, string name, object value);
+    internal virtual void SetGlobalAlpha(int id, float value) => SetStyle(id, "globalAlpha", value);
     // Match the bounded canvas/ImageData working set used by ShoneHtml.
     internal const int MaxPixelsPerCall = 1_048_576;
     internal const int MaxCanvasPixels = 16_777_216;

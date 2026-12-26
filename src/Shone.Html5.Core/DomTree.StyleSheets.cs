@@ -242,7 +242,13 @@ internal sealed partial class DomTree
 
     private void TrackSheetSource(int id, DomChange kind, string? name)
     {
-        if (kind == DomChange.Children && _scopeBytes.Count != 0 && !Connected(id)) _scopeBytes.Clear();
+        // The main document and shadow roots invalidate their own sizes when
+        // style nodes move. Detached template edits affect neither of them.
+        if (kind == DomChange.Children && _scopeBytes.Count != 0 && _documents.Count != 0 && !Connected(id))
+        {
+            int root = Tag(id) == "#document" ? id : DocumentOwner(id);
+            if (root > 0) _scopeBytes.Remove(root);
+        }
         int owner = kind == DomChange.Text ? Parent(id) : id;
         if (kind == DomChange.Attribute && Tag(id) == "link" && Connected(id) && !IsSvg(id))
         {

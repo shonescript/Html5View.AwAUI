@@ -6,10 +6,29 @@ namespace Shone.Html5;
 
 public sealed partial class ShoneBrowser
 {
+    protected override void OnMount()
+    {
+        base.OnMount();
+        // The initial local document is created by the browser constructor.
+        if (Document is { } page) AttachInputPickers(page);
+    }
+
+    protected override void OnDocumentReplaced(HtmlDocument document)
+    {
+        base.OnDocumentReplaced(document);
+        if (IsMounted) AttachInputPickers(document);
+    }
+
+    private void AttachInputPickers(HtmlDocument document)
+    {
+        document.UseInlineSuggestions = true;
+        if (HostWindow is { } window && Root?.Host?.Dispatcher is { } dispatcher)
+            ConfigureInputPickers(document, window, dispatcher);
+    }
+
     partial void ConfigureScreen(HtmlDocument document)
     {
         if (HostWindow is not { } window || Root?.Host?.Dispatcher is not { } dispatcher) return;
-        ConfigureInputPickers(document, window, dispatcher);
         ConfigureDisplayDevices(document, window, dispatcher);
         document.SetDocumentWindowHandler((child, size, closed) =>
         {

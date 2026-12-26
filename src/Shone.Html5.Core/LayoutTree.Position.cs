@@ -57,9 +57,41 @@ internal sealed partial class LayoutTree
         return Math.Max(0, Math.Clamp(available - edges, min, max) + edges);
     }
 
-    private void MeasureFixed(int id)
+    private readonly Dictionary<int, Point> _fixedOrigins = [];
+    private static bool NeedsStaticPosition(in BoxStyle style) => style.Flow is { } p &&
+        (p.Left.Unit == SizeUnit.Auto && p.Right.Unit == SizeUnit.Auto ||
+         p.Top.Unit == SizeUnit.Auto && p.Bottom.Unit == SizeUnit.Auto);
+
+    // Auto insets refer to the placeholder in normal flow. Resolve it only
+    // once the containing rows, including bottom-aligned ancestors, are placed.
+    private Point FixedPlaceholder(int id)
     {
-        var origin = MeasurePositioned(id, _viewport.Width, _viewport.Height, 0, 0);
+        ref readonly var box = ref _boxes[id];
+        int owner = box.Owner;
+        if ((uint)owner >= _boxes.Length || owner == id || !NeedsStaticPosition(box.Style) ||
+            _dom.PopoverOpen(id) || _dom.Modal(id)) return default;
+        ref readonly var parent = ref _boxes[owner];
+        if (parent.Flow is not { } flow) return default;
+        Point offset = default;
+        if (flow is FragmentFlow) _fixedOrigins.TryGetValue(id, out offset);
+        else if (flow is not IndexedFlow && (uint)box.Slot <= flow.Rows.Count)
+            offset = StaticPosition(box.Style, flow, box.Slot - 1, flow.Top(box.Slot));
+        // A viewport-fixed box uses the original, unscrolled document position.
+        var rect = Bounds(owner);
+        for (int n = owner; n != _documentRoot && n > 0; n = _dom.FlatParent(n))
+        {
+            if (_boxes[n].Style.Fixed) return Origin(rect);
+            if (n != owner) rect = rect.Offset(ScrollLeft(n), ScrollOffset(n));
+        }
+        return Origin(rect.Offset(ScrollX, ScrollY));
+
+        Point Origin(Rect bounds) => new(bounds.X + _boxes[owner].Style.PaddingLeft + offset.X,
+            bounds.Y + _boxes[owner].Style.PaddingTop + flow.ContentOffset + offset.Y);
+    }
+
+    private void MeasureFixed(int id, Point placeholder = default)
+    {
+        var origin = MeasurePositioned(id, _viewport.Width, _viewport.Height, placeholder.X, placeholder.Y);
         ref var b = ref _boxes[id];
         b.Local = new Rect(origin.X + b.Style.MarginLeft, origin.Y + b.Style.MarginTop +
             (b.Flow is TableFlow table ? table.CaptionAbove : 0), b.Local.Width, b.Local.Height);

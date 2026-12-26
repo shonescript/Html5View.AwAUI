@@ -16,6 +16,8 @@ internal sealed partial class LayoutTree
     private double _backdropPixels, _deviceScale;
     private readonly List<int> _fixedPaint = [];
     private readonly List<int> _mixedLayers = [];
+    private readonly HashSet<int> _layeredAbsolute = [];
+    private readonly Dictionary<int, int> _stackingRoots = [];
     private List<int> ViewportLayers => _mixedLayers.Count == 0 ? _fixedPaint : _mixedLayers;
 
     private int CompareLayers(int a, int b)
@@ -24,6 +26,14 @@ internal sealed partial class LayoutTree
         if (modal != 0) return modal;
         int topLayer = _dom.PopoverOrder(a).CompareTo(_dom.PopoverOrder(b));
         if (topLayer != 0) return topLayer;
+        int rootA = _stackingRoots.GetValueOrDefault(a, a), rootB = _stackingRoots.GetValueOrDefault(b, b);
+        // The positioned ancestor paints its background before a fixed descendant
+        // and competes with outside layers at its own stacking level.
+        if (rootA == rootB)
+        {
+            if (a == rootA || b == rootB) return a == b ? 0 : a == rootA ? -1 : 1;
+        }
+        else { a = rootA; b = rootB; }
         int order = Layer(_boxes[a].Style).CompareTo(Layer(_boxes[b].Style));
         if (order != 0) return order;
         int scopeA = _dom.ShadowScope(a), scopeB = _dom.ShadowScope(b);
@@ -34,8 +44,19 @@ internal sealed partial class LayoutTree
     {
         _fixedPaint.Clear();
         _mixedLayers.Clear();
+        _layeredAbsolute.Clear();
+        _stackingRoots.Clear();
         foreach (int id in _fixed)
-            if (FixedVisible(id)) _fixedPaint.Add(id);
+        {
+            if (!FixedVisible(id)) continue;
+            _fixedPaint.Add(id);
+            for (int p = _dom.FlatParent(id); p > 0 && p != _documentRoot; p = _dom.FlatParent(p))
+            {
+                ref readonly var s = ref _boxes[p].Style;
+                if (s.Fixed || Position(s) != BoxPosition.Static && s.Grid?.ZIndex != null)
+                    _stackingRoots[id] = p;
+            }
+        }
         if (_fixedPaint.Count == 0) return;
         if (_fixedPaint.Count > 1) _fixedPaint.Sort(CompareLayers);
         // Fixed and absolute descendants of the initial containing block
@@ -45,15 +66,18 @@ internal sealed partial class LayoutTree
         foreach (var row in flow.Rows)
         {
             if (row.Inline != null || Position(_boxes[row.Node].Style) != BoxPosition.Absolute) continue;
-            if (CompareLayers(row.Node, _fixedPaint[0]) > 0) _mixedLayers.Add(row.Node);
+            if (CompareLayers(row.Node, _fixedPaint[0]) > 0)
+            {
+                _layeredAbsolute.Add(row.Node);
+                _mixedLayers.Add(row.Node);
+            }
         }
         if (_mixedLayers.Count == 0) return;
         _mixedLayers.AddRange(_fixedPaint);
         _mixedLayers.Sort(CompareLayers);
     }
 
-    private bool InViewportLayers(int owner, int child) => owner == _documentRoot && _mixedLayers.Count != 0 &&
-        Position(_boxes[child].Style) == BoxPosition.Absolute && CompareLayers(child, _fixedPaint[0]) > 0;
+    private bool InViewportLayers(int owner, int child) => owner == _documentRoot && _layeredAbsolute.Contains(child);
     private int CanvasBackground => _html >= 0 && (!_boxes[_html].Style.Background.IsTransparent || _boxes[_html].Style.Image != null || _boxes[_html].Style.ImageStack != null || _boxes[_html].Style.Backdrop!=null) ? _html : _body;
 
     private bool FixedVisible(int id)
@@ -384,6 +408,9 @@ internal sealed partial class LayoutTree
         if (box.Style.Clip)
         {
             var port = PaddingPort(rect, box.Style);
+            if (result == id && hits == null && box.Style.OverflowY >= OverflowMode.Auto &&
+                p.X >= port.Right - 16 && VerticalBar(id, port).Bounds is { IsEmpty: false } bar && bar.Contains(p))
+                return id;
             if (!(box.Style.Radius.Unit == SizeUnit.Auto ? port.Contains(p) :
                 CssClip.Contains(CssMotion.RoundBox(port, box.Style.Radius), p)))
             {
@@ -499,6 +526,7 @@ internal sealed partial class LayoutTree
                         PaintTopLayerBackdrop(dc, id, clip);
                         PaintBox(dc, id, 0, 0, clip);
                     }
+                if (_choiceMenu != null && _viewCapture == null) PaintChoiceMenu(dc, clip);
             }
             Flush(dc);
         }
@@ -828,7 +856,7 @@ internal sealed partial class LayoutTree
         }
         if (firstPseudo.Order > 0) PaintPseudoBox(dc, id, firstPseudo.Box!, rect, clip);
         if (lastPseudo.Order > 0) PaintPseudoBox(dc, id, lastPseudo.Box!, rect, clip);
-        if (!s.Invisible && s.OverflowY >= OverflowMode.Auto && id != _html && id != _documentRoot)
+        if (!s.Invisible && s.OverflowY >= OverflowMode.Auto && id != _html && id != _documentRoot && _dom.Tag(id) != "select")
             PaintVerticalScrollBar(dc, id, PaddingPort(rect, s), clip);
         if (s.Resize != CssResize.None) PaintResizeGrip(dc, id, rect, s, clip);
         if (!s.Invisible && !s.AuthorOutline && _focus == id && Focused == id) FocusRing(dc, rect);

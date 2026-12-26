@@ -36,25 +36,18 @@ internal sealed partial class LayoutTree
             shadow.X, shadow.Y, effect?.Blur ?? 0, effect?.Spread ?? 0, shadow.Color, effect?.Inset == true));
     }
 
-    // Overlay the existing scroll port. Painting never realizes deferred text
-    // or feeds scrollbar dimensions back into the layout pass.
+    // Painting only reads geometry and never realizes deferred text.
     private void PaintVerticalScrollBar(DrawingContext dc, int id, Rect port, Rect clip)
     {
-        if (port.IsEmpty) return;
-        ref readonly var box = ref _boxes[id];
-        float range = MeasuredScrollExtent(box) - box.Local.Height;
-        if (range <= 0 && box.Style.OverflowY != OverflowMode.Scroll) return;
-        var options = box.Style.Options;
-        if (options?.Get("scrollbar-width") == "none") return;
-        float width = Math.Min(options?.Get("scrollbar-width") == "thin" ? 8 : 16, port.Width);
-        var bar = new Rect(port.Right - width, port.Top, width, port.Height);
-        if (!bar.Intersects(clip)) return;
+        var geometry = VerticalBar(id, port);
+        var bar = geometry.Bounds;
+        if (bar.IsEmpty || !bar.Intersects(clip)) return;
+        var options = _boxes[id].Style.Options;
         _paintedBottom = Math.Max(_paintedBottom, bar.Bottom);
         Fill(dc, bar, options?.Ink("scrollbar-color",1) ?? Color.FromRgb(240, 240, 240));
         var ink = options?.Ink("scrollbar-color") ?? Color.FromRgb(139, 139, 139);
-        float button = Math.Min(width, bar.Height / 3);
-        float center = bar.Left + width / 2;
-        float unit = button / 16;
+        float center = bar.Left + bar.Width / 2;
+        float unit = geometry.Button / 16;
         for (int row = 0; row < 4; row++)
         {
             float radius = (1 + row) * unit;
@@ -62,13 +55,9 @@ internal sealed partial class LayoutTree
             Fill(dc, new Rect(center - radius, bar.Top + offset, 2 * radius, unit), ink);
             Fill(dc, new Rect(center - radius, bar.Bottom - offset - unit, 2 * radius, unit), ink);
         }
-        if (range <= 0) return;
-        float track = bar.Height - 2 * button;
-        float thumb = Math.Clamp(track * (port.Height / (port.Height + range)), Math.Min(8, track), track);
-        float position = Math.Clamp(ScrollOffset(id) / range, 0, 1);
-        float inset = width * .125f;
-        Fill(dc, new Rect(bar.Left + inset, bar.Top + button + (track - thumb) * position,
-            width - 2 * inset, thumb), ink);
+        if (geometry.Range <= 0) return;
+        float inset = bar.Width * .125f;
+        Fill(dc, new Rect(bar.Left + inset, geometry.ThumbTop, bar.Width - 2 * inset, geometry.Thumb), ink);
     }
 
     private void PaintDecoration(DrawingContext dc, in BoxStyle style, Rect line, Rect clip)
@@ -122,7 +111,22 @@ internal sealed partial class LayoutTree
         var outer = inner.Inflate(width);
         if (!outer.Intersects(clip)) return;
         _paintedBottom = Math.Max(_paintedBottom, outer.Bottom);
-        float dash = style.OutlineStyle switch { OutlineStroke.Dashed => 3 * width, OutlineStroke.Dotted => width, _ => 0 };
+        var stroke = style.OutlineStyle;
+        if (stroke == OutlineStroke.Double && width >= 3)
+        {
+            float line = DoubleStripe(width);
+            Ring(outer, line);
+            Ring(inner.Inflate(line), line);
+            return;
+        }
+        void Ring(Rect frame, float line)
+        {
+            Fill(dc, new Rect(frame.X, frame.Y, frame.Width, line), color);
+            Fill(dc, new Rect(frame.X, frame.Bottom - line, frame.Width, line), color);
+            Fill(dc, new Rect(frame.X, frame.Y + line, line, frame.Height - 2 * line), color);
+            Fill(dc, new Rect(frame.Right - line, frame.Y + line, line, frame.Height - 2 * line), color);
+        }
+        float dash = stroke == OutlineStroke.Dotted ? width : 0;
         Edge(new(outer.Left, outer.Top, outer.Width, width), true);
         Edge(new(outer.Left, inner.Bottom, outer.Width, width), true);
         Edge(new(outer.Left, inner.Top, width, inner.Height), false);
@@ -131,6 +135,7 @@ internal sealed partial class LayoutTree
         void Edge(Rect strip, bool horizontal)
         {
             if (!strip.Intersects(clip)) return;
+            if (stroke == OutlineStroke.Dashed) { PaintDashedEdge(dc, strip, horizontal, color, clip); return; }
             if (dash == 0) { Fill(dc, strip, color); return; }
             // Preserve the phase across tiles and skip all off-screen dashes.
             float start = horizontal ? strip.Left : strip.Top;

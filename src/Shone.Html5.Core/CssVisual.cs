@@ -21,6 +21,8 @@ internal sealed partial class CssCascade
         "background-clip" or "-webkit-background-clip" => Property.ClipText,
         "shape-outside" => Property.ShapeOutside,
         "line-clamp" or "-webkit-line-clamp" => Property.ClampLines,
+        "text-overflow" => Property.TextOverflow,
+        "text-transform" => Property.TextTransform,
         "initial-letter" => Property.InitialLetter,
         "text-decoration-thickness" => Property.Thickness,
         "text-wrap" or "text-wrap-style" => Property.WrapStyle,
@@ -170,6 +172,8 @@ internal sealed partial class CssCascade
             Property.ClipText => text is "text" or "border-box" or "content-box" or "padding-box",
             Property.ShapeOutside => text is "none" || ClipShape(text, out _),
             Property.ClampLines => text is "none" || Integer(text, out int n) && n > 0,
+            Property.TextOverflow => text is "clip" or "ellipsis",
+            Property.TextTransform => text is "none" or "uppercase" or "lowercase" or "capitalize",
             Property.InitialLetter => text is "normal" || Number(text, out float scale) && scale >= 1,
             Property.Thickness => text is "auto" or "from-font" || TextLength(text, 1, out float t) && t >= 0,
             Property.WrapStyle => text is "auto" or "balance" or "pretty" or "stable" or "wrap" or "nowrap",
@@ -223,6 +227,8 @@ internal sealed partial class CssCascade
         internal readonly bool Vertical, RightToLeft, TrimTop, TrimBottom;
         internal readonly CssClip? ShapeOutside;
         internal readonly TextWrapStyle Wrap;
+        internal readonly TextTransform Casing;
+        internal readonly bool Ellipsis;
         internal readonly int MaxLines;
         internal readonly float StrokeWidth, TabSize, FontAdjust, InitialLetter;
         internal readonly Color? StrokeColor;
@@ -269,6 +275,14 @@ internal sealed partial class CssCascade
                 _ => TextWrapStyle.Auto
             };
             Integer(Token(Property.ClampLines), out MaxLines);
+            Ellipsis = Token(Property.TextOverflow) == "ellipsis";
+            Casing = Token(Property.TextTransform) switch
+            {
+                "uppercase" => TextTransform.Uppercase,
+                "lowercase" => TextTransform.Lowercase,
+                "capitalize" => TextTransform.Capitalize,
+                _ => TextTransform.None
+            };
             if (Token(Property.TextStroke) is { } stroke) Stroke(stroke, font, out StrokeWidth, out StrokeColor);
             if (Token(Property.IndentFlags) is { } indent)
             {

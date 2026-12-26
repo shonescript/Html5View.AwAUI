@@ -23,10 +23,8 @@ internal sealed partial class LayoutTree
 
     private void InvalidateHostContexts(int id)
     {
-        foreach (var (root, scope) in _scopes)
+        foreach (int host in _hostContexts)
         {
-            if (!scope.UsesHostContext) continue;
-            int host = _dom.ShadowHost(root);
             for (int n = host; n > 0; n = _dom.SelectorParent(n))
             {
                 if (n != id) continue;

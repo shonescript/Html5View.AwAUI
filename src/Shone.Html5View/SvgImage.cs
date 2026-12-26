@@ -86,7 +86,7 @@ internal sealed partial class SvgImage : PageSvg
     };
     private static readonly string[] Attributes =
     [
-        "id", "width", "height", "viewBox", "preserveAspectRatio", "transform", "opacity", "fill", "fill-opacity", "fill-rule",
+        "id", "width", "height", "viewBox", "preserveAspectRatio", "transform", "opacity", "color", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset",
         "x", "y", "rx", "ry", "cx", "cy", "r", "x1", "x2", "y1", "y2", "points", "d",
@@ -244,15 +244,28 @@ internal sealed partial class SvgImage : PageSvg
                     return true;
                 }
             }
-            string xmlTag = XmlName(tag);
-            xml.Append('<').Append(xmlTag);
             var paint = css.VectorPaint(id);
+            string? Attribute(string name) => animated?.GetValueOrDefault((id,name)) ?? paint.Value(name) ?? dom.Attribute(id, name);
+            string? outline = null;
+            if (tag is "polyline" or "polygon" &&
+                Attribute("stroke-linejoin") == "miter" && Attribute("fill") == "none" &&
+                Attribute("stroke") is { } stroke && (stroke == "currentColor" || Color.TryParse(stroke, out _)) &&
+                Attribute("stroke-linecap") is null or "butt" && Attribute("stroke-dasharray") is null or "none" &&
+                Attribute("marker-start") == null && Attribute("marker-mid") == null && Attribute("marker-end") == null)
+                outline = MiterOutline(Attribute("points"), Attribute("stroke-width"), Attribute("stroke-miterlimit"), tag == "polygon");
+            string xmlTag = outline == null ? XmlName(tag) : "path";
+            xml.Append('<').Append(xmlTag);
             foreach (string name in Attributes)
             {
-                var attribute = animated?.GetValueOrDefault((id,name)) ?? paint.Value(name) ?? dom.Attribute(id, name);
+                var attribute = outline == null ? Attribute(name) : name switch
+                {
+                    "points" => null, "d" => outline, "fill" => Attribute("stroke"),
+                    "fill-rule" => "nonzero", "fill-opacity" => Attribute("stroke-opacity") ?? "1",
+                    "stroke" => "none", _ => Attribute(name)
+                };
                 if (id == root && attribute is null or "inherit" or "unset") attribute = inheritedPaint.Value(name);
                 if (attribute == null) continue;
-                if (name is "fill" or "stroke" or "stroke-width" or "stroke-dasharray" or "stroke-dashoffset" or
+                if (name is "color" or "fill" or "stroke" or "stroke-width" or "stroke-dasharray" or "stroke-dashoffset" or "stroke-miterlimit" or
                     "stroke-linecap" or "stroke-linejoin" or "fill-rule" or "fill-opacity" or "stroke-opacity")
                     attribute = css.VectorAttribute(id, attribute);
                 if (attribute is not { } value) continue;
