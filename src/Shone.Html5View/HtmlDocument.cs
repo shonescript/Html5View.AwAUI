@@ -346,6 +346,7 @@ public sealed partial class HtmlDocument : IDisposable
         if (change == DomChange.Attribute && _dom.Tag(id) == "img" && name is "src" or "srcset" or "sizes" or "loading")
             UpdateSource(id);
         if(_dom.HasSvgAnimations && (change==DomChange.Children || _dom.IsSvg(id))) _svgDirty=true;
+        if (name == "loading" && _dom.Tag(id) == "iframe") _embeddedDirty = true;
         if(change==DomChange.Children || name is "src" or "srcdoc" or "sandbox")
         {
             InvalidateFrames(id,name);

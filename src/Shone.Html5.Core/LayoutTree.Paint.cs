@@ -44,6 +44,7 @@ internal sealed partial class LayoutTree
         var viewport = ViewFor(id);
         if (viewport != this) return viewport.Geometry(id);
         Ensure(true);
+        RealizeAncestors(id);
         var bounds = Bounds(id);
         if (bounds != default && Slices(id) is { } slices)
         {

@@ -1068,6 +1068,8 @@ internal sealed partial class PageScript : IDisposable
             'breakBefore','breakAfter','breakInside','insetInline','insetBlock','scrollbarGutter','scrollbarWidth','scrollbarColor',
             'direction','insetInlineStart','insetInlineEnd','insetBlockStart','insetBlockEnd',
             'scrollSnapType','scrollSnapAlign','scrollBehavior','scrollMargin','scrollPadding','overscrollBehavior',
+            'scrollMarginTop','scrollMarginRight','scrollMarginBottom','scrollMarginLeft',
+            'scrollPaddingTop','scrollPaddingRight','scrollPaddingBottom','scrollPaddingLeft',
             'contentVisibility','contain','containIntrinsicSize','anchorName','positionAnchor','positionArea','fieldSizing',
             'marginTrim','zoom','appearance','willChange','touchAction','viewTransitionName','readingFlow','perspective',
             'transformStyle','backfaceVisibility','transitionBehavior','animationTimeline','animationRange','animationComposition',

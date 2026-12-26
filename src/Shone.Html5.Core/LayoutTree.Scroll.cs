@@ -22,11 +22,7 @@ internal sealed partial class LayoutTree
     private float ScrollExtent(int id)
     {
         ref var b = ref _boxes[id];
-        if (b.DeferredExtent > 0 && b.Flow == null)
-        {
-            BuildRows(id, Math.Max(0, b.Local.Width - b.Style.PaddingLeft - b.Style.PaddingRight), b.Local.Height);
-            _realized.Add(id);
-        }
+        if (b.DeferredExtent > 0 && b.Flow == null) RealizeContent(id);
         return MeasuredScrollExtent(b);
     }
 
@@ -41,6 +37,7 @@ internal sealed partial class LayoutTree
     {
         Ensure(true);
         if (!InViewportTree(id)) return 0;
+        RealizeAncestors(id);
         if (id == _html) return metric switch
         {
             0 => ScrollY, 1 => _viewport.Height, 3 => ScrollX, 4 => _viewport.Width,
@@ -71,6 +68,7 @@ internal sealed partial class LayoutTree
     private bool HasBox(int id)
     {
         if (!InViewportTree(id)) return false;
+        RealizeAncestors(id);
         for (int n = id; n > 0 && n != _documentRoot; n = _dom.FlatParent(n))
             if (_boxes[n].Style.Display == BoxDisplay.None) return false;
         return true;
@@ -195,7 +193,7 @@ internal sealed partial class LayoutTree
     private Rect SnapPort(int id)
     {
         var port = id == _html ? Screen : ScrollPort(id);
-        var inset = _boxes[id].Style.Options?.Sides("scroll-padding") ?? default;
+        var inset = _boxes[id].Style.Options?.Sides("scroll-padding", port.Width, port.Height) ?? default;
         return new Rect(port.Left + inset.Left, port.Top + inset.Top,
             Math.Max(0, port.Width - inset.Left - inset.Right), Math.Max(0, port.Height - inset.Top - inset.Bottom));
     }
@@ -274,6 +272,7 @@ internal sealed partial class LayoutTree
         Ensure(true);
         List<(int, float, float)> offsets = [];
         if (id <= 0 || !HasBox(id)) return offsets;
+        RealizeAncestors(id);
         var target = SnapArea(id);
         if (target == default) return offsets;
         int budget = 256;

@@ -10,6 +10,10 @@ internal sealed partial class CssCascade
         "scrollbar-color" => Property.ScrollbarColor, "scroll-snap-type" => Property.SnapType,
         "scroll-snap-align" => Property.SnapAlign, "scroll-behavior" => Property.ScrollBehavior,
         "scroll-margin" => Property.ScrollMargin, "scroll-padding" => Property.ScrollPadding,
+        "scroll-margin-top" => Property.ScrollMarginTop, "scroll-margin-right" => Property.ScrollMarginRight,
+        "scroll-margin-bottom" => Property.ScrollMarginBottom, "scroll-margin-left" => Property.ScrollMarginLeft,
+        "scroll-padding-top" => Property.ScrollPaddingTop, "scroll-padding-right" => Property.ScrollPaddingRight,
+        "scroll-padding-bottom" => Property.ScrollPaddingBottom, "scroll-padding-left" => Property.ScrollPaddingLeft,
         "overscroll-behavior" => Property.Overscroll, "content-visibility" => Property.ContentVisibility,
         "contain" => Property.Contain, "contain-intrinsic-size" => Property.IntrinsicSize,
         "anchor-name" => Property.AnchorName, "position-anchor" => Property.PositionAnchor,
@@ -55,6 +59,16 @@ internal sealed partial class CssCascade
             return true;
         }
         if (text.IsEmpty || text.Length > 512) return true;
+        if (key is Property.ScrollMargin or Property.ScrollPadding)
+        {
+            if (text is not ("inherit" or "initial" or "unset") && !BoxLengths(text, key, 16, out _)) return true;
+            var parts = text.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length is 0 or > 4) return true;
+            var sides = key == Property.ScrollMargin ? MarginSides : PaddingSides;
+            for (int i = 0; i < 4; ++i)
+                ParseLayoutDeclaration(sides[i], parts[i < parts.Length ? i : i == 3 && parts.Length > 1 ? 1 : 0],
+                    rank, block, owner);
+        }
         if (text is "inherit" or "initial" or "unset")
         {
             Put(block, key, rank, new() { Unit = text is "inherit" || text is "unset" && key >= Property.ScrollbarColor
@@ -72,6 +86,9 @@ internal sealed partial class CssCascade
             Property.SnapType => text is "none" || a is "x" or "y" or "block" or "inline" or "both" && b is "" or "mandatory" or "proximity",
             Property.SnapAlign => a is "none" or "start" or "center" or "end" && b is "" or "none" or "start" or "center" or "end",
             Property.ScrollBehavior => text is "auto" or "smooth",
+            >= Property.ScrollMarginTop and <= Property.ScrollMarginLeft => !text.EndsWith("%") && TextLength(text, 16, out _),
+            >= Property.ScrollPaddingTop and <= Property.ScrollPaddingLeft =>
+                text is "auto" || TextLength(text, 16, out float insetSize) && insetSize >= 0,
             Property.ScrollMargin or Property.ScrollPadding or Property.IntrinsicSize =>
                 BoxLengths(text, key, 16, out _),
             Property.Overscroll => a is "auto" or "contain" or "none" && b is "" or "auto" or "contain" or "none",
@@ -232,6 +249,9 @@ internal sealed partial class CssCascade
         return parts is "top" or "bottom" or "left" or "right" or "center" or "start" or "end" or "inside" or "outside";
     }
 
+    private static readonly string[] MarginSides = ["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"];
+    private static readonly string[] PaddingSides = ["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"];
+
     private static bool BoxLengths(ReadOnlySpan<char> text, Property key, float em, out (float Top,float Right,float Bottom,float Left) result)
     {
         result = default;
@@ -241,6 +261,7 @@ internal sealed partial class CssCascade
         {
             var token = text[range];
             if (token.IsEmpty) continue;
+            if (key != Property.ScrollPadding && token.EndsWith("%")) return false;
             if (n >= (key == Property.IntrinsicSize ? 2 : 4)) return false;
             if (token is "auto" && key == Property.ScrollPadding || token is "none" && key == Property.IntrinsicSize)
                 pixels[n++] = 0;
@@ -284,8 +305,20 @@ internal sealed partial class CssCascade
             var token = part == 0 ? text[..split] : text[split..].Trim();
             return TryColor(token, out var ink) ? ink : null;
         }
-        internal (float Top,float Right,float Bottom,float Left) Sides(string name) =>
-            Get(name) is { } raw && BoxLengths(raw, LayoutKey(name), _em, out var values) ? values : default;
+        internal (float Top,float Right,float Bottom,float Left) Sides(string name, float width = 0, float height = 0)
+        {
+            if (name is not ("scroll-margin" or "scroll-padding"))
+                return Get(name) is { } raw && BoxLengths(raw, LayoutKey(name), _em, out var values) ? values : default;
+            var sides = name == "scroll-margin" ? MarginSides : PaddingSides;
+            return (Side(0, height), Side(1, width), Side(2, height), Side(3, width));
+
+            float Side(int index, float basis)
+            {
+                if (Get(sides[index]) is not { } text || text == "auto") return 0;
+                if (text.EndsWith('%') && Number(text.AsSpan()[..^1], out float percent)) return basis * percent / 100;
+                return TextLength(text, _em, out float length) ? length : 0;
+            }
+        }
 
         public bool Equals(LayoutOptions? other) => other != null && _em == other._em && _tokens.AsSpan().SequenceEqual(other._tokens);
         public override bool Equals(object? obj) => obj is LayoutOptions other && Equals(other);

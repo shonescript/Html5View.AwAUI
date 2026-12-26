@@ -540,6 +540,7 @@ internal sealed partial class PageScript
             }
           }
           function sendForm(form,button){
+            if(host.environment('sandbox-forms')==='true')return;
             const method=(button?.getAttribute('formmethod')??form.method).toUpperCase()||'GET';
             if(method==='DIALOG'){form.closest('dialog')?.close(button?.value);return}
             if(method!=='GET'&&method!=='POST')return;

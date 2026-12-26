@@ -19,6 +19,8 @@ public sealed partial class HtmlDocument
     };
     private TextEngine? _embeddedText;
     private bool _embeddedDirty = true;
+    private readonly HashSet<int> _lazyFrames = [];
+    private bool _sandboxForms;
     private int _depth;
     private readonly int _frameRoot;
     private readonly HtmlDocument? _frameParent;
@@ -198,6 +200,7 @@ public sealed partial class HtmlDocument
                     frame.Child=ChildDocument(html,id,trusted&&_trusted);
                     frame.Child.Address=token.Address;
                     configure?.Invoke(frame.Child);
+                    ApplyFrameRestrictions(frame.Child, id);
                 }
                 catch(InvalidOperationException)
                 {
@@ -234,11 +237,37 @@ public sealed partial class HtmlDocument
         }
         child._depth=_depth+1;
         child._budget=_budget;
+        ApplyFrameRestrictions(child, id);
         child.Attach(
             () => { Tree.ChangedPixels(id); Request(); },
             _ => RequestTask(_script?.NextTaskDue),
             _clock);
         return child;
+    }
+
+    private void ApplyFrameRestrictions(HtmlDocument child, int id)
+    {
+        child._sandboxForms |= _sandboxForms;
+        if (_dom.Attribute(id, "sandbox") is not { } sandbox) return;
+        var tokens = sandbox.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        bool Allows(string name) => tokens.Contains(name, StringComparer.OrdinalIgnoreCase);
+        child._scriptsDisabled |= !Allows("allow-scripts");
+        child._sandboxForms |= !Allows("allow-forms");
+        if (!Allows("allow-same-origin"))
+        {
+            child._cookiesEnabled = false;
+            child._allowCrossOriginRequests = false;
+        }
+        if (!Allows("allow-top-navigation") && !Allows("allow-top-navigation-by-user-activation"))
+            child._allowNavigation = false;
+    }
+
+    private bool NearFrame(int id)
+    {
+        var rect = Tree.Geometry(id);
+        var viewport = Tree.Viewport;
+        return !rect.IsEmpty && rect.Intersects(new Rect(-viewport.Width, -viewport.Height,
+            viewport.Width * 3, viewport.Height * 3));
     }
     private bool CurrentFrame(int id,Frame frame) => !frame.Invalid&&_dom.ComposedConnected(id)&&
         _dom.Attribute(id,"srcdoc")==frame.Inline&&_dom.Attribute(id,"src")==frame.Source;
@@ -274,15 +303,26 @@ public sealed partial class HtmlDocument
         _embeddedText=text;
         _channels?.UpdatePresentation(Tree);
         if(_depth>=4||!_dom.HasFrames)return;
+        if (!_embeddedDirty && _lazyFrames.Count > 0 && (_budget?.Count ?? 0) < 16)
+            foreach (int pending in _lazyFrames)
+                if (NearFrame(pending)) { _embeddedDirty = true; break; }
         if(_embeddedDirty)
         {
             _embeddedDirty=false;
+            _lazyFrames.Clear();
             foreach(var (id,frame) in _children)
                 if(!CurrentFrame(id,frame)) { RemoveFrame(id,frame);Tree.ChangedPixels(id); }
             _budget??=new();
             for(int id=1;id<_dom.Count&&_budget.Count<16;id++)
             {
                 if(_dom.Tag(id)!="iframe"||_dom.IsSvg(id)||!_dom.ComposedConnected(id)||_children.ContainsKey(id))continue;
+                if (_trusted && !_scriptsDisabled && _lazyFrames.Count < 256 &&
+                    string.Equals(_dom.Attribute(id,"loading"), "lazy", StringComparison.OrdinalIgnoreCase) &&
+                    !_dom.IsBlankFrame(id) && !NearFrame(id))
+                {
+                    _lazyFrames.Add(id);
+                    continue;
+                }
                 var frame=new Frame(_dom.Attribute(id,"src"),_dom.Attribute(id,"srcdoc"));
                 _children.Add(id,frame);
                 _budget.Count++;
@@ -388,6 +428,7 @@ public sealed partial class HtmlDocument
     }
     private void ReleaseEmbedded()
     {
+        _lazyFrames.Clear();
         foreach(var (id,frame) in _children)RemoveFrame(id,frame);
         if (_frameRoot == 0) _dom.RetireAllFrames();
         _embeddedDirty=true;

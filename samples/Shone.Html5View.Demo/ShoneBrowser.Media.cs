@@ -7,6 +7,11 @@ namespace Shone.Html5;
 
 public sealed partial class ShoneBrowser
 {
+    /// <summary>Opt in only for trusted media endpoints whose complete redirect and
+    /// streaming policy can be delegated to Media Foundation. Other HTTP assets
+    /// use this browser's bounded download and its own redirect policy.</summary>
+    public Func<Uri, bool>? UseNativeMediaStreaming { get; init; }
+
     partial void ConfigureMedia(HtmlDocument document)
     {
         if (!OperatingSystem.IsWindows() || Root?.Host is not { } host || host.Dispatcher is not { } dispatcher) return;
@@ -14,7 +19,8 @@ public sealed partial class ShoneBrowser
         {
             if (!ReferenceEquals(document, Document) || !Uri.TryCreate(document.Address, session.Source, out var url) ||
                 url.Scheme is not ("http" or "https") || url.UserInfo.Length != 0) return null;
-            return new BrowserPlayer(session, _http, url, host.Window, action => dispatcher.Post(action),
+            return new BrowserPlayer(session, _http, url, UseNativeMediaStreaming?.Invoke(url) == true,
+                host.Window, action => dispatcher.Post(action),
                 () => (View?.ViewportBounds ?? default, document.Zoom)) { WindowOwner = host.TopLevel };
         }, BrowserPlayer.Supports);
     }
@@ -63,11 +69,12 @@ public sealed partial class ShoneBrowser
             return true;
         }
 
-        public BrowserPlayer(HtmlMediaSession session, HttpClient http, Uri url, WindowImpl window,
+        public BrowserPlayer(HtmlMediaSession session, HttpClient http, Uri url, bool stream, WindowImpl window,
             Action<Action> post, Func<(Rect, float)> viewport)
         {
             (_session, _window, _post, _viewport) = (session, window, post, viewport);
-            _ = FetchAsync(http, url, _stop.Token);
+            if (stream) Post(() => Open(MediaSource.FromUri(url)));
+            else _ = FetchAsync(http, url, _stop.Token);
         }
 
         private async Task FetchAsync(HttpClient http, Uri url, CancellationToken ct)
@@ -95,7 +102,12 @@ public sealed partial class ShoneBrowser
                     if (response.Content.Headers.ContentLength > limit) break;
                     var bytes = await ReadBoundedAsync(response.Content, limit, timeout.Token,
                         fraction => Post(() => _session.Progress(fraction))).ConfigureAwait(false);
-                    if (!ct.IsCancellationRequested) _post(() => Open(bytes, type));
+                    if (!ct.IsCancellationRequested) Post(() =>
+                    {
+                        _session.Progress(1);
+                        using var input = new MemoryStream(bytes, writable: false);
+                        Open(MediaSource.FromStream(input, type));
+                    });
                     return;
                 }
                 throw new InvalidDataException("Unavailable media type, redirect or size.");
@@ -104,12 +116,11 @@ public sealed partial class ShoneBrowser
             catch (Exception) when (ct.IsCancellationRequested) { }
         }
 
-        private void Open(byte[] bytes, string type)
+        private void Open(MediaSource source)
         {
             if (_disposed) return;
             try
             {
-                _session.Progress(1);
                 // Win32 creates the native child synchronously on the owning STA.
                 _player = new Win32MediaBackend().CreatePlayerAsync(_session.IsVideo ? MediaKind.Video : MediaKind.Audio,
                     _window, new MediaCreationOptions(), this, _stop.Token).GetAwaiter().GetResult();
@@ -119,8 +130,7 @@ public sealed partial class ShoneBrowser
                     _slot = manager.Attach(_player.NativeHandle);
                     SetPresentation(_bounds, _clip, _controls);
                 }
-                using var input = new MemoryStream(bytes, writable: false);
-                _player.Open(MediaSource.FromStream(input, type));
+                _player.Open(source);
             }
             catch (Exception) { _session.Fail(); Dispose(); }
         }

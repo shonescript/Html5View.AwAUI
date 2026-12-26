@@ -33,24 +33,79 @@ internal sealed partial class PageScript
             get offsetLeft(){return 0}
             get offsetTop(){return 0}
           }
+          class ScreenDetailed extends EventTarget {
+            constructor(info){
+              super();
+              for(const [key,value] of Object.entries(info))
+                if(key!=='current')Object.defineProperty(this,key,{value,enumerable:true});
+            }
+          }
           class ScreenDetails extends EventTarget {
-            get currentScreen(){return display}
-            get screens(){return Object.freeze([display])}
+            get currentScreen(){refreshMonitors();return activeMonitor}
+            get screens(){refreshMonitors();return monitorList}
+            addEventListener(type,fn,options){
+              super.addEventListener(type,fn,options);
+              if(this===screenDetails)watchMonitors();
+            }
           }
           const screenDetails=new ScreenDetails(),viewportAPI=new VisualViewport();
+          for(const type of ['screenschange','currentscreenchange']){
+            const handler=Object.getOwnPropertyDescriptor(EventTarget.prototype,'on'+type);
+            Object.defineProperty(ScreenDetails.prototype,'on'+type,{
+              configurable:true,enumerable:true,get:handler.get,
+              set(fn){handler.set.call(this,fn);if(this===screenDetails)watchMonitors()}
+            });
+          }
+          let monitorList=Object.freeze([]),activeMonitor=null,monitorJSON='',watchingMonitors=0;
+          function watchMonitors(){
+            if(watchingMonitors||!monitorJSON||!listeners.get(screenDetails)?.some(r=>
+              !r.removed&&(r.type==='screenschange'||r.type==='currentscreenchange')))return;
+            watchingMonitors=timer(host.internalTask,()=>{
+              watchingMonitors=0;refreshMonitors();watchMonitors();
+            },750,[]);
+          }
+          function refreshMonitors(request=false){
+            if(!monitorJSON&&!request)return false;
+            const raw=host.environment('display:monitors');
+            if(!raw){monitorJSON='';activeMonitor=null;monitorList=Object.freeze([]);return false}
+            if(raw===monitorJSON)return true;
+            const records=JSON.parse(raw),previous=activeMonitor,initial=!monitorJSON;
+            monitorJSON=raw;
+            const next=records.map((item,index)=>{
+              const old=monitorList[index];
+              return old&&Object.keys(item).every(k=>k==='current'||old[k]===item[k])?old:new ScreenDetailed(item);
+            });
+            const changed=next.length!==monitorList.length||next.some((s,i)=>s!==monitorList[i]);
+            monitorList=Object.freeze(next);
+            activeMonitor=next[records.findIndex(s=>s.current)]??next.find(s=>s.isPrimary)??next[0];
+            if(!initial&&changed)screenDetails.dispatchEvent(new Event('screenschange'));
+            if(!initial&&previous!==activeMonitor)screenDetails.dispatchEvent(new Event('currentscreenchange'));
+            return true;
+          }
+          Object.defineProperties(display,{
+            width:{get(){return activeMonitor?.width??+host.environment('width')}},
+            height:{get(){return activeMonitor?.height??+host.environment('height')}},
+            availWidth:{get(){return activeMonitor?.availWidth??this.width}},
+            availHeight:{get(){return activeMonitor?.availHeight??this.height}},
+            availTop:{get(){return activeMonitor?.availTop??0}},
+            availLeft:{get(){return activeMonitor?.availLeft??0}},
+            isExtended:{get(){return monitorList.length>1}}
+          });
           let screenWidth=display.width,screenHeight=display.height;
           function updateVisualViewport(type){
             viewportAPI.dispatchEvent(new Event(type));
+            if(type==='resize')refreshMonitors();
             if(type==='resize'&&(screenWidth!==display.width||screenHeight!==display.height)){
               const flipped=(screenWidth>=screenHeight)!==(display.width>=display.height);
               screenWidth=display.width;screenHeight=display.height;
               if(flipped)display.orientation.dispatchEvent(new Event('change'));
-              screenDetails.dispatchEvent(new Event('currentscreenchange'));
             }
           }
           Object.defineProperty(globalThis,'crossOriginIsolated',{value:false,configurable:true});
-          Object.assign(globalThis,{VisualViewport,ScreenDetails,visualViewport:viewportAPI,async getScreenDetails(){
-            if(!globalThis.isSecureContext)throw new DOMException('Secure context required','NotAllowedError');
+          Object.assign(globalThis,{VisualViewport,ScreenDetails,ScreenDetailed,visualViewport:viewportAPI,async getScreenDetails(){
+            if(await requestDisplay('allow-monitors')!=='granted'||!refreshMonitors(true))
+              throw new DOMException('Screen access denied','NotAllowedError');
+            watchMonitors();
             return screenDetails;
           }});
           const reports=[],reportObservers=new Set();

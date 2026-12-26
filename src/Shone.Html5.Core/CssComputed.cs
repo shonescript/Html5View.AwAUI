@@ -242,7 +242,8 @@ internal sealed partial class CssCascade
             height = new(width.Value / ratio, SizeUnit.Pixels);
         var overflowX = (OverflowMode)Scalar(values, Property.ClipX, 0, (int)parent.OverflowX);
         var overflowY = (OverflowMode)Scalar(values, Property.Clip, 0, (int)parent.OverflowY);
-        if (containment is "strict" or "content" || containment?.Contains("paint", StringComparison.Ordinal) == true)
+        if (containment is "strict" or "content" || containment?.Contains("paint", StringComparison.Ordinal) == true ||
+            options?.Get("content-visibility") is "hidden" or "auto")
         {
             if (overflowX == OverflowMode.Visible) overflowX = OverflowMode.Clip;
             if (overflowY == OverflowMode.Visible) overflowY = OverflowMode.Clip;

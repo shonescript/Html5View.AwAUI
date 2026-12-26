@@ -10,6 +10,7 @@ public sealed partial class ShoneBrowser
     {
         if (HostWindow is not { } window || Root?.Host?.Dispatcher is not { } dispatcher) return;
         ConfigureInputPickers(document, window, dispatcher);
+        ConfigureDisplayDevices(document, window, dispatcher);
         document.SetDocumentWindowHandler((child, size, closed) =>
         {
             if (!IsMounted || window.IsClosed || !ReferenceEquals(document, Document)) return null;

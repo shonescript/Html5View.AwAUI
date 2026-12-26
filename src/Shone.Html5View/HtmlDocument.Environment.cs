@@ -306,6 +306,7 @@ public sealed partial class HtmlDocument
             "cores" => Math.Max(1, Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture),
             "cookie" => _cookiesEnabled ? _cookie : "",
             "cookies" => _cookiesEnabled ? "true" : "false",
+            "sandbox-forms" => _sandboxForms ? "true" : "",
             "referrer" => _referrer,
             "width" => (_screen.Width > 0 ? _screen.Width : _layout?.Viewport.Width ?? 0).ToString(CultureInfo.InvariantCulture),
             "height" => (_screen.Height > 0 ? _screen.Height : _layout?.Viewport.Height ?? 0).ToString(CultureInfo.InvariantCulture),

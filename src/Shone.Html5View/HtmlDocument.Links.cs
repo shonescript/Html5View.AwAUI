@@ -71,6 +71,8 @@ public sealed partial class HtmlDocument
         next._allowNavigation = _allowNavigation;
         next._allowStyleResources = _allowStyleResources;
         next._allowCrossOriginRequests = _allowCrossOriginRequests;
+        next._allowExternalFrames = _allowExternalFrames;
+        next._sandboxForms = _sandboxForms;
         next.Address = pending.Address;
         next.UserAgent = UserAgent;
         next.AvailableScreen = AvailableScreen;

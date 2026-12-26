@@ -65,12 +65,45 @@ internal sealed partial class PageScript
             const old=fullElement;display.orientation.unlock();restoreFullscreenStyle();fullElement=null;
             fullscreenEvent(old,'fullscreenchange');
           };
+          let displayPending=false;
+          async function requestDisplay(command,signal){
+            if(!globalThis.isSecureContext||!trustedActivation)throw new DOMException('User activation required','NotAllowedError');
+            if(displayPending)throw new DOMException('Display request already in progress','InvalidStateError');
+            if(signal?.aborted)throw signal.reason;
+            if(signal?.actions.size>=16384)throw new RangeError('Signal listener limit exceeded');
+            trustedActivation=false;
+            displayPending=true;
+            try{
+              const id=host.environment('display:'+command);
+              if(!id.startsWith('pending-'))return id;
+              return await new Promise((resolve,reject)=>{
+                let handle=0;
+                function clear(){
+                  signal?.actions.delete(cancel);
+                  if(handle)host.clearInternalTask(handle);
+                }
+                function cancel(){
+                  clear();host.environment('display:cancel-'+id);
+                  reject(signal?.reason??new DOMException('Request canceled','AbortError'));
+                }
+                function poll(){
+                  handle=0;
+                  try{
+                    const value=host.environment('display:poll-'+id);
+                    if(value!==id){clear();resolve(value);return}
+                    handle=timer(host.internalTask,poll,50,[]);
+                  }catch(error){clear();host.environment('display:cancel-'+id);reject(error)}
+                }
+                signal?.actions.add(cancel);
+                poll();
+              });
+            }finally{displayPending=false}
+          }
           class EyeDropper {
             async open(options={}){
-              if(!trustedActivation)throw new DOMException('User activation required','NotAllowedError');
-              if(options?.signal!=null&&!signals.has(options.signal))throw new TypeError('Expected AbortSignal');
-              if(options.signal?.aborted)throw options.signal.reason;
-              const sRGBHex=host.environment('display:pick');
+              const signal=options?.signal;
+              if(signal!=null&&!signals.has(signal))throw new TypeError('Expected AbortSignal');
+              const sRGBHex=await requestDisplay('pick',signals.get(signal));
               if(!sRGBHex)throw new DOMException('Color selection canceled','AbortError');
               return {sRGBHex};
             }

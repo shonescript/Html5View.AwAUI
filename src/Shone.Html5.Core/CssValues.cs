@@ -37,6 +37,8 @@ internal sealed partial class CssCascade
         FontOptical, FontNumeric, FontFeatures, FontSynthesis, FontAdjust, FontPalette, Tabs, ImageRendering,
         PaintOrder, WritingMode, TextOrientation, FilterSpace,
         ScrollbarGutter, ScrollbarWidth, SnapType, SnapAlign, ScrollBehavior, ScrollMargin, ScrollPadding,
+        ScrollMarginTop, ScrollMarginRight, ScrollMarginBottom, ScrollMarginLeft,
+        ScrollPaddingTop, ScrollPaddingRight, ScrollPaddingBottom, ScrollPaddingLeft,
         Overscroll, ContentVisibility, Contain, IntrinsicSize, AnchorName, PositionAnchor, PositionArea,
         AnchorTop, AnchorRight, AnchorBottom, AnchorLeft,
         FieldSizing, MarginTrim, Zoom, Appearance, WillChange, TouchAction, ViewName, ReadingFlow, Perspective,

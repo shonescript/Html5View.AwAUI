@@ -1062,7 +1062,16 @@ internal sealed partial class LayoutTree
         // A definite-height block with exactly one text node has no element descendants
         // whose geometry depends on shaping. Account for potential overflow even when offscreen.
         bool hasContent = !replaced && (leaf >= 0 || HasFlowPseudo(id));
-        if (hasContent && exclusions != null)
+        if (hasContent && !_forceEager && height.HasValue && exclusions == null &&
+            s.Options?.Get("content-visibility") == "auto" && s.Display is BoxDisplay.Block or BoxDisplay.FlowRoot)
+        {
+            // A definite block size lets the outer flow reserve the exact space.
+            // Materialize the contents on approach or when a descendant needs geometry.
+            _hasDeferred = _hasDeferredSubtrees = _refreshVisible = true;
+            box.Flow = null;
+            box.DeferredExtent = Math.Max(1, childHeight + py);
+        }
+        else if (hasContent && exclusions != null)
         {
             // Keep edges in the formatting root's coordinates. Ordinary blocks
             // only change the line interval while their children are measured.
@@ -1098,9 +1107,34 @@ internal sealed partial class LayoutTree
         box.Local = new Rect(left, s.MarginTop, inner + px, height.HasValue ? h + py : UsedBlockHeight(box, h));
     }
 
-    private bool _forceEager;
+    private bool _forceEager, _hasDeferredSubtrees;
     private readonly HashSet<int> _realized = [];
     private readonly List<int> _evicted = [];
+
+    private void RealizeAncestors(int id)
+    {
+        if (!_hasDeferredSubtrees || id <= 0 || (uint)id >= _boxes.Length || !InViewportTree(id)) return;
+        List<int>? skipped = null;
+        for (int n = _dom.FlatParent(id); n > 0 && n != _documentRoot; n = _dom.FlatParent(n))
+        {
+            ref readonly var b = ref _boxes[n];
+            if (b.Style.Display == BoxDisplay.None) return;
+            if (b.DeferredExtent > 0 && b.Flow == null && b.Style.Options?.Get("content-visibility") == "auto")
+                (skipped ??= []).Add(n);
+        }
+        if (skipped == null) return;
+        for (int i = skipped.Count - 1; i >= 0; --i) RealizeContent(skipped[i]);
+    }
+
+    private void RealizeContent(int id)
+    {
+        ref var box = ref _boxes[id];
+        if (box.Flow != null || box.DeferredExtent <= 0) return;
+        var s = box.Style;
+        BuildRows(id, Math.Max(0, box.Local.Width - s.PaddingLeft - s.PaddingRight),
+            Math.Max(0, box.Local.Height - s.PaddingTop - s.PaddingBottom));
+        _realized.Add(id);
+    }
 
     private void RevealViewport()
     {
@@ -1160,10 +1194,8 @@ internal sealed partial class LayoutTree
         if (box.DeferredExtent > 0)
         {
             if (y > clip.Bottom + s.FontSize || y + Math.Max(box.Local.Height, box.DeferredExtent) < clip.Top) return;
-            if (box.Flow != null) return;
-            BuildRows(id, Math.Max(0, box.Local.Width - s.PaddingLeft - s.PaddingRight), box.Local.Height);
-            _realized.Add(id);
-            return;
+            RealizeContent(id);
+            if (s.Options?.Get("content-visibility") != "auto") return;
         }
         if (box.Flow is not { } flow) return;
         y += s.PaddingTop + flow.ContentOffset - ScrollOffset(id);

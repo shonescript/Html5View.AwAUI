@@ -106,6 +106,7 @@ internal sealed partial class LayoutTree
         Ensure(true);
         if (id >= _boxes.Length || !InViewportTree(id))
             return CssCascade.GetProperty(_dom.Attribute(id, "style"), name) ?? "";
+        if (name is "width" or "height" or "transform") RealizeAncestors(id);
         ref readonly var box = ref _boxes[id];
         var s = box.Style;
         string? content = null;
@@ -328,6 +329,7 @@ internal sealed partial class LayoutTree
         Ensure(true);
         if (id >= _boxes.Length || !InViewportTree(id) || _boxes[id].Style.Display == BoxDisplay.None)
             return kind == 0 ? -1 : 0;
+        RealizeAncestors(id);
         var edge = _boxes[id].Style.Flow?.Edges;
         if (kind >= 3) return (int)MathF.Round((kind == 3 ? edge?.Left : edge?.Top) ?? 0);
         int parent = -1;
