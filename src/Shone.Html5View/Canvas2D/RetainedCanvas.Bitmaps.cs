@@ -118,7 +118,11 @@ internal sealed partial class RetainedCanvas
                     using var low = LowBitDepthPng.Decode(bytes, w, h, MaxPixelsPerCall);
                     return low == null ? null : new(low.Size, low.ToRgbaUnpremultiplied());
                 }
-                if (format == ImageFormat.Unknown) return ExtendedRaster.DecodeFrame(bytes, actual, MaxPixelsPerCall);
+
+#if UseSimdCodecs
+                if (format == ImageFormat.Unknown) return SimdCodecsRaster.DecodeFrame(bytes, actual, MaxPixelsPerCall);
+#endif
+
                 using var still = ImageDecoder.Decode(bytes, MaxPixelsPerCall);
                 return new(still.Size, still.ToRgbaUnpremultiplied());
             }

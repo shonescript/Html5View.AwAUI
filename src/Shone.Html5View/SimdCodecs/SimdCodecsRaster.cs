@@ -11,7 +11,7 @@ namespace Shone.Html5;
 
 // Only formats outside AwAUI's built-in decoders reach this path. A document
 // image uses the first page of a TIFF, never a stack of full-size rasters.
-internal static class ExtendedRaster
+internal static class SimdCodecsRaster
 {
     private static readonly DecodeOptions Options = new() { ApplyOrientation = true };
 

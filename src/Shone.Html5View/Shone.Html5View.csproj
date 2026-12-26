@@ -1,27 +1,30 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <IsAotCompatible>true</IsAotCompatible>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="../Shone.Html5.Core/Shone.Html5.Core.csproj" />
-    <PackageReference Include="AwAUI.UI" Version="$(AwAUIVersion)" />
-    <PackageReference Include="Sdcb.SimdCodecs.Jpeg2000" Version="$(SimdCodecsVersion)" />
-    <PackageReference Include="Sdcb.SimdCodecs.Pnm" Version="$(SimdCodecsVersion)" />
-    <PackageReference Include="Sdcb.SimdCodecs.Qoi" Version="$(SimdCodecsVersion)" />
-    <PackageReference Include="Sdcb.SimdCodecs.Tiff" Version="$(SimdCodecsVersion)" />
-    <None Update="SimdCodecs.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <InternalsVisibleTo Include="Shone.Html5.Checks" />
-    <InternalsVisibleTo Include="Shone.Html5.GpuProbe" />
-    <InternalsVisibleTo Include="Shone.Html5View.Demo" />
-    <InternalsVisibleTo Include="Shone.Html5View.Win" />
-    <InternalsVisibleTo Include="Shone.Html5View.AwAUI.Tests" />
-    <InternalsVisibleTo Include="Shone.Html5View.Tests" />
-    <InternalsVisibleTo Include="Shone.Html5View.HtmlDiff" />
-    <InternalsVisibleTo Include="Shone.Html5View.SiteCompare" />
-    <None Update="Canvas2D/LICENSE" TargetPath="AwAUI.Canvas2D.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="../../external/Jaunt.X/LICENSE" TargetPath="Jaunt.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-  </ItemGroup>
-  <ItemGroup>
-    <Folder Include="SimdCodecs\" />
-  </ItemGroup>
+	<PropertyGroup>
+		<IsAotCompatible>true</IsAotCompatible>
+	</PropertyGroup>
+	<ItemGroup>
+	  <Compile Remove="SimdCodecs\**" />
+	  <EmbeddedResource Remove="SimdCodecs\**" />
+	  <None Remove="SimdCodecs\**" />
+	</ItemGroup>
+	<ItemGroup>
+		<ProjectReference Include="../Shone.Html5.Core/Shone.Html5.Core.csproj" />
+		<PackageReference Include="AwAUI.UI" Version="$(AwAUIVersion)" />
+		<InternalsVisibleTo Include="Shone.Html5.Checks" />
+		<InternalsVisibleTo Include="Shone.Html5.GpuProbe" />
+		<InternalsVisibleTo Include="Shone.Html5View.Demo" />
+		<InternalsVisibleTo Include="Shone.Html5View.Win" />
+		<InternalsVisibleTo Include="Shone.Html5View.AwAUI.Tests" />
+		<InternalsVisibleTo Include="Shone.Html5View.Tests" />
+		<InternalsVisibleTo Include="Shone.Html5View.HtmlDiff" />
+		<InternalsVisibleTo Include="Shone.Html5View.SiteCompare" />
+		<None Update="Canvas2D/LICENSE" TargetPath="AwAUI.Canvas2D.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+		<None Include="../../external/Jaunt.X/LICENSE" TargetPath="Jaunt.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+		
+		<!--<PackageReference Include="Sdcb.SimdCodecs.Jpeg2000" Version="2.1.0" />
+		<PackageReference Include="Sdcb.SimdCodecs.Pnm" Version="2.1.0" />
+		<PackageReference Include="Sdcb.SimdCodecs.Qoi" Version="2.1.0" />
+		<PackageReference Include="Sdcb.SimdCodecs.Tiff" Version="2.1.0" />
+		<None Update="SimdCodecs\SimdCodecs.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />-->
+	</ItemGroup>
 </Project>
