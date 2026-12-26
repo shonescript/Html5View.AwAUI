@@ -100,11 +100,22 @@ internal sealed partial class PageScript
             else canvas.FillRect(id, x, y, w, h);
             return default;
         }
+        JsValue lastImage = default;
+        (int Id, bool Canvas) lastSource = default;
         engine.SetFunction("__page_image", (ref JsCallContext c) =>
         {
             int id = Id(ref c);
-            if (c.ArgumentCount is not (3 or 5 or >= 9) || !images.TryGetValue(c[0], out var source))
+            var source = lastSource;
+            if (c.ArgumentCount is not (3 or 5 or >= 9))
                 throw c.TypeError("Expected an image or canvas and 2, 4 or 8 coordinates.");
+            var input = c[0];
+            if (!input.IsObject || input != lastImage)
+            {
+                if (!images.TryGetValue(input, out source))
+                    throw c.TypeError("Expected an image or canvas and 2, 4 or 8 coordinates.");
+                // Only DOM identities persist. ImageBitmap.close removes negative handles.
+                if (source.Id >= 0) (lastImage, lastSource) = (input, source);
+            }
             Span<float> args = stackalloc float[8];
             int count = Math.Min(c.ArgumentCount - 1, args.Length);
             for (int i = 0; i < count; i++)

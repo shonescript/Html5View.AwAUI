@@ -5,7 +5,7 @@ using AwAUI.Text;
 
 namespace Shone.Html5;
 
-// Page-thread writer. Only Finish() snapshots escape into the host's frame lists.
+// Page-thread writer. Only immutable snapshots escape into the host's frame lists.
 internal sealed partial class RetainedCanvas : PageCanvas
 {
     private const int MaxCanvases = 16, MaxSources = 256;
@@ -13,6 +13,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
     private readonly TextEngine _text;
     private readonly Action<int> _invalidate;
     private readonly Dictionary<int, Surface> _surfaces = [];
+    private Surface? _lastSurface;
     private int _paintSurfaces;
     private readonly Dictionary<int, Bitmap> _images = [];
     private readonly HashSet<Bitmap> _patternImages = [];
@@ -27,13 +28,20 @@ internal sealed partial class RetainedCanvas : PageCanvas
 
     private sealed class Surface(int id, TextEngine text)
     {
+        private const int ReuseThreshold = 85_000;
         internal readonly int Id = id;
         internal PixelSize Size = new(300, 150), CommittedSize;
         internal Color? EncodedFill;
         internal readonly DrawingContext Recorder = new();
         internal CanvasImageBatch? ImageBatch;
+        internal bool Batched;
         private Canvas2DContext? _context, _player;
         private int _previousBytes;
+        // Only the first segment of a full repaint may borrow a slot. One
+        // holds the published commands while the other is being recorded.
+        private DrawingContext.FrameBuffer[]? _frames;
+        private int _writeSlot;
+        private bool _recordingFrame;
         internal Canvas2DContext Context => _context ??= new(Recorder, text, new Size(Size.Width, Size.Height), retained: true);
         internal readonly Canvas2DCommandBuffer Pending = new();
         // Sealed segments are readable by the page, but are not published to Paint until Commit.
@@ -70,6 +78,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
                 PathCost = 0;
             }
             Recorder.Reset(0);
+            _recordingFrame = false;
             Pending.Clear();
             PendingImages.Clear();
             Sealed.Clear();
@@ -85,7 +94,17 @@ internal sealed partial class RetainedCanvas : PageCanvas
         private void Flush()
         {
             if (OpenCommands == 0)
-                Recorder.ResetForRetained(Math.Max(_previousBytes, 64 + 16 * Pending.FillRectangles.Length + 48 * Pending.Images.Count));
+            {
+                int capacity = Math.Max(_previousBytes, 64 + 16 * Pending.FillRectangles.Length + 48 * Pending.Images.Count);
+                _recordingFrame = Replace && Sealed.Count == 0 && Batched &&
+                    Size == CommittedSize && _previousBytes >= ReuseThreshold;
+                if (_recordingFrame)
+                {
+                    _frames ??= new DrawingContext.FrameBuffer[2];
+                    Recorder.ResetForFrame(ref _frames[_writeSlot], capacity);
+                }
+                else Recorder.ResetForRetained(capacity);
+            }
             if (Pending.CommandCount == 0) return;
             _player ??= new Canvas2DContext(Recorder, text, new Size(Size.Width, Size.Height));
             Canvas2DCommandPlayer.Replay(Pending, _player);
@@ -110,9 +129,10 @@ internal sealed partial class RetainedCanvas : PageCanvas
             CheckImages(Id, PendingImages);
             if (OpenCommands == 0 && Pending.CommandCount == 0) return;
             Flush();
-            var segment = Recorder.Finish();
-            // Transformed draws bypass Pending. Estimate the next segment from the
-            // last one, without ever reusing bytes still owned by a published list.
+            var segment = _recordingFrame ? Recorder.FinishReusing(ref _frames![_writeSlot]) : Recorder.Finish();
+            _recordingFrame = false;
+            if (segment.CommandBytes.Length > 1 << 20) _frames = null;
+            // Transformed draws bypass Pending. Estimate the next segment from the last one.
             int bytes = Math.Min(segment.CommandBytes.Length, 1 << 20);
             _previousBytes = bytes <= 4096 ? bytes : (bytes + 4095) & ~4095;
             Recorder.Reset(0);
@@ -120,9 +140,38 @@ internal sealed partial class RetainedCanvas : PageCanvas
             HistoryCommands += OpenCommands;
             OpenCommands = 0;
         }
+
+        internal void PublishSegments()
+        {
+            if (Replace)
+            {
+                Segments.Clear();
+                CommittedImages.Clear();
+                Isolate = false;
+                Replace = false;
+                // All canvas copies, readbacks and fallback paints pass through
+                // DrawDisplayList, which snapshots borrowed commands on capture.
+                _writeSlot ^= 1;
+            }
+            Segments.AddRange(Sealed);
+            Sealed.Clear();
+            if (ImageBatch != null && (CommittedSize != Size || !CanvasImageBatch.Candidate(Segments, Size)))
+            {
+                ImageBatch.Dispose();
+                ImageBatch = null;
+                Batched = false;
+            }
+            if (!Batched || _previousBytes < ReuseThreshold) _frames = null;
+        }
     }
 
     private Surface Get(int id)
+    {
+        if (_lastSurface is { } last && last.Id == id) return last;
+        return _lastSurface = GetSurface(id);
+    }
+
+    private Surface GetSurface(int id)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_surfaces.TryGetValue(id, out var surface)) return surface;
@@ -266,7 +315,8 @@ internal sealed partial class RetainedCanvas : PageCanvas
     internal override void DrawImage(int id, int source, bool canvas, ReadOnlySpan<float> args)
     {
         var surface = Get(id);
-        if (!surface.Context.CanDraw || surface.Size.Width == 0 || surface.Size.Height == 0) return;
+        var context = surface.Context;
+        if (!context.CanDraw || surface.Size.Width == 0 || surface.Size.Height == 0) return;
         var from = canvas ? Get(source) : null;
         Bitmap? image = null;
         if (from == null && !_images.TryGetValue(source, out image)) return;
@@ -275,15 +325,16 @@ internal sealed partial class RetainedCanvas : PageCanvas
             : new Rect(0, 0, size.Width, size.Height);
         var dst = args.Length == 2 ? new Rect(args[0], args[1], size.Width, size.Height)
             : Canvas2DContext.NormalizeRect(args[^4], args[^3], args[^2], args[^1]);
-        if (src.IsEmpty || dst.IsEmpty || !src.IsFinite || !dst.IsFinite || surface.Simple && !surface.Intersects(dst)) return;
+        if (src.IsEmpty || dst.IsEmpty || !src.IsFinite || !dst.IsFinite) return;
+        bool simple = surface.Simple;
+        if (simple && !surface.Intersects(dst)) return;
         if (from != null)
         {
             Copy(surface, from, src, dst);
             return;
         }
         // Bind the actual borrowed object now, not the image element's potentially newer value at Commit.
-        var context = surface.Context;
-        if (surface.Simple && context.ImageSmoothingEnabled && context.GlobalAlpha == 1)
+        if (simple && context.ImageSmoothingEnabled && context.GlobalAlpha == 1)
         {
             surface.Reserve(1);
             surface.Pending.DrawImage(image!, src.X, src.Y, src.Width, src.Height, dst.X, dst.Y, dst.Width, dst.Height);
@@ -291,7 +342,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
         else
         {
             surface.Begin();
-            try { context.DrawImage(image!, src.X, src.Y, src.Width, src.Height, dst.X, dst.Y, dst.Width, dst.Height); }
+            try { context.DrawImage(image!, src, dst); }
             finally { context.EndDraw(); }
         }
         surface.PendingImages.TryAdd(image!, image!.Version);
@@ -354,21 +405,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
         while (_dirty.TryPeek(out var surface))
         {
             surface.Seal();
-            if (surface.Replace)
-            {
-                surface.Segments.Clear();
-                surface.CommittedImages.Clear();
-                surface.Isolate = false;
-                surface.Replace = false;
-            }
-            surface.Segments.AddRange(surface.Sealed);
-            if (surface.ImageBatch != null && (surface.CommittedSize != surface.Size ||
-                !CanvasImageBatch.Candidate(surface.Segments, surface.Size)))
-            {
-                surface.ImageBatch.Dispose();
-                surface.ImageBatch = null;
-            }
-            surface.Sealed.Clear();
+            surface.PublishSegments();
             surface.Isolate |= surface.PendingClear;
             surface.PendingClear = false;
             foreach (var (image, version) in surface.PendingImages) surface.CommittedImages.TryAdd(image, version);
@@ -393,7 +430,9 @@ internal sealed partial class RetainedCanvas : PageCanvas
         // Partial Clear must erase previous segments of this canvas, never the page behind it.
         if (surface.Isolate) target.PushLayer(new LayerOptions(1, bounds: bounds));
         target.Transform(new Matrix3x2(bounds.Width / size.Width, 0, 0, bounds.Height / size.Height, bounds.X, bounds.Y));
-        if (CanvasImageBatch.TryDraw(surface.Segments, size, ref surface.ImageBatch) is { } batched)
+        var batched = CanvasImageBatch.TryDraw(surface.Segments, size, ref surface.ImageBatch);
+        surface.Batched = batched != null;
+        if (batched != null)
             target.DrawDisplayList(batched);
         else
             foreach (var segment in surface.Segments) target.DrawDisplayList(segment);
@@ -406,6 +445,7 @@ internal sealed partial class RetainedCanvas : PageCanvas
         if (_disposed) return;
         Readback = null;
         _disposed = true;
+        _lastSurface = null;
         foreach (var surface in _surfaces.Values)
         {
             surface.ImageBatch?.Dispose();

@@ -43,7 +43,8 @@ internal sealed partial class BrowserPageHost
                         Title = (request.Directory ? "选择要分享其中所有文件的文件夹 · " : "选择要分享的文件 · ") + origin,
                         AllowMultiple = request.Multiple
                     };
-                    var files = owner.StorageProvider ?? throw new NotSupportedException();
+                    var files = owner.Platform.Files;
+                    if (!files.IsSupported) throw new NotSupportedException();
                     List<FileInfo> selected;
                     DirectoryInfo? directory = null;
                     if (request.Directory)

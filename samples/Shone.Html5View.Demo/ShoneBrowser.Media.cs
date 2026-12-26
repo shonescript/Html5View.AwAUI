@@ -44,6 +44,7 @@ internal sealed partial class BrowserPageHost
         private readonly WindowImpl _window;
         private readonly CancellationTokenSource _stop = new();
         private MediaPlayerInstance? _player;
+        private MediaDataSourceSession? _download;
         private NativeViewSlot? _slot;
         private MediaVideoSize _size;
         private Rect _bounds, _clip;
@@ -52,26 +53,45 @@ internal sealed partial class BrowserPageHost
         private double _volume = 1, _rate = 1, _duration;
         private TimeSpan? _seek;
 
+        private static string Normalize(string type) => type.Trim().ToLowerInvariant() switch
+        {
+            "application/mp4" or "video/m4v" or "video/x-m4v" or "video/x-mp4" or "video/fmp4" => "video/mp4",
+            "video/mov" or "video/x-quicktime" => "video/quicktime",
+            "audio/m4a" or "audio/x-m4a" or "audio/fmp4" => "audio/mp4",
+            "audio/x-flac" => "audio/flac",
+            "audio/wave" => "audio/wav",
+            var mime => mime
+        };
+
         internal static bool Supports(string type)
         {
             // "maybe" only. Optional codecs depend on the installed Windows extensions.
             var parts = type.ToLowerInvariant().Split(';', StringSplitOptions.TrimEntries);
-            if (parts[0] is not ("audio/wav" or "audio/x-wav" or "audio/mpeg" or "audio/mp3" or
-                "audio/mp4" or "audio/x-m4a" or "audio/aac" or "audio/flac" or "audio/x-ms-wma" or
+            string mime = Normalize(parts[0]);
+            if (mime is not ("audio/wav" or "audio/x-wav" or "audio/mpeg" or "audio/mp3" or
+                "audio/mp4" or "audio/aac" or "audio/flac" or "audio/x-ms-wma" or
                 "video/mp4" or "video/x-ms-wmv" or "video/x-msvideo" or "video/quicktime" or
                 "video/x-matroska" or "video/3gpp" or "video/webm" or "audio/webm")) return false;
             foreach (var parameter in parts.Skip(1))
             {
-                if (!parameter.StartsWith("codecs=", StringComparison.Ordinal)) continue;
-                foreach (var codec in parameter[7..].Trim('"').Split(',', StringSplitOptions.TrimEntries))
+                int separator = parameter.IndexOf('=');
+                if (separator < 0 || parameter[..separator].Trim() != "codecs") continue;
+                foreach (var codec in parameter[(separator+1)..].Trim().Trim('"').Split(',', StringSplitOptions.TrimEntries))
                 {
                     string name = codec.Split('.')[0];
-                    if (parts[0].EndsWith("/webm", StringComparison.Ordinal))
+                    if (mime.EndsWith("/webm", StringComparison.Ordinal))
                     {
-                        if (name != "opus" && !(parts[0] == "video/webm" && name is "vp9" or "vp09" or "av01")) return false;
+                        if (name != "opus" && !(mime == "video/webm" && name is "vp9" or "vp09" or "av01")) return false;
+                    }
+                    else if (mime is "video/mp4" or "video/quicktime" or "audio/mp4")
+                    {
+                        if (name is "mp4a" or "mp3" or "flac" or "aac" or "alac" or "ac-3" or "ec-3" or "opus") continue;
+                        if (mime == "audio/mp4") return false;
+                        if (name is "avc1" or "avc3" or "hvc1" or "hev1" or "av01" or "vp09" or "mp4v" or "h264" or "h265") continue;
+                        if (mime != "video/quicktime" || name is not ("jpeg" or "mjpa" or "mjpb" or "lpcm" or "sowt" or "twos")) return false;
                     }
                     else if (name is not ("mp4a" or "mp3" or "flac" or "1") &&
-                        !(parts[0].StartsWith("video/", StringComparison.Ordinal) &&
+                        !(mime.StartsWith("video/", StringComparison.Ordinal) &&
                           name is "avc1" or "avc3" or "hvc1" or "hev1" or "vp09" or "av01")) return false;
                 }
             }
@@ -83,7 +103,13 @@ internal sealed partial class BrowserPageHost
         {
             (_session, _window, _post, _viewport) = (session, window, post, viewport);
             if (stream) Post(() => Open(MediaSource.FromUri(url)));
-            else _ = FetchAsync(http, url, _stop.Token);
+            else
+            {
+                // Stream sources are materialized synchronously by AwAUI. Keep
+                // that work off the STA even if the HTTP response is cached.
+                var token = _stop.Token;
+                _ = Task.Run(() => FetchAsync(http, url, token), token);
+            }
         }
 
         private async Task FetchAsync(HttpClient http, Uri url, CancellationToken ct)
@@ -105,24 +131,43 @@ internal sealed partial class BrowserPageHost
                         continue;
                     }
                     response.EnsureSuccessStatusCode();
-                    string type = response.Content.Headers.ContentType?.MediaType ?? "";
-                    if (!Supports(type)) break;
+                    string type = Normalize(response.Content.Headers.ContentType?.MediaType ?? "");
+                    bool unspecified = type is "" or "application/octet-stream";
+                    if (!unspecified && !Supports(type)) break;
                     const int limit = 32 * 1024 * 1024;
                     if (response.Content.Headers.ContentLength > limit) break;
                     var bytes = await ReadBoundedAsync(response.Content, limit, timeout.Token,
                         fraction => Post(() => _session.Progress(fraction))).ConfigureAwait(false);
-                    if (!ct.IsCancellationRequested) Post(() =>
+                    timeout.Token.ThrowIfCancellationRequested();
+                    var movie = unspecified || type is "video/mp4" or "audio/mp4" or "video/quicktime"
+                        ? MovieContainer.Inspect(bytes) : null;
+                    if (unspecified)
                     {
+                        if (movie == null) break;
+                        type = movie.Value.MediaType;
+                    }
+                    using var input = new MemoryStream(bytes, writable: false);
+                    var staged = MediaDataSourceSession.Open(MediaSource.FromStream(input, type));
+                    // Dispose can race with materialization or a queued callback.
+                    // Publish before checking cancellation so one side always releases the file.
+                    Interlocked.Exchange(ref _download, staged);
+                    timeout.Token.ThrowIfCancellationRequested();
+                    Post(() =>
+                    {
+                        if (_session.IsVideo && movie is { Width: > 0, Height: > 0 } info)
+                            _size = new MediaVideoSize(info.Width, info.Height);
                         _session.Progress(1);
-                        using var input = new MemoryStream(bytes, writable: false);
-                        Open(MediaSource.FromStream(input, type));
+                        if (!_disposed) Open(MediaSource.FromFile(staged.LocalFilePath!));
                     });
                     return;
                 }
                 throw new InvalidDataException("Unavailable media type, redirect or size.");
             }
-            catch (Exception) when (!ct.IsCancellationRequested) { Post(() => _session.Fail()); }
-            catch (Exception) when (ct.IsCancellationRequested) { }
+            catch (Exception)
+            {
+                Interlocked.Exchange(ref _download, null)?.Dispose();
+                if (!ct.IsCancellationRequested) Post(() => _session.Fail());
+            }
         }
 
         private void Open(MediaSource source)
@@ -206,6 +251,11 @@ internal sealed partial class BrowserPageHost
         });
         public void OnVideoSizeChanged(MediaVideoSize size) => Post(() =>
         {
+            if (size.IsEmpty) return;
+            // AwAUI 0.3.24's MFPlay adapter prefers the aspect-ratio pair.
+            // Do not replace the initial track dimensions with a reduced ratio.
+            if (!_ready && size.Width < _size.Width && size.Height < _size.Height &&
+                (long)size.Width * _size.Height == (long)size.Height * _size.Width) return;
             _size = size;
             if (_ready) _session.Metadata(_duration, size.Width, size.Height);
         });
@@ -231,7 +281,11 @@ internal sealed partial class BrowserPageHost
             if (_duration > 0) _session.Position(_duration);
             _session.Ended();
         });
-        public void OnError(MediaErrorCode code, string message, Exception? exception = null) => Post(() => _session.Fail());
+        public void OnError(MediaErrorCode code, string message, Exception? exception = null) => Post(() =>
+        {
+            _session.Fail();
+            Dispose();
+        });
         public void OnBufferingChanged(bool buffering, double progress) => Post(() =>
         {
             if (double.IsFinite(progress)) _session.Buffering(buffering, Math.Clamp(progress, 0, 1));
@@ -244,7 +298,8 @@ internal sealed partial class BrowserPageHost
             ClosePictureInPicture();
             _stop.Cancel();
             _slot?.Dispose();
-            _player?.Dispose();
+            try { _player?.Dispose(); }
+            finally { Interlocked.Exchange(ref _download, null)?.Dispose(); }
             _stop.Dispose();
         }
     }

@@ -3,6 +3,31 @@ using AwAUI;
 
 namespace Shone.Html5;
 
+// Callers supply the lower-case MIME essence. Keep candidate selection and
+// byte-signature checks in agreement without importing codecs into Core.
+internal static class ImageMediaType
+{
+    internal static string? Canonical(ReadOnlySpan<char> type) => type switch
+    {
+        "image/png" => "image/png",
+        "image/jpeg" => "image/jpeg",
+        "image/gif" => "image/gif",
+        "image/webp" => "image/webp",
+        "image/svg+xml" => "image/svg+xml",
+        "image/bmp" or "image/x-bmp" or "image/x-ms-bmp" => "image/bmp",
+        "image/x-icon" or "image/vnd.microsoft.icon" or "image/ico" or "image/x-ico" or
+            "image/cur" or "image/x-cur" or "image/x-cursor" or "image/x-win-bitmap" => "image/x-icon",
+        "image/tiff" or "image/tif" or "image/x-tiff" => "image/tiff",
+        "image/qoi" or "image/x-qoi" => "image/qoi",
+        "image/jp2" or "image/j2c" or "image/j2k" => "image/jp2",
+        "image/x-portable-anymap" or "image/x-portable-bitmap" or "image/x-portable-graymap" or
+            "image/x-portable-pixmap" or "image/x-portable-arbitrarymap" or "image/x-portable-arbitrary-map" or
+            "image/x-pnm" or "image/x-pbm" or "image/x-pgm" or "image/x-ppm" or "image/x-pam" or
+            "image/pnm" or "image/pbm" or "image/pgm" or "image/ppm" or "image/pam" => "image/x-portable-anymap",
+        _ => null
+    };
+}
+
 internal readonly record struct ImageCandidate(string Source, float Density, CssPaintImage? Paint = null)
 {
     // A data URL's comma is part of the URL. Only trailing commas separate descriptorless entries.
@@ -17,8 +42,8 @@ internal readonly record struct ImageCandidate(string Source, float Density, Css
             for (int i = dom.FirstChild(parent); i >= 0 && i != id; i = dom.NextSibling(i))
             {
                 if (dom.Tag(i) != "source" || string.IsNullOrWhiteSpace(dom.Attribute(i,"srcset"))) continue;
-                if (dom.Attribute(i,"type")?.Trim().ToLowerInvariant() is not (null or "" or "image/png" or
-                    "image/jpeg" or "image/webp" or "image/gif" or "image/svg+xml")) continue;
+                if (dom.Attribute(i,"type")?.Trim() is { Length: > 0 } type &&
+                    ImageMediaType.Canonical(type.ToLowerInvariant()) == null) continue;
                 if (dom.Attribute(i,"media") is { Length: > 0 } condition &&
                     (condition.Length > 4096 || !MediaQuery.Parse(condition).Matches(media))) continue;
                 source = i;

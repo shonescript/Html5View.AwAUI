@@ -53,19 +53,28 @@ public static class WindowsCanvas
         private Bitmap? _source;
         private long _version, _drawPixels;
         private DisplayList? _last, _presentation;
+        private uint _lastRevision;
         private bool _failed;
 
         protected override DisplayList? Draw(DisplayList segment, PixelSize size)
         {
             if (_failed || thread != Environment.CurrentManagedThreadId) return null;
-            if (renderer.IsSoftwareFallback || !interop.IsAvailable || _sample is { IsValid: false })
+            if (renderer.IsSoftwareFallback || !interop.IsAvailable)
             {
                 Dispose();
                 return null;
             }
+            // A device reset invalidates the import even if the host and canvas
+            // survived. Recreate all device resources on the rendering thread.
+            if (_sample is { IsValid: false })
+            {
+                _surface.Clear();
+                ReleaseTextures();
+            }
             // Several document bands can paint the same canvas in a single frame.
-            if (ReferenceEquals(segment, _last)) return _presentation;
+            if (ReferenceEquals(segment, _last) && segment.CommandRevision == _lastRevision) return _presentation;
             _last = segment;
+            _lastRevision = segment.CommandRevision;
             _presentation = null;
             try
             {
@@ -173,7 +182,8 @@ public static class WindowsCanvas
                 Matrix3x2.CreateScale(draw.Src.Width / draw.Dst.Width, draw.Src.Height / draw.Dst.Height);
             float rho2 = MathF.Max(m.M11 * m.M11 + m.M12 * m.M12, m.M21 * m.M21 + m.M22 * m.M22);
             if (!(rho2 is > 0 and < 65536)) return false;
-            int block = 1 << Math.Max(0, (int)MathF.Floor(.5f * MathF.Log2(rho2) + .5f));
+            // Rounded log2 of the scale changes at odd powers of two in rho².
+            int block = 1 << Math.Max(0, (MathF.ILogB(rho2) + 1) >> 1);
             if (!_tiles.TryGetValue((crop, block), out var tile))
             {
                 if (!BuildTile(commands, image, crop, block, out tile)) return false;
@@ -182,7 +192,10 @@ public static class WindowsCanvas
             if (tile.Content.IsEmpty || tile.Content.Right * block > crop.Width ||
                 tile.Content.Bottom * block > crop.Height) return false;
             m *= Matrix3x2.CreateScale(1f / block);
-            if (!Matrix3x2.Invert(m, out var forward)) return false;
+            // Map tile pixels back through the original destination, avoiding
+            // a second inversion for every instance.
+            var forward = new Matrix3x2(block * draw.Dst.Width / crop.Width, 0,
+                0, block * draw.Dst.Height / crop.Height, draw.Dst.X, draw.Dst.Y) * transform;
             var visible = tile.Content.TransformBounds(forward);
             if (!visible.IsFinite) return false;
             var area = PixelRect.RoundOut(visible).Intersect(new PixelRect(0, 0, size.Width, size.Height));
@@ -287,13 +300,21 @@ public static class WindowsCanvas
         {
             if (!batches.Remove(this)) return;
             _failed = true;
+            _surface.Dispose();
+            ReleaseTextures();
+        }
+
+        private void ReleaseTextures()
+        {
             _last = _presentation = null;
             _source = null;
-            _surface.Dispose();
+            _tiles.Clear();
             _sample?.Dispose();
             _copy?.Dispose();
             _target?.Dispose();
             _atlas?.Dispose();
+            _sample = null;
+            _copy = _target = _atlas = null;
         }
     }
 

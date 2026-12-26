@@ -17,7 +17,10 @@ internal static class BuildAudit
 
         string demo = Path.Combine(output, "demo");
         foreach (string file in new[] { "Shone.Html5View.Demo.exe", "Shone.Html5View.dll", "Shone.Html5.Core.dll",
-                     "Acornima.dll", "Jaunt.dll", "Jaunt.LICENSE.txt", "Jaunt.THIRD_PARTY_NOTICES.md", "AwAUI.Canvas2D.LICENSE.txt" })
+                     "Acornima.dll", "Jaunt.dll", "Jaunt.LICENSE.txt", "Jaunt.THIRD_PARTY_NOTICES.md", "AwAUI.Canvas2D.LICENSE.txt",
+                     "SimdCodecs.LICENSE.txt", "Sdcb.SimdCodecs.Tiff.dll", "Sdcb.SimdCodecs.Pnm.dll",
+                     "Sdcb.SimdCodecs.Jpeg2000.dll", "Sdcb.SimdCodecs.Qoi.dll",
+                     "SharpH26X.dll", "SharpMP4Common.dll", "SharpH26X.LICENSE.txt" })
             if (!File.Exists(Path.Combine(demo, file))) throw new FileNotFoundException(file);
         foreach (string path in Directory.EnumerateFiles(demo, "*.dll", SearchOption.AllDirectories))
         {
@@ -25,7 +28,7 @@ internal static class BuildAudit
             if (file.StartsWith("AwAUI.WebView", StringComparison.OrdinalIgnoreCase) ||
                 file.StartsWith("Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase) ||
                 file.Equals("Jaunt.Jit.dll", StringComparison.OrdinalIgnoreCase) ||
-                file is "AwAUI.Canvas2D.dll" or "Jaunt.Generators.dll")
+                file is "AwAUI.Canvas2D.dll" or "Jaunt.Generators.dll" or "SharpMP4.dll")
             {
                 // The desktop demo is an explicitly independent WebView comparison
                 // host. Its optional WebView assemblies are allowed here, while the
@@ -60,10 +63,16 @@ internal static class BuildAudit
     private static bool Allowed(string id, string package) => package switch
     {
         "Microsoft.NET.ILLink.Tasks/11.0.0" or "Acornima/1.9.1" => true,
+        "SharpH26X/0.5.0" or "SharpMP4Common/0.5.0" => id == "Shone.Html5View.Demo",
+        "Sdcb.SimdCodecs.Tiff/2.1.0" or "Sdcb.SimdCodecs.Jpeg2000/2.1.0" or
+        "Sdcb.SimdCodecs.Qoi/2.1.0" or "Sdcb.SimdCodecs.Pnm/2.1.0" or
+        "Sdcb.SimdCodecs.Abstractions/2.1.0" or "Sdcb.SimdCodecs.Color.Icc/2.1.0" or
+        "Sdcb.SimdCodecs.Png/2.1.0" or "Sdcb.SimdCodecs.Jpeg/2.1.0" =>
+            id is "Shone.Html5View" or "Shone.Html5View.Demo" or "Shone.Html5.Checks" or "Shone.Html5.GpuProbe",
         "Microsoft.CodeAnalysis.CSharp/4.8.0" or "Microsoft.CodeAnalysis.Common/4.8.0" or
         "Microsoft.CodeAnalysis.Analyzers/3.3.4" or "System.Collections.Immutable/7.0.0" or
         "System.Reflection.Metadata/7.0.0" or "System.Runtime.CompilerServices.Unsafe/6.0.0" => id == "Jaunt.Generators",
-        _ => package.StartsWith("AwAUI.", StringComparison.Ordinal) && package.EndsWith("/0.2.25", StringComparison.Ordinal) &&
+        _ => package.StartsWith("AwAUI.", StringComparison.Ordinal) && package.EndsWith("/0.3.24", StringComparison.Ordinal) &&
              !package.StartsWith("AwAUI.Canvas2D/", StringComparison.Ordinal) &&
              (!package.StartsWith("AwAUI.WebView", StringComparison.Ordinal) ||
               id is "Shone.Html5.WebViewProbe" or "Shone.Html5View.Demo" or "Shone.Html5.Checks")
@@ -81,7 +90,7 @@ internal static class BuildAudit
             string name = metadata.GetString(type.Name);
             if (type.IsNested || name.StartsWith('<')) continue;
             string ns = metadata.GetString(type.Namespace);
-            // AwAUI.Desktop.Windows 0.2.25 injects this exact class through buildTransitive.
+            // AwAUI.Desktop.Windows injects this exact class through buildTransitive.
             if (id is "Shone.Html5View.Demo" or "Shone.Html5.WebViewProbe" or "Shone.Html5.GpuProbe" or "Shone.Html5.Checks" &&
                 ns == "AwAUI.Desktop.Windows" && name == "WindowsDesktopBootstrap") continue;
             if (id == "Shone.Html5View" && ns == "Shone" && name == "Html5View") foundView = true;

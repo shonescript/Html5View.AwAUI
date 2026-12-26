@@ -81,6 +81,7 @@ internal sealed class Canvas2DContext
     readonly List<VectorPath>? _clips;
     readonly DrawingContext _dc;
     readonly TextEngine _textEngine;
+    ParagraphBuilder? _textBuilder;
     readonly Canvas2DPath _currentPath = new();
     readonly Canvas2DPath _scratchPath = new();
     CanvasState[] _stack = new CanvasState[16];
@@ -312,10 +313,13 @@ internal sealed class Canvas2DContext
     {
         if (!HasClip && _state.DcTransform.IsIdentity) return;
         _dc.Save();
-        foreach (var path in _clips!)
+        if (HasClip)
         {
-            if (path.IsEmpty) _dc.ClipRect(AwAUI.Rect.Empty);
-            else _dc.ClipPath(path);
+            foreach (var path in _clips!)
+            {
+                if (path.IsEmpty) _dc.ClipRect(AwAUI.Rect.Empty);
+                else _dc.ClipPath(path);
+            }
         }
         if (!_state.DcTransform.IsIdentity) _dc.Transform(_state.DcTransform);
     }
@@ -341,7 +345,7 @@ internal sealed class Canvas2DContext
         _stack[_stackCount] = default;
         _strokeDirty = true;
         if (_clips == null) _dc.Restore();
-        else _clips.RemoveRange(_state.ClipDepth, _clips.Count - _state.ClipDepth);
+        else if (_clips.Count != _state.ClipDepth) _clips.RemoveRange(_state.ClipDepth, _clips.Count - _state.ClipDepth);
     }
 
     public void Reset()
@@ -364,7 +368,7 @@ internal sealed class Canvas2DContext
         _state.Transform = next;
         if (!_state.IsSingular)
         {
-            _state.DcTransform = Matrix3x2.CreateTranslation(x, y) * _state.DcTransform;
+            _state.DcTransform = next;
             if (_clips == null) _dc.Translate(x, y);
         }
     }
@@ -386,7 +390,7 @@ internal sealed class Canvas2DContext
         _state.Transform = next;
         if (!_state.IsSingular)
         {
-            _state.DcTransform = m * _state.DcTransform;
+            _state.DcTransform = next;
             if (_clips == null) _dc.Transform(in m);
         }
     }
@@ -426,11 +430,18 @@ internal sealed class Canvas2DContext
         }
 
         _state.IsSingular = false;
+        // Retained recording applies the absolute CTM once in BeginDraw.
+        // Only immediate replay needs to derive a delta against the recorder.
+        if (_clips != null)
+        {
+            _state.DcTransform = target;
+            return;
+        }
         if (_state.DcTransform.Equals(target)) return;
         if (Matrix3x2.Invert(_state.DcTransform, out var inv))
         {
             var delta = target * inv;
-            if (_clips == null) _dc.Transform(in delta);
+            _dc.Transform(in delta);
             _state.DcTransform = target;
         }
     }
@@ -850,7 +861,11 @@ internal sealed class Canvas2DContext
         var src = NormalizeRect(sx, sy, sw, sh);
         var dst = NormalizeRect(dx, dy, dw, dh);
         if (src.IsEmpty || dst.IsEmpty) return;
+        DrawImage(image, src, dst);
+    }
 
+    internal void DrawImage(Bitmap image, AwAUI.Rect src, AwAUI.Rect dst)
+    {
         var sampling = _state.ImageSmoothingEnabled ? ImageSampling.Linear : ImageSampling.Nearest;
         bool layer = BeginShadowLayerOnly(dst);
         try
@@ -1028,9 +1043,13 @@ internal sealed class Canvas2DContext
             MaxLines = 1,
             WhiteSpace = WhiteSpace.Pre,
         };
-        var builder = _textEngine.CreateParagraphBuilder(ps);
+        var builder = _textBuilder;
+        if (builder == null) builder = _textEngine.CreateParagraphBuilder(ps);
+        else builder.Reset(ps);
         builder.AddText(text);
         var layout = builder.Build();
+        builder.Reset(ps);
+        _textBuilder = builder;
         layout.Layout(float.PositiveInfinity);
         return layout;
     }

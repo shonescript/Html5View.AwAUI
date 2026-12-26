@@ -24,6 +24,26 @@ public sealed partial class HtmlDocument
     private readonly Dictionary<int, Playback> _animatedSources = [];
     private int _animationFrames, _playingImages;
 
+    private static readonly string ImageAccept = "image/png" +
+        (ImagingCodecFeatures.IsJpegEnabled ? ",image/jpeg" : "") +
+        (ImagingCodecFeatures.IsGifEnabled ? ",image/gif" : "") +
+        (ImagingCodecFeatures.IsWebPEnabled ? ",image/webp" : "") +
+        ",image/svg+xml" +
+        (ImagingCodecFeatures.IsBmpIcoEnabled ? ",image/bmp,image/x-icon,image/vnd.microsoft.icon" : "") +
+        ",image/tiff,image/qoi,image/x-portable-anymap,image/jp2";
+
+    private static bool TryImageContentType(HtmlHostResponse response, out string? mime)
+    {
+        mime = null;
+        foreach (var header in response.Headers)
+        {
+            if (!header.Name.Equals("content-type", StringComparison.OrdinalIgnoreCase)) continue;
+            if (mime != null) return false;
+            mime = header.Value.Split(';', 2)[0].Trim().ToLowerInvariant();
+        }
+        return true;
+    }
+
     // Some servers label every resource as HTML or generic binary data.
     // Only trusted network image consumers may fall back to the bounded
     // raster decoder's signature checks. SVG still requires its own MIME.
@@ -31,28 +51,49 @@ public sealed partial class HtmlDocument
         media == null || _trusted && media is ("" or "text/html" or "text/plain" or "application/octet-stream") ||
         MatchesMedia(bytes, media);
 
-    private static bool MatchesMedia(ReadOnlySpan<byte> bytes,string media) => ImageDecoder.DetectFormat(bytes) switch
+    private static bool MatchesMedia(ReadOnlySpan<byte> bytes, string media) =>
+        ImageMediaType.Canonical(media) is { } expected && DetectRasterType(ImageDecoder.DetectFormat(bytes), bytes) == expected;
+
+    internal static string? DetectRasterType(ImageFormat format, ReadOnlySpan<byte> bytes) => format switch
     {
-        ImageFormat.Png => media=="image/png",
-        ImageFormat.Gif => media=="image/gif",
-        ImageFormat.Jpeg => media=="image/jpeg",
-        ImageFormat.WebP => media=="image/webp",
-        _ => false
+        ImageFormat.Png => "image/png",
+        ImageFormat.Gif => "image/gif",
+        ImageFormat.Jpeg => "image/jpeg",
+        ImageFormat.WebP => "image/webp",
+        ImageFormat.Bmp => "image/bmp",
+        ImageFormat.Ico => "image/x-icon",
+        ImageFormat.Unknown => ExtendedRaster.Detect(bytes),
+        _ => null
     };
 
     private Bitmap? DecodeAsset(int id,byte[] bytes,string source)
     {
-        if (bytes.Length is < 12 or > MaxBytes) return null;
+        // A one-pixel Netpbm image can be smaller than the usual 12-byte header.
+        if (bytes.Length is 0 or > MaxBytes) return null;
         var format = ImageDecoder.DetectFormat(bytes);
         if (format == ImageFormat.Png) return Decode(bytes);
-        if (format is not (ImageFormat.WebP or ImageFormat.Gif or ImageFormat.Jpeg)) return null;
-        bool share = (id<0 || _dom.Tag(id)=="img") && source.StartsWith("data:",StringComparison.OrdinalIgnoreCase);
-        if (share && format != ImageFormat.Jpeg)
+        if (format != ImageFormat.Unknown && bytes.Length < 12) return null;
+        bool share = format is ImageFormat.Gif or ImageFormat.WebP &&
+            (id<0 || _dom.Tag(id)=="img") && source.StartsWith("data:",StringComparison.OrdinalIgnoreCase);
+        if (share)
             foreach (var existing in _playbacks)
                 if (existing.Key == source) return Join(existing);
 
         try
         {
+            if (format is ImageFormat.Bmp or ImageFormat.Ico or ImageFormat.Unknown)
+            {
+                string? extended = format == ImageFormat.Unknown ? ExtendedRaster.Detect(bytes) : null;
+                if (format == ImageFormat.Unknown && extended == null) return null;
+                // These decoders enforce a caller-provided pixel limit before allocating.
+                // Reclaim retired versions before calculating the space left for this image.
+                if (!ReserveVersion((int)MaxPixelsPerImage) && !ReserveVersion(1)) return null;
+                int limit = (int)Math.Min(MaxPixelsPerImage, MaxPixels - _pixels);
+                var still = extended != null ? ExtendedRaster.Decode(bytes, extended, limit) : ImageDecoder.Decode(bytes, limit);
+                if (still == null || CanLoad(still.Width, still.Height)) return still;
+                still.Dispose();
+                return null;
+            }
             if (format == ImageFormat.Jpeg)
             {
                 var header = JpegCodec.ReadInfo(bytes);
@@ -67,7 +108,7 @@ public sealed partial class HtmlDocument
                 if (header.FrameCount is < 1 or > 128 ||
                     (long)header.Width * header.Height * header.FrameCount > 4_194_304) return null;
             }
-            else if (!CheckGif(bytes)) return null;
+            else if (format != ImageFormat.Gif || !CheckGif(bytes)) return null;
 
             var animation = ImageDecoder.DecodeAnimation(bytes);
             int count = animation.FrameCount;
@@ -106,6 +147,7 @@ public sealed partial class HtmlDocument
             _playingImages++;
             return Join(playback);
         }
+        catch (IndexOutOfRangeException) when (format == ImageFormat.Ico) { return null; } // damaged embedded PNG
         catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or ArgumentException or OverflowException)
         {
             return null;

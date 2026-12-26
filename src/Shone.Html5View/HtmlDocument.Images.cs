@@ -248,11 +248,10 @@ public sealed partial class HtmlDocument
                 FinishImage(id,null,Uri.UnescapeDataString(source[(comma+1)..]));
                 return;
             }
-            if (header is "image/png;base64" or "image/jpeg;base64" or "image/gif;base64" or "image/webp;base64" or
-                "image/svg+xml;base64" or "image/svg+xml;charset=utf-8;base64" &&
-                DataUrl.TryBase64(source.AsSpan(comma+1),MaxBytes,out var bytes))
+            string? media = header == "image/svg+xml;charset=utf-8;base64" ? "image/svg+xml" :
+                header.EndsWith(";base64", StringComparison.Ordinal) ? ImageMediaType.Canonical(header.AsSpan()[..^7]) : null;
+            if (media != null && DataUrl.TryBase64(source.AsSpan(comma+1),MaxBytes,out var bytes))
             {
-                string media=header[..header.IndexOf(';')];
                 if (media=="image/svg+xml")
                 {
                     if(bytes.Length<=131072)
@@ -309,7 +308,7 @@ public sealed partial class HtmlDocument
         try
         {
             var token = StartScriptFetch("GET", target, default,
-                [new("Accept", "image/png,image/jpeg,image/gif,image/webp,image/svg+xml")],
+                [new("Accept", ImageAccept)],
                 new(false, false, "strict-origin-when-cross-origin", "same-origin"),
                 (response, _) => CompleteNetworkImage(id, target, state, response));
             if (_dom.ImageInfo(id) == state) _imageHostRequests[id] = token;
@@ -347,15 +346,9 @@ public sealed partial class HtmlDocument
         }
         byte[]? bytes = null;
         string? svg = null;
-        if (response is { StatusCode: >= 200 and < 300, Body.Length: > 0 and <= MaxBytes })
+        if (response is { StatusCode: >= 200 and < 300, Body.Length: > 0 and <= MaxBytes } &&
+            TryImageContentType(response, out var mime))
         {
-            string? mime = null;
-            foreach (var header in response.Headers)
-                if (header.Name.Equals("content-type", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (mime != null) { mime = null; break; }
-                    mime = header.Value.Split(';', 2)[0].Trim().ToLowerInvariant();
-                }
             if (mime == "image/svg+xml")
             {
                 if (response.Body.Length <= 131072)
@@ -398,7 +391,7 @@ public sealed partial class HtmlDocument
         return _requests.TryGetValue(_dom.ById(elementId), out var request) && request.Token == token && CompleteImage(request, png);
     }
 
-    /// <summary>Return false for a stale or consumed request. Accepts PNG, JPEG, GIF and WebP assets.</summary>
+    /// <summary>Return false for a stale or consumed request. The raster decoder selects the format by signature.</summary>
     public bool CompleteImage(HtmlImageRequest request, byte[]? png)
         => CompleteImageCore(request,png,null);
 

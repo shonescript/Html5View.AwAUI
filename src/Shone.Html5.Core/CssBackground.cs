@@ -104,7 +104,7 @@ internal sealed partial class CssCascade
                 if(!typed && d.StartsWith("type(") && d.EndsWith(")"))
                 {
                     typed=true;
-                    if(d[5..^1].Trim().Trim("'\"") is "image/png" or "image/gif" or "image/jpeg" or "image/webp" or "image/svg+xml") continue;
+                    if(ImageMediaType.Canonical(d[5..^1].Trim().Trim("'\"")) != null) continue;
                 }
                 else if(!scaled)
                 {

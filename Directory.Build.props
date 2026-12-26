@@ -5,7 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <AwAUIVersion>0.2.25</AwAUIVersion>
+    <AwAUIVersion>0.3.24</AwAUIVersion>
+    <SimdCodecsVersion>2.1.0</SimdCodecsVersion>
     <AwAUIUseMarkup>false</AwAUIUseMarkup>
     <IsPackable>false</IsPackable>
   </PropertyGroup>

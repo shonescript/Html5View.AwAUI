@@ -21,11 +21,9 @@ internal static class Program
         using var deadline = smoke || webViewSmoke
             ? new Timer(_ => Environment.Exit(2), null, TimeSpan.FromSeconds(webViewSmoke ? 35 : 25), Timeout.InfiniteTimeSpan) : null;
         var app = AwAppBuilder.Create()
-            .UsePlatformDetect()
             .UseWebView(options => options.CustomBackend = new Win32WebViewBackend())
             .UseGpuRenderer(!args.Contains("--software"))
-            .ConfigureHost(WindowsCanvas.ConfigureHost)
-            .UseDefaultTextEngine();
+            .ConfigureHost(WindowsCanvas.ConfigureHost);
         if (smoke) app.ConfigureHost(DemoApplication.ConfigureSmoke);
         int exitCode = app.Run<DemoApplication>(smoke || webViewSmoke ? [] : args);
         return smoke && !DemoApplication.SmokePassed || webViewSmoke && fixture?.Passed != true ? 2 : exitCode;

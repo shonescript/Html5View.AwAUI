@@ -79,9 +79,9 @@ internal sealed partial class RetainedCanvas
         }
     }
 
-    internal override bool SupportsImageType(string type) => type switch
+    internal override bool SupportsImageType(string type) => ImageMediaType.Canonical(type) switch
     {
-        "image/png" => true,
+        "image/png" or "image/tiff" or "image/qoi" or "image/x-portable-anymap" or "image/jp2" => true,
         "image/jpeg" => ImagingCodecFeatures.IsJpegEnabled,
         "image/gif" => ImagingCodecFeatures.IsGifEnabled,
         "image/webp" => ImagingCodecFeatures.IsWebPEnabled,
@@ -91,14 +91,11 @@ internal sealed partial class RetainedCanvas
 
     internal override CanvasFrame? DecodeFrame(string type, byte[] bytes, int index)
     {
-        if (index is < 0 or >= 128 || bytes.Length is < 12 or > 4_194_304) return null;
+        if (index is < 0 or >= 128 || bytes.Length is 0 or > 4_194_304) return null;
         var format = ImageDecoder.DetectFormat(bytes);
-        string actual = format switch
-        {
-            ImageFormat.Png => "image/png", ImageFormat.Jpeg => "image/jpeg", ImageFormat.Gif => "image/gif",
-            ImageFormat.WebP => "image/webp", ImageFormat.Bmp => "image/bmp", ImageFormat.Ico => "image/x-icon", _ => ""
-        };
-        if (actual == "" || type != "" && actual != type) return null;
+        if (format != ImageFormat.Unknown && bytes.Length < 12) return null;
+        string? actual = HtmlDocument.DetectRasterType(format, bytes);
+        if (actual == null || type != "" && actual != ImageMediaType.Canonical(type)) return null;
         try
         {
             bool animated = format == ImageFormat.Gif;
@@ -121,6 +118,7 @@ internal sealed partial class RetainedCanvas
                     using var low = LowBitDepthPng.Decode(bytes, w, h, MaxPixelsPerCall);
                     return low == null ? null : new(low.Size, low.ToRgbaUnpremultiplied());
                 }
+                if (format == ImageFormat.Unknown) return ExtendedRaster.DecodeFrame(bytes, actual, MaxPixelsPerCall);
                 using var still = ImageDecoder.Decode(bytes, MaxPixelsPerCall);
                 return new(still.Size, still.ToRgbaUnpremultiplied());
             }
@@ -132,6 +130,7 @@ internal sealed partial class RetainedCanvas
             return new(frame.Size, frame.ToRgbaUnpremultiplied(), frames.FrameCount, frames.LoopCount, timestamp,
                 frames.Frames[index].Duration.TotalMicroseconds);
         }
+        catch (IndexOutOfRangeException) when (format == ImageFormat.Ico) { return null; } // damaged embedded PNG
         catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or NotSupportedException or OverflowException)
         {
             return null;

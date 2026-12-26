@@ -130,7 +130,7 @@ public sealed partial class HtmlDocument
             _backgroundRequests++;
             try
             {
-                var token=StartScriptFetch("GET",source,default,[new("Accept","image/png,image/jpeg,image/gif,image/webp,image/svg+xml")],
+                var token=StartScriptFetch("GET",source,default,[new("Accept",ImageAccept)],
                     new(false,false,"strict-origin-when-cross-origin","same-origin"),(response,_)=>CompleteBackground(asset,response));
                 if(!_backgroundIds.ContainsKey(asset.Id))CancelHostRequest(token);
                 else {asset.Request=token;active++;}
@@ -152,13 +152,7 @@ public sealed partial class HtmlDocument
         Request();
         if(response==null || _backgroundBytes>16777216 ||
             response is not {StatusCode:>=200 and <300,Body.Length:>0 and <=MaxBytes})return;
-        string? mime=null;
-        foreach(var header in response.Headers)
-        {
-            if(!header.Name.Equals("content-type",StringComparison.OrdinalIgnoreCase))continue;
-            if(mime!=null)return;
-            mime=header.Value.Split(';',2)[0].Trim().ToLowerInvariant();
-        }
+        if (!TryImageContentType(response, out var mime)) return;
         if(mime=="image/svg+xml")
         {
             if(response.Body.Length>131072)return;

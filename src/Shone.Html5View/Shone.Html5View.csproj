@@ -5,6 +5,11 @@
   <ItemGroup>
     <ProjectReference Include="../Shone.Html5.Core/Shone.Html5.Core.csproj" />
     <PackageReference Include="AwAUI.UI" Version="$(AwAUIVersion)" />
+    <PackageReference Include="Sdcb.SimdCodecs.Jpeg2000" Version="$(SimdCodecsVersion)" />
+    <PackageReference Include="Sdcb.SimdCodecs.Pnm" Version="$(SimdCodecsVersion)" />
+    <PackageReference Include="Sdcb.SimdCodecs.Qoi" Version="$(SimdCodecsVersion)" />
+    <PackageReference Include="Sdcb.SimdCodecs.Tiff" Version="$(SimdCodecsVersion)" />
+    <None Update="SimdCodecs.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="Shone.Html5.Checks" />
     <InternalsVisibleTo Include="Shone.Html5.GpuProbe" />
     <InternalsVisibleTo Include="Shone.Html5View.Demo" />

@@ -4,21 +4,21 @@
     "net11.0": {
       "AwAUI.Headless": {
         "type": "Direct",
-        "requested": "[0.2.25, )",
-        "resolved": "0.2.25",
-        "contentHash": "hWbvg1u8Mu9bmzAKdkS5Te/q0YeTekDB+ZQ9/7XZVu4pyaxrtJoz0sWb/1umkqu/iILPrZL1rDMpulmsqGBQOA==",
+        "requested": "[0.3.24, )",
+        "resolved": "0.3.24",
+        "contentHash": "2l8oKDCZyT51zAvGRTxZMxwuCcPSJcj6LMK1PiKoUaGDtXb+TGwD2Gfua8wqqKO4vQe6vSMcYgV2l96e5lPB5A==",
         "dependencies": {
-          "AwAUI.Platform": "0.2.25"
+          "AwAUI.Platform": "0.3.24"
         }
       },
       "AwAUI.Render": {
         "type": "Direct",
-        "requested": "[0.2.25, )",
-        "resolved": "0.2.25",
-        "contentHash": "B72+AjEwBCKoSxj/JeonDiA1VDUAhU2j6qvJKb7Y6nUOAOh9CXQhOhpo7sR2vS+yIIatBUU4CitaNDGXh85KYg==",
+        "requested": "[0.3.24, )",
+        "resolved": "0.3.24",
+        "contentHash": "467NJOyuxyWypIJNyW1pgcBzxIcJDTqHbC0m9UhYHg50TNbCt1aWyhUMKwm0yc3qnNenTlFBEXnrXZ8tTJCPBQ==",
         "dependencies": {
-          "AwAUI.Graphics": "0.2.25",
-          "AwAUI.Scene": "0.2.25"
+          "AwAUI.Graphics": "0.3.24",
+          "AwAUI.Scene": "0.3.24"
         }
       },
       "Acornima": {
@@ -28,105 +28,170 @@
       },
       "AwAUI.Css": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "I3AlNMsVJO7I/h11rfJka+gSl3hv7lF3JOCi+QxtUBejzZxRqXKO9tJ8SfUVq3tBkLgTSNOD1UUlcTQeuQPJCw==",
+        "resolved": "0.3.24",
+        "contentHash": "oQKo0MdTSvngTykyndL+LoP/GjPDKYNa0F8f7CE5MfWNFuNm3JURwlAlmJ8oJIIYQK/gdKUDgyzIDjRteG/Jpg==",
         "dependencies": {
-          "AwAUI.Foundation": "0.2.25"
+          "AwAUI.Foundation": "0.3.24"
         }
       },
       "AwAUI.Diagnostics": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "8hKy+seOAiIkxrVaw9+gNncL4lXg9LGqvMJfos3hTcEggwSBbq+VFoiejR66ZKvV4attXFxPVAjz4QcEYJ1Osg==",
+        "resolved": "0.3.24",
+        "contentHash": "zH3WVhhalWaxLFvueUrngXhnkLA/4QmiiIPCDTYKXBG+6wZ3/bHMz7tIR+Ov39YwTpHYfz6ODq+JbRT8wlTa9w==",
         "dependencies": {
-          "AwAUI.Foundation": "0.2.25"
+          "AwAUI.Foundation": "0.3.24"
         }
       },
       "AwAUI.Foundation": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "mCfHFeFfUO+qlUffAb1zRUtiEhmGJwXA2+qYsZr2ccgg2LGk8QRjk3hhLgglfa2IDyqoqGBUMxa7d64cg82tEQ=="
+        "resolved": "0.3.24",
+        "contentHash": "qllSwYPueUEhnNlqqGyAOty34sX9iqubHYuy5l6omigXayk7XStwUMWTn5L9j8qdGZSQuO9EP/sDpj2myzsIpA=="
       },
       "AwAUI.Graphics": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "zGs6lm/z+T82UaP8JKo1keh/p99vCl1CiNS3Jmx3z9khdmrRmyw7WO+rptil38SWOH3ahtgcWN2Fy+5UZ9YkjQ==",
+        "resolved": "0.3.24",
+        "contentHash": "Ufe9TLrCwC8VyRMzqBBMOLc6kbx5PmMwHWACk+EVk8tUrAWCavyhlSSUC5+XbVtTATXQblm4uoC1cyGGsmVVAA==",
         "dependencies": {
-          "AwAUI.Foundation": "0.2.25"
+          "AwAUI.Foundation": "0.3.24"
         }
       },
       "AwAUI.Imaging": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "LqPC+Mi+AWiJdGa60w6oe+wsZhF8lAj0OtfudhvqJ4TFO+Fln/LzEt+aImzy0qYzt0BC9axdMpYNs/OSpFrlxw==",
+        "resolved": "0.3.24",
+        "contentHash": "ztUieH5x6nYk/lZtj37a6i6XWjanWTUiyAPfMRpn5zA6dlu50GHmy7pc8VreEoY3f40cvbjOp12z08dQK6RiSw==",
         "dependencies": {
-          "AwAUI.Graphics": "0.2.25"
+          "AwAUI.Graphics": "0.3.24"
         }
       },
       "AwAUI.Layout": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "K1abNXCuZV/826jm6fYPXkwy8uK6PWeOAJEza29h5dQcF0SnjzfBUFT5wRJ8fYR59RXeEZTcmIQxfy43MmA1fg==",
+        "resolved": "0.3.24",
+        "contentHash": "Zq3RDiNDzNsyQQx+q59GVDQZiOBxkjggD1PF0j3JP9xmMDYYfIOSb2R43GZqFhEh5gMhbn5ffMSFGNw3NiFNxA==",
         "dependencies": {
-          "AwAUI.Foundation": "0.2.25"
+          "AwAUI.Foundation": "0.3.24"
         }
       },
       "AwAUI.Platform": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "956Sg3N8P/UZxECZNbWk367/VWzp6sdF1X5BY4gu8vPRGDEIRXeZZJ9xTxPlsC+yKsfEsCnee4LzxxGoFQYesQ==",
+        "resolved": "0.3.24",
+        "contentHash": "HcjkqNCgKhfuysw8SQ1TDEO/EAKb0RM/oFK/nSuDJRAkNN4fyFS1faODxb5K11RSTRRsrasPIqUJq8P6C4FLqg==",
         "dependencies": {
-          "AwAUI.Graphics": "0.2.25"
+          "AwAUI.Graphics": "0.3.24"
         }
       },
       "AwAUI.Scene": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "2EwgYQ7Z/zHNB59RZlvT2fkHue0sGVB5pBx7T7RN7W6PnWPvlyunkXzAvjaqulQveFAsT9TWpLcCVPy17ycllw==",
+        "resolved": "0.3.24",
+        "contentHash": "Jaz8U8uQkuRtUxLMQ8HbnSgIWU44x+XGHxMaVW/z5JCNBD5fqToZMNflskxckdd6Z5AeeRJyug2Jlg5hQmjJmg==",
         "dependencies": {
-          "AwAUI.Foundation": "0.2.25",
-          "AwAUI.Graphics": "0.2.25"
+          "AwAUI.Foundation": "0.3.24",
+          "AwAUI.Graphics": "0.3.24"
         }
       },
       "AwAUI.Svg": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "Lhvcnial4ooXoBhPM3c3EjOD9CIvouCiug+vGwzCfbnSZTXr+Lc29APkg19eCVCRs630YWc+MDWubDO90HBXww==",
+        "resolved": "0.3.24",
+        "contentHash": "NG/oqZbMv1gkbgDEmqg+S3bEZQ8A+ML0TN5iTjZnWHLQ6dm/ZTpM+rtKhN8cplKWTmiARbpoaQxlEEuNNByn4Q==",
         "dependencies": {
-          "AwAUI.Foundation": "0.2.25",
-          "AwAUI.Graphics": "0.2.25"
+          "AwAUI.Foundation": "0.3.24",
+          "AwAUI.Graphics": "0.3.24"
         }
       },
       "AwAUI.Text": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "Uh2FWFAPVV/fRb74J8Fi7Q6NEEPBi43DOmV5Salb5vpDxssIOXsvrD4D/2V3EgacCgkeHpv7oV5aJcvaxnMTYw==",
+        "resolved": "0.3.24",
+        "contentHash": "y7cmkgsmnIBCimHnt+0HeUI5gZSKwxupVRsxebTa6CY4b7EIArD00Jg3u49nSqJ6USXpTmDhVMgmKuNUzlC4OA==",
         "dependencies": {
-          "AwAUI.Graphics": "0.2.25",
-          "AwAUI.Unicode": "0.2.25"
+          "AwAUI.Graphics": "0.3.24",
+          "AwAUI.Unicode": "0.3.24"
         }
       },
       "AwAUI.UI": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "cJ7sqZHkTo7LCJjRR5E7ER9lM7ngB0s8+LmqEmSmMKoBawGDJ+7CDf0s7FTSpHJKQHUQpmTfRTV2AExEWrbPKQ==",
+        "resolved": "0.3.24",
+        "contentHash": "ej79I+qZzWj6kzjWofbkkrRxahpsl8W6e/ROYdeSFMGkPWj+ZE2Xyli3NrZiRuuoi2fU7CAGsYUXbG/EJVNCOg==",
         "dependencies": {
-          "AwAUI.Css": "0.2.25",
-          "AwAUI.Diagnostics": "0.2.25",
-          "AwAUI.Foundation": "0.2.25",
-          "AwAUI.Graphics": "0.2.25",
-          "AwAUI.Imaging": "0.2.25",
-          "AwAUI.Layout": "0.2.25",
-          "AwAUI.Platform": "0.2.25",
-          "AwAUI.Scene": "0.2.25",
-          "AwAUI.Svg": "0.2.25",
-          "AwAUI.Text": "0.2.25"
+          "AwAUI.Css": "0.3.24",
+          "AwAUI.Diagnostics": "0.3.24",
+          "AwAUI.Foundation": "0.3.24",
+          "AwAUI.Graphics": "0.3.24",
+          "AwAUI.Imaging": "0.3.24",
+          "AwAUI.Layout": "0.3.24",
+          "AwAUI.Platform": "0.3.24",
+          "AwAUI.Scene": "0.3.24",
+          "AwAUI.Svg": "0.3.24",
+          "AwAUI.Text": "0.3.24",
+          "AwAUI.Unicode": "0.3.24"
         }
       },
       "AwAUI.Unicode": {
         "type": "Transitive",
-        "resolved": "0.2.25",
-        "contentHash": "HHtuDym17niDjqhfKxFNz3hqsflUub/FLBoe3csTkXDStxWM4KT8fEiglPyITSgh7nedJW8iRegL3zdoaunVQA=="
+        "resolved": "0.3.24",
+        "contentHash": "1o9XDhMkjlGk+lNFZ19oCxZkmDW0KKtiEu4/WYL+8+1EEHsmcDYWq72e42VF12cJUVaCs1fGE8Cx5zrQ454J+w=="
+      },
+      "Sdcb.SimdCodecs.Abstractions": {
+        "type": "Transitive",
+        "resolved": "2.1.0",
+        "contentHash": "rktFNCAQOIbuPgVG4uPMYu8GUwqpTedW16/4R5+JAyeAomiGi3Z29lNGE5gIcHahpZmQPrcMfFEapIZDAEIuJg=="
+      },
+      "Sdcb.SimdCodecs.Color.Icc": {
+        "type": "Transitive",
+        "resolved": "2.1.0",
+        "contentHash": "lkPLsZb+V0/yAM/FT4YVSID1U7YDHvIhPU0Z30XoTrXoTMtoteokiTLbjhLkohro+RjYMMqYjcEKnON79r6dpA==",
+        "dependencies": {
+          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
+        }
+      },
+      "Sdcb.SimdCodecs.Jpeg": {
+        "type": "Transitive",
+        "resolved": "2.1.0",
+        "contentHash": "UH+sRtcSQpOvWBRpLtfp/+YjWoD9dPVWTPTZagCXbQcd2mPaJKH2g9xGhgRiy4ppOhMo+JaEtA2QnqP4fJcLrw==",
+        "dependencies": {
+          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
+        }
+      },
+      "Sdcb.SimdCodecs.Jpeg2000": {
+        "type": "Transitive",
+        "resolved": "2.1.0",
+        "contentHash": "OonSYNAulmWefjhbaSSP3o8QXQLEojY2DftxhiqjpatQGZ4Wojga9f9qGzLtEz23sFnf32tSXAJi4fqVkZmetg==",
+        "dependencies": {
+          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
+        }
+      },
+      "Sdcb.SimdCodecs.Png": {
+        "type": "Transitive",
+        "resolved": "2.1.0",
+        "contentHash": "6oBzap56CNhEIPYBTolpwHNGyL5MH4Q5TZSJEv4UA/B7zTZynfUJV14cj7efVzHYouMRe4+mw92ucU6pCeKnHg==",
+        "dependencies": {
+          "Sdcb.SimdCodecs.Abstractions": "2.1.0",
+          "Sdcb.SimdCodecs.Color.Icc": "2.1.0"
+        }
+      },
+      "Sdcb.SimdCodecs.Pnm": {
+        "type": "Transitive",
+        "resolved": "2.1.0",
+        "contentHash": "Wxc2WXEKxNV0F+XR+etpAnFB5mKmljBdzs2uSpUF4SCQ4NK2NyvfKv1ndXDMBUQaAzNTmjxkuBgpyTY/JdXRvQ==",
+        "dependencies": {
+          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
+        }
+      },
+      "Sdcb.SimdCodecs.Qoi": {
+        "type": "Transitive",
+        "resolved": "2.1.0",
+        "contentHash": "wZ/jZo5/1LaiXSSpiGevFK/1bTUxIEg+fyyPTcVvApu4AGP7eFItabkORGljG64sMhYeQrWH5aHfaHNOQfDMWg==",
+        "dependencies": {
+          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
+        }
+      },
+      "Sdcb.SimdCodecs.Tiff": {
+        "type": "Transitive",
+        "resolved": "2.1.0",
+        "contentHash": "/XDx5R0TloGXhcDtrBUAql476EjjRKON2IV+Qz/xhqR6GddPGFIUZ7lbB24TofkoLc9wafpCAiPRnfp04kGLIA==",
+        "dependencies": {
+          "Sdcb.SimdCodecs.Abstractions": "2.1.0",
+          "Sdcb.SimdCodecs.Jpeg": "2.1.0",
+          "Sdcb.SimdCodecs.Png": "2.1.0"
+        }
       },
       "jaunt": {
         "type": "Project",
@@ -137,14 +202,18 @@
       "shone.html5.core": {
         "type": "Project",
         "dependencies": {
-          "AwAUI.Text": "[0.2.25, )",
+          "AwAUI.Text": "[0.3.24, )",
           "Jaunt": "[1.0.6, )"
         }
       },
       "shone.html5view": {
         "type": "Project",
         "dependencies": {
-          "AwAUI.UI": "[0.2.25, )",
+          "AwAUI.UI": "[0.3.24, )",
+          "Sdcb.SimdCodecs.Jpeg2000": "[2.1.0, )",
+          "Sdcb.SimdCodecs.Pnm": "[2.1.0, )",
+          "Sdcb.SimdCodecs.Qoi": "[2.1.0, )",
+          "Sdcb.SimdCodecs.Tiff": "[2.1.0, )",
           "Shone.Html5.Core": "[1.0.0, )"
         }
       }
