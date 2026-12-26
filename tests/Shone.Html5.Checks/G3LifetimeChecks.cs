@@ -36,7 +36,7 @@ internal static class G3LifetimeChecks
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference Exercise(TestTextEngine text, List<HtmlImageRequest> requests)
     {
-        using var page = HtmlDocument.ParseTrusted(G3DemoPage.Content);
+        using var page = HtmlDocument.ParseTrusted(DemoPage.Content);
         var weak = new WeakReference(page);
         int n = requests.Count;
         page.SetImageLoader(requests.Add);

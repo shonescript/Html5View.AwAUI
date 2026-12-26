@@ -3,7 +3,6 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading.Channels;
 using AwAUI;
-using AwAUI.Graphics;
 using AwAUI.Imaging;
 using AwAUI.Platform;
 using AwAUI.UI;
@@ -11,7 +10,7 @@ using AwAUI.WebView;
 
 namespace Shone.Html5;
 
-internal sealed class DemoWebViewSmoke : IDisposable
+internal sealed class DemoSmoke : IDisposable
 {
     private const string Html = """
         <!doctype html><html><head><meta charset="utf-8"><title>WebView switch check</title>
@@ -24,7 +23,7 @@ internal sealed class DemoWebViewSmoke : IDisposable
     private readonly List<Task> _requests = [];
     private readonly string _address;
 
-    internal DemoWebViewSmoke()
+    internal DemoSmoke()
     {
         _listener.Start();
         _address = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/fixture";

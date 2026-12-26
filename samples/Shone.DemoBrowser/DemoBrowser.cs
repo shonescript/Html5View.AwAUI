@@ -12,17 +12,17 @@ public sealed class DemoBrowser : WebBrowser
     }
 
     private void ShowDemo(bool legacy) =>
-    ShowPage(legacy ? DemoPage.Content1 : G3DemoPage.Content, legacy ? "demo:DemoPage" : "demo:G3DemoPage");
+    ShowPage(legacy ? DemoPage3.Content : DemoPage.Content, legacy ? "demo:DemoPage3" : "demo:DemoPage1");
 
     protected override NodeList BuildToolbarActions() =>
     [
-        new Button("html1") { Id = "g3-demo-page", OnClick = _ => ShowDemo(false) },
-        new Button("html2") { Id = "start-page", OnClick =  _ => ShowPage(StartHtml, "demo:StartPage") },
-        new Button("html3") { Id = "demo-page", OnClick = _ => ShowDemo(true) },
+        new Button("html1") { Id = "demo-page1", OnClick = _ => ShowDemo(false) },
+        new Button("html2") { Id = "demo-page2", OnClick =  _ => ShowPage(DemoHtml, "demo:DemoPage2") },
+        new Button("html3") { Id = "demo-page3", OnClick = _ => ShowDemo(true) },
         new Button("docnode") { Id = "docnode-page", OnClick = _ => ShowPage(DocNodeSource, "demo:DocNode") }
     ];
 
-    internal const string StartHtml = """
+    internal const string DemoHtml = """
     <!doctype html>
     <html lang="zh-CN">
     <head>

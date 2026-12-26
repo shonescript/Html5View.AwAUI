@@ -14,7 +14,7 @@ internal static class G3DemoChecks
         var platform = new HeadlessPlatform();
         using var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Size = new Size(980,720) });
         using var renderer = new SoftwareRenderBackend();
-        using var page = HtmlDocument.ParseTrusted(G3DemoPage.Content);
+        using var page = HtmlDocument.ParseTrusted(DemoPage.Content);
         using var host = new UIHost(window,renderer,new TestTextEngine(),platform.Dispatcher);
         window.Show();
         host.Mount(new Html5View { Document=page });

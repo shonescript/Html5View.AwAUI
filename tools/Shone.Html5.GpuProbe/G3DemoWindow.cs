@@ -36,7 +36,7 @@ internal sealed class G3DemoWindow(HtmlDocument doc, CancellationToken deadline)
             Directory.CreateDirectory(output);
             Console.WriteLine($"G3 demo artifacts: {output}");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
-            using var document = HtmlDocument.ParseTrusted(G3DemoPage.Content);
+            using var document = HtmlDocument.ParseTrusted(DemoPage.Content);
             var app = new G3DemoWindow(document, timeout.Token);
             try
             {

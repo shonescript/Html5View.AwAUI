@@ -3,7 +3,7 @@ using AwAUI;
 namespace Shone.Html5;
 
 // A discrete fixture, not a frame counter. A click runs one Jaunt turn, then requests one repaint.
-internal static class CalibrationScene
+internal static class DemoScene
 {
     private static readonly Color[] Ink = [Color.Parse("#234450"), Color.Parse("#287C85"),
         Color.Parse("#32B9A8"), Color.Parse("#7BF6C3"), Color.Parse("#FFCA73")];

@@ -17,7 +17,7 @@ internal static class DemoBrowserApp
         DemoApplication.LegacyPage = args.Contains("--g2");
         bool smoke = args is ["--smoke"];
         bool webViewSmoke = args is ["--webview-smoke"];
-        using var fixture = webViewSmoke ? new DemoWebViewSmoke() : null;
+        using var fixture = webViewSmoke ? new DemoSmoke() : null;
         DemoApplication.WebViewSmoke = fixture;
         using var deadline = smoke || webViewSmoke
             ? new Timer(_ => Environment.Exit(2), null, TimeSpan.FromSeconds(webViewSmoke ? 35 : 25), Timeout.InfiniteTimeSpan) : null;
@@ -35,7 +35,7 @@ internal sealed class DemoApplication : Application
 {
     internal static bool Calibration { get; set; }
     internal static bool LegacyPage { get; set; }
-    internal static DemoWebViewSmoke? WebViewSmoke { get; set; }
+    internal static DemoSmoke? WebViewSmoke { get; set; }
     private static WebBrowser? _browser;
     internal static bool SmokePassed { get; private set; }
 
@@ -154,7 +154,7 @@ internal sealed class DemoApplication : Application
             Content = new Html5View
             {
                 AdvanceScene = Advance,
-                RecordScene = (commands, size) => CalibrationScene.Draw(commands, size, sequence)
+                RecordScene = (commands, size) => DemoScene.Draw(commands, size, sequence)
             }
         };
         window.Closed += _ => session.Dispose();
