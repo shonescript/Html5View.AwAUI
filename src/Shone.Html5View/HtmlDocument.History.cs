@@ -111,7 +111,8 @@ public sealed partial class HtmlDocument
     }
 
     private static string SerializeFragment(string fragment) =>
-        fragment.Length == 0 ? "" : new Uri("https://localhost/#" + fragment).Fragment[1..];
+        fragment.Length == 0 ? "" : new Uri("https://localhost/#" + fragment)
+            .GetComponents(UriComponents.Fragment, UriFormat.UriEscaped);
 
     private string Hash(string fragment) => (_address?.AbsoluteUri ?? "about:blank") +
         (fragment.Length == 0 ? "" : "#" + fragment);

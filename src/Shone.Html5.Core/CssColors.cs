@@ -95,6 +95,25 @@ internal sealed partial class CssCascade
         }
     }
 
+    private static Vector3 ToCieLab(Vector3 rgb)
+    {
+        static float Axis(float v)
+        {
+            const float delta = 6f / 29;
+            return v > delta * delta * delta ? MathF.Cbrt(v) : v / (3 * delta * delta) + 4f / 29;
+        }
+        // Inverse of FromCieLab. Convert linear sRGB to XYZ D65, then
+        // Bradford-adapt to the D50 reference white required by CSS Lab.
+        var linear = ToLinear(rgb);
+        float x = Vector3.Dot(linear, new(.4123908f, .3575843f, .1804808f));
+        float y = Vector3.Dot(linear, new(.2126390f, .7151687f, .0721923f));
+        float z = Vector3.Dot(linear, new(.0193308f, .1191948f, .9505322f));
+        float fx = Axis((1.0478112f*x + .0228866f*y - .0501270f*z) / .96422f);
+        float fy = Axis(.0295424f*x + .9904844f*y - .0170491f*z);
+        float fz = Axis((-.0092345f*x + .0150436f*y + .7521316f*z) / .82521f);
+        return new(116*fy - 16, 500*(fx - fy), 200*(fy - fz));
+    }
+
     private static Vector3 FromCieLab(Vector3 lab)
     {
         static float Inverse(float value)
@@ -247,7 +266,7 @@ internal sealed partial class CssCascade
         int comma = FindTopLevel(args, ",");
         if (comma == args.Length) return false;
         var mode = args[..comma].Trim();
-        if (mode is not ("in srgb" or "in srgb-linear" or "in oklab" or "in oklch")) return false;
+        if (mode is not ("in srgb" or "in srgb-linear" or "in oklab" or "in oklch" or "in lab" or "in lch")) return false;
         args = args[(comma + 1)..].Trim();
         comma = FindTopLevel(args, ",");
         if (comma == args.Length || !Stop(args[..comma].Trim(), depth, out var a, out float x) ||
@@ -293,21 +312,24 @@ internal sealed partial class CssCascade
     private static Color InterpolateColor(ReadOnlySpan<char> mode, Color a, Color b, float t, float alpha)
     {
         Vector3 left = new(a.R, a.G, a.B), right = new(b.R, b.G, b.B);
-        if (mode is "oklab" or "oklch")
+        if (mode is "oklab" or "oklch" or "lab" or "lch")
         {
-            left = ToLab(left);
-            right = ToLab(right);
-            if (mode is "oklch")
+            bool cie = mode is "lab" or "lch";
+            bool polar = mode is "oklch" or "lch";
+            left = cie ? ToCieLab(left) : ToLab(left);
+            right = cie ? ToCieLab(right) : ToLab(right);
+            if (polar)
             {
                 left = ToPolar(left);
                 right = ToPolar(right);
-                if (left.Y < 1e-6f) left.Z = right.Z;
-                if (right.Y < 1e-6f) right.Z = left.Z;
+                if (left.Y < 1e-6f || a.R == a.G && a.G == a.B) left.Z = right.Z;
+                if (right.Y < 1e-6f || b.R == b.G && b.G == b.B) right.Z = left.Z;
                 if (left.Z - right.Z > 180) right.Z += 360;
                 else if (right.Z - left.Z > 180) left.Z += 360;
             }
             var lab = Vector3.Lerp(left, right, t);
-            return Srgb(FromLab(mode is "oklch" ? FromPolar(lab) : lab), alpha);
+            if (polar) lab = FromPolar(lab);
+            return Srgb(cie ? FromCieLab(lab) : FromLab(lab), alpha);
         }
         return Srgb(mode is "srgb-linear" ? ToSrgb(Vector3.Lerp(ToLinear(left), ToLinear(right), t)) :
             Vector3.Lerp(left, right, t), alpha);

@@ -317,7 +317,7 @@ public sealed partial class HtmlDocument : IDisposable
                         if (_dom.Tag(i) is "video" or "audio") _script.QueueMedia(i);
                 }
                 _collectingInitialStyles = false;
-                _script.PendingStyleLinks = _styleOwners.Count;
+                _script.PendingStyleLinks = BlockingStyleLinks;
                 if (_initialStyleErrors != null)
                 {
                     foreach (int id in _initialStyleErrors) _script.FrameEvent(id, false);

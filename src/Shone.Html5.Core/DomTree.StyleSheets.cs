@@ -253,6 +253,9 @@ internal sealed partial class DomTree
         if (kind == DomChange.Attribute && Tag(id) == "link" && Connected(id) && !IsSvg(id))
         {
             if (name is "href" or "rel" or "type" or "disabled" or "referrerpolicy") ResetStyleLink(id);
+            else if (name is "as" or "media" &&
+                string.Equals(Attribute(id, "rel")?.Trim(), "preload", StringComparison.OrdinalIgnoreCase))
+                ResetStyleLink(id);
             else if (name == "media" && _linkSheets.ContainsKey(id))
             {
                 _inactiveLinks?.Remove(id);

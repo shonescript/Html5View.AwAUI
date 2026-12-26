@@ -497,15 +497,22 @@ internal sealed partial class LayoutTree
         done = opacityDone && transformDone && displayDone && visibilityDone && widthDone && heightDone;
         return target with
         {
-            WidthSize = width, HeightSize = height,
-            Display = displayDone || transition.ToDisplay != BoxDisplay.None && display >= .5f ?
+            // On later frames target is the used box style. Resolve has already
+            // blockified positioned elements and flex/grid items. A transform
+            // transition must not restore the original inline display.
+            WidthSize = transition.Width.Clock.Curve == null ? target.WidthSize : width,
+            HeightSize = transition.Height.Clock.Curve == null ? target.HeightSize : height,
+            Display = transition.Display.Curve == null ? target.Display :
+                displayDone || transition.ToDisplay != BoxDisplay.None && display >= .5f ?
                 transition.ToDisplay : transition.FromDisplay,
-            Invisible = visibilityDone ? transition.ToInvisible : visibility <= 0 ? transition.FromInvisible :
+            Invisible = transition.Visibility.Curve == null ? target.Invisible :
+                visibilityDone ? transition.ToInvisible : visibility <= 0 ? transition.FromInvisible :
                 visibility >= 1 ? transition.ToInvisible : transition.FromInvisible && transition.ToInvisible,
-            Opacity = opacityDone ? transition.ToOpacity :
+            Opacity = transition.Opacity.Curve == null ? target.Opacity : opacityDone ? transition.ToOpacity :
                 Math.Clamp(transition.FromOpacity + (transition.ToOpacity - transition.FromOpacity) * alpha, 0, 1),
-            HasTransform = transition.TargetHasTransform || !transformDone,
-            Transform = CssTransform.Interpolate(transition.FromTransform, transition.ToTransform, amount)
+            HasTransform = transition.Transform.Curve == null ? target.HasTransform : transition.TargetHasTransform || !transformDone,
+            Transform = transition.Transform.Curve == null ? target.Transform :
+                CssTransform.Interpolate(transition.FromTransform, transition.ToTransform, amount)
         };
     }
 }

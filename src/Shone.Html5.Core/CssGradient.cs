@@ -208,7 +208,7 @@ internal sealed partial class CssCascade
             if (first && !last && part.StartsWith("in "))
             {
                 interpolation = part[3..].Trim();
-                if (interpolation is not ("oklab" or "oklch" or "srgb" or "srgb-linear")) return false;
+                if (interpolation is not ("oklab" or "oklch" or "lab" or "lch" or "srgb" or "srgb-linear")) return false;
                 computed?.Append(part);
             }
             else if (first && !last && radial && TryRadialPrelude(part, out var radialKind, out var radialCenter, out var radialExtent))

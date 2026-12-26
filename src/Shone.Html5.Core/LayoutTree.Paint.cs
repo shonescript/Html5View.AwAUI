@@ -16,6 +16,8 @@ internal sealed partial class LayoutTree
     private double _backdropPixels, _deviceScale;
     private readonly List<int> _fixedPaint = [];
     private readonly List<int> _mixedLayers = [];
+    private readonly HashSet<int> _positiveAbsolute = [];
+    private readonly List<int> _documentLayers = [];
     private readonly HashSet<int> _layeredAbsolute = [];
     private readonly Dictionary<int, int> _stackingRoots = [];
     private List<int> ViewportLayers => _mixedLayers.Count == 0 ? _fixedPaint : _mixedLayers;
@@ -44,6 +46,7 @@ internal sealed partial class LayoutTree
     {
         _fixedPaint.Clear();
         _mixedLayers.Clear();
+        _documentLayers.Clear();
         _layeredAbsolute.Clear();
         _stackingRoots.Clear();
         foreach (int id in _fixed)
@@ -57,42 +60,48 @@ internal sealed partial class LayoutTree
                     _stackingRoots[id] = p;
             }
         }
-        if (_fixedPaint.Count == 0) return;
         if (_fixedPaint.Count > 1) _fixedPaint.Sort(CompareLayers);
         // Fixed and absolute descendants of the initial containing block
         // share stacking levels. A fixed background can precede document
         // content at the same level. Keep the normal fast path otherwise.
-        if (_boxes[_documentRoot].Flow is not FragmentFlow flow) return;
-        foreach (var row in flow.Rows)
+        if (_fixedPaint.Count != 0 && _boxes[_documentRoot].Flow is FragmentFlow flow)
         {
-            if (row.Inline != null || Position(_boxes[row.Node].Style) != BoxPosition.Absolute) continue;
-            CollectLayers(row.Node);
+            foreach (var row in flow.Rows)
+            {
+                if (row.Inline != null || Position(_boxes[row.Node].Style) != BoxPosition.Absolute) continue;
+                if (CompareLayers(row.Node, _fixedPaint[0]) > 0 && _layeredAbsolute.Add(row.Node))
+                    _mixedLayers.Add(row.Node);
+            }
         }
+        // A containing block with z-index:auto does not isolate an absolute
+        // descendant. For example, a dropdown in an inline-block must be
+        // above following document content. Keep it in the scrollable bands
+        // unless it actually interleaves with a fixed layer.
+        foreach (int id in _positiveAbsolute)
+        {
+            if (!InViewportTree(id)) { _positiveAbsolute.Remove(id); continue; }
+            if (!_boxes[id].Measured || _layeredAbsolute.Contains(id) || !SharesRootStack(id)) continue;
+            _layeredAbsolute.Add(id);
+            if (_fixedPaint.Count > 0 && CompareLayers(id, _fixedPaint[0]) > 0) _mixedLayers.Add(id);
+            else _documentLayers.Add(id);
+        }
+        if (_documentLayers.Count > 1) _documentLayers.Sort(CompareLayers);
         if (_mixedLayers.Count == 0) return;
         _mixedLayers.AddRange(_fixedPaint);
         _mixedLayers.Sort(CompareLayers);
+    }
 
-        void CollectLayers(int id)
+    private bool SharesRootStack(int id)
+    {
+        for (int p = _dom.FlatParent(id); p > 0 && p != _documentRoot; p = _dom.FlatParent(p))
         {
-            ref readonly var box = ref _boxes[id];
-            ref readonly var style = ref box.Style;
-            if (CompareLayers(id, _fixedPaint[0]) > 0)
-            {
-                if (_layeredAbsolute.Add(id)) _mixedLayers.Add(id);
-            }
-            // An absolute wrapper with z-index:auto is a containing block
-            // but does not isolate its positioned children. A popup attached
-            // under it can stack above an unrelated fixed header. Never pull
-            // content through an ancestor's clipping or compositing effects.
-            if (style.Grid?.ZIndex != null || style.Clip || style.Opacity < 1 || FixedContainer(style) ||
-                style.ClipPath != null || style.Mask != null || style.MaskStack != null ||
-                style.Visual?.Isolated == true || box.Flow is not FragmentFlow children) return;
-            foreach (var child in children.Rows)
-            {
-                if (child.Inline != null || Position(_boxes[child.Node].Style) != BoxPosition.Absolute) continue;
-                CollectLayers(child.Node);
-            }
+            ref readonly var s = ref _boxes[p].Style;
+            if (s.Display == BoxDisplay.None || s.Grid?.ZIndex != null || s.Clip || s.Opacity < 1 ||
+                Position(s) is BoxPosition.Fixed or BoxPosition.Sticky || FixedContainer(s) ||
+                s.ClipPath != null || s.Mask != null || s.MaskStack != null ||
+                s.Visual?.Isolated == true || s.Visual?.Mix is not (null or BlendMode.SrcOver)) return false;
         }
+        return true;
     }
 
     private bool InViewportLayers(int child) => _layeredAbsolute.Count != 0 && _layeredAbsolute.Contains(child);
@@ -364,6 +373,8 @@ internal sealed partial class LayoutTree
         if (!Screen.Contains(point)) return hits;
         // Traverse in paint order, including underlying boxes and fixed overlays.
         int top = HitBox(_documentRoot, point, hits);
+        foreach (int id in _documentLayers)
+            if (HitBox(id, point, hits) is >= 0 and var hit) top = hit;
         foreach (int id in ViewportLayers)
             if (FixedVisible(id) && HitBox(id, point, hits) is >= 0 and var hit) top = hit;
         // A spanning table cell can cover a later row's background.
@@ -397,6 +408,8 @@ internal sealed partial class LayoutTree
             int hit = HitBox(fixedId, point);
             if (hit >= 0) top = hit;
         }
+        for (int i = _documentLayers.Count - 1; i >= 0 && top < 0; i--)
+            top = HitBox(_documentLayers[i], point);
         if (top < 0) top = HitBox(_documentRoot, point);
         if (ActiveModal > 0 && !_dom.FlatContains(ActiveModal, top)) return ElementsAt(point)[0];
         return top;
@@ -536,9 +549,7 @@ internal sealed partial class LayoutTree
                     {
                         if (!_boxes[id].Style.Fixed)
                         {
-                            var rect = Bounds(id);
-                            if (rect.IsFinite && (_viewCapture == null || !CaptureViewBox(dc, id, rect, clip)))
-                                PaintPlacedBox(dc, id, rect, clip);
+                            PaintAbsoluteLayer(dc, id, clip);
                             continue;
                         }
                         PaintTopLayerBackdrop(dc, id, clip);
@@ -579,6 +590,14 @@ internal sealed partial class LayoutTree
         }
         if(background>=0 && _boxes[background].Style.Backdrop!=null)PaintBackdrop(dc,background,Screen,clip);
         PaintBox(dc, _documentRoot, -ScrollX, -ScrollY, clip);
+        foreach (int id in _documentLayers) PaintAbsoluteLayer(dc, id, clip);
+    }
+
+    private void PaintAbsoluteLayer(DrawingContext dc, int id, Rect clip)
+    {
+        var rect = Bounds(id);
+        if (rect.IsFinite && (_viewCapture == null || !CaptureViewBox(dc, id, rect, clip)))
+            PaintPlacedBox(dc, id, rect, clip);
     }
 
     private void Fill(DrawingContext dc, Rect rect, Color color)

@@ -14,6 +14,10 @@ public sealed partial class HtmlDocument
     private readonly Dictionary<string, StyleTransfer> _styleTransfers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (Uri Address, string Text, bool Opaque)> _styleCache = new(StringComparer.Ordinal);
     private readonly Dictionary<int, string> _styleOwners = [];
+    // Preloads share requests and cached responses with stylesheets. They do
+    // not install a CSSOM sheet or block the window load event.
+    private readonly HashSet<int> _stylePreloads = [];
+    private int BlockingStyleLinks => _styleOwners.Count - _stylePreloads.Count;
     private int _styleGeneration, _styleBytes;
     // Trusted pages run with external CSS and CSS image/font resources enabled by
     // default.  The request handler still owns transport and may reject each
@@ -55,6 +59,7 @@ public sealed partial class HtmlDocument
         _script?.FrameEvent(id, null);
         if (_styleOwners.Remove(id, out var previous))
         {
+            _stylePreloads.Remove(id);
             var transfer = _styleTransfers[previous];
             transfer.Owners.Remove(id);
             if (transfer.Owners.Count == 0)
@@ -66,19 +71,22 @@ public sealed partial class HtmlDocument
                     _scheduleStyles = _styleTransfers.Values.Any(t => t.Token == null);
                 }
             }
-            if (_script != null) _script.PendingStyleLinks = _styleOwners.Count;
+            if (_script != null) _script.PendingStyleLinks = BlockingStyleLinks;
         }
         if (!_dom.Connected(id) || _dom.Attribute(id, "disabled") != null ||
             _dom.Attribute(id, "href")?.Trim() is not { Length: > 0 } href ||
             _dom.Attribute(id, "type")?.Trim() is { Length: > 0 } type && !type.Equals("text/css", StringComparison.OrdinalIgnoreCase) ||
             _dom.Attribute(id, "rel") is not { } relation) return;
-        bool sheet = false;
+        bool sheet = false, preload = false;
         foreach (var range in relation.AsSpan().SplitAny(" \t\r\n\f"))
         {
             if (relation.AsSpan(range).Equals("alternate", StringComparison.OrdinalIgnoreCase)) return;
             sheet |= relation.AsSpan(range).Equals("stylesheet", StringComparison.OrdinalIgnoreCase);
+            preload |= relation.AsSpan(range).Equals("preload", StringComparison.OrdinalIgnoreCase);
         }
-        if (!sheet) return;
+        if (!sheet && (!preload || !_trusted ||
+            !string.Equals(_dom.Attribute(id, "as")?.Trim(), "style", StringComparison.OrdinalIgnoreCase) ||
+            _dom.Attribute(id, "media")?.Trim() is { Length: > 0 } media && !MediaQuery.Parse(media).Matches(Tree.Media))) return;
         if (!_allowStyleResources || _styleGeneration >= 128 || !StyleAddress(href, out var target))
         {
             StyleEvent(id, false);
@@ -87,7 +95,8 @@ public sealed partial class HtmlDocument
         if (!_styleTransfers.TryGetValue(target, out var pending)) _styleTransfers.Add(target, pending = new());
         pending.Owners.Add(id, ++_styleGeneration);
         _styleOwners.Add(id, target);
-        if (_script != null) _script.PendingStyleLinks = _styleOwners.Count;
+        if (!sheet) _stylePreloads.Add(id);
+        if (_script != null) _script.PendingStyleLinks = BlockingStyleLinks;
         _scheduleStyles = true;
         Request();
     }
@@ -169,8 +178,8 @@ public sealed partial class HtmlDocument
         bool AppliesToViewport(StyleTransfer transfer)
         {
             foreach (int id in transfer.Owners.Keys)
-                if (_dom.Attribute(id, "media")?.Trim() is not { Length: > 0 } media ||
-                    MediaQuery.Parse(media).Matches(Tree.Media)) return true;
+                if (!_stylePreloads.Contains(id) && (_dom.Attribute(id, "media")?.Trim() is not { Length: > 0 } media ||
+                    MediaQuery.Parse(media).Matches(Tree.Media))) return true;
             return false;
         }
 
@@ -214,7 +223,8 @@ public sealed partial class HtmlDocument
         }
         string? resolved = null;
         bool opaqueSheet = false;
-        if (_styleCache.TryGetValue(target, out var data))
+        bool cached = _styleCache.TryGetValue(target, out var data);
+        if (cached && transfer.Owners.Keys.Any(id => !_stylePreloads.Contains(id)))
         {
             opaqueSheet = data.Opaque || data.Address.GetLeftPart(UriPartial.Authority) != _address?.GetLeftPart(UriPartial.Authority);
             try { resolved = CssCascade.ResolveSheetUrls(data.Text, data.Address); }
@@ -223,6 +233,11 @@ public sealed partial class HtmlDocument
         foreach (var (id, generation) in transfer.Owners)
         {
             _styleOwners.Remove(id);
+            if (_stylePreloads.Remove(id))
+            {
+                StyleEvent(id, cached);
+                continue;
+            }
             bool installed = false;
             if (resolved != null)
             {
@@ -231,7 +246,7 @@ public sealed partial class HtmlDocument
             }
             StyleEvent(id, installed);
         }
-        if (_script != null) _script.PendingStyleLinks = _styleOwners.Count;
+        if (_script != null) _script.PendingStyleLinks = BlockingStyleLinks;
         _scheduleStyles = _styleTransfers.Values.Any(t => t.Token == null);
         Request();
     }
@@ -255,6 +270,7 @@ public sealed partial class HtmlDocument
         _scheduleStyles = false;
         _styleTransfers.Clear();
         _styleOwners.Clear();
+        _stylePreloads.Clear();
         _styleCache.Clear();
         _initialStyleErrors = null;
         if (_script != null) _script.PendingStyleLinks = 0;

@@ -744,6 +744,11 @@ internal sealed partial class LayoutTree
         if(before.Display!=after.Display && BackgroundOwners.Count!=0)BackgroundsChanged=true;
         if (after.Fixed) _fixed.Add(id);
         else if (_fixed.Remove(id)) _fixedOrigins.Remove(id);
+        if (position == BoxPosition.Absolute && after.Display != BoxDisplay.None && after.Grid?.ZIndex > 0)
+        {
+            if (_positiveAbsolute.Count < 4096) _positiveAbsolute.Add(id);
+        }
+        else if (Position(before) == BoxPosition.Absolute && before.Grid?.ZIndex > 0) _positiveAbsolute.Remove(id);
         if (changed)
         {
             if (effect || before.Shadow != after.Shadow || before.TextShadow != after.TextShadow || before.OutlineExtent != after.OutlineExtent)
@@ -846,6 +851,7 @@ internal sealed partial class LayoutTree
             RefreshFontSelection();
             _detailsStyles?.Clear();
             _fixed.Clear();
+            _positiveAbsolute.Clear();
             _fixedOrigins.Clear();
             _hasSticky = false;
             _hasNestedWheelPort = false;
@@ -898,7 +904,7 @@ internal sealed partial class LayoutTree
         _selectorSubtrees.Clear();
         _changedCompositions.Clear();
         _layout.Clear();
-        if (_fixed.Count > 0 || _fixedPaint.Count > 0)
+        if (_fixed.Count > 0 || _fixedPaint.Count > 0 || _positiveAbsolute.Count > 0 || _layeredAbsolute.Count > 0)
         {
             OrderFixed();
             foreach (int id in _fixedPaint)
