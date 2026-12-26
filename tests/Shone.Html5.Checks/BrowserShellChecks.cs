@@ -85,8 +85,13 @@ internal static class BrowserShellChecks
             var previous = viewer.Document;
             ClickUi("demo-page");
             Check(!ReferenceEquals(previous, viewer.Document) && viewer.Address == "demo:DemoPage", "replace document");
-            ClickPage("next");
-            Check(viewer.Document!.GetText("details").Contains("1"), "G2 pointer interaction after replacement");
+            var demo = viewer.Document!;
+            Check(demo.GetText("dyn-bubble") == "1", "DemoPage initial event");
+            demo.ScrollTo(demo.ScrollY + demo.GetBoundingClientRect("dyn-btn").Y - 100);
+            platform.RunFrame();
+            ClickPage("dyn-btn");
+            Check(demo.GetText("dyn-bubble") == "2" && demo.GetText("dyn-btn") == "点击次数：2",
+                "DemoPage pointer interaction after replacement");
             ClickUi("g3-demo-page");
             ClickPage("change");
             Check(viewer.Document!.GetText("count") == "01", "G3 pointer interaction after replacement");
@@ -174,22 +179,22 @@ internal static class BrowserShellChecks
         }
         void Complete(int index, string text) => handler.Pending[index].SetResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StringContent("<div id='external'>" + text + "</div><script>document.getElementById('external').textContent='executed'</script>")
+            Content = new StringContent("<div id='external'>" + text + "</div><script>document.getElementById('external').textContent+=':executed'</script>")
         });
         Submit("first");
         Complete(0, "first");
         var original = viewer.Document;
         Pump(() => !ReferenceEquals(original, viewer.Document));
-        Check(viewer.Document!.GetText("external") == "first", "host loads external HTML without scripts");
+        Check(viewer.Document!.GetText("external") == "first:executed", "trusted network document runs scripts");
         Submit("stale");
         Submit("latest");
         Complete(2, "latest");
         original = viewer.Document;
         Pump(() => !ReferenceEquals(original, viewer.Document));
-        Check(viewer.Document!.GetText("external") == "latest", "latest navigation wins");
+        Check(viewer.Document!.GetText("external") == "latest:executed", "latest navigation wins");
         Complete(1, "stale");
         for (int i = 0; i < 20; i++) { platform.RunFrame(); Thread.Sleep(1); }
-        Check(viewer.Document.GetText("external") == "latest", "late response ignored");
+        Check(viewer.Document.GetText("external") == "latest:executed", "late response ignored");
         Submit("cancelled");
         host.Root.Input.DispatchClick(Find(host.Root.RootElement, "g3-demo-page")!);
         platform.RunFrame();
@@ -401,6 +406,9 @@ internal static class BrowserShellChecks
         Check(ShoneBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult() == "<p>fixture</p>", "bounded HTTP response");
         handler.Mode = "redirect";
         Check(ShoneBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult() == "<p>fixture</p>", "relative redirect");
+        handler.Mode = "forbidden";
+        Check(ShoneBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult() == "<p>403</p>",
+            "HTTP error pages keep their document body");
         foreach (string mode in new[] { "unsafe", "loop", "large", "failure" })
         {
             handler.Mode = mode;
@@ -429,10 +437,13 @@ internal static class BrowserShellChecks
                 redirect.Headers.Location = new Uri(Mode == "unsafe" ? "file:///C:/blocked" : Mode == "loop" ? "/" : "/next", UriKind.RelativeOrAbsolute);
                 return Task.FromResult(redirect);
             }
-            var response = new HttpResponseMessage(Mode == "failure" ? HttpStatusCode.Forbidden : HttpStatusCode.OK)
+            if (Mode == "failure") throw new HttpRequestException("Fixture transport failure");
+            var response = new HttpResponseMessage(Mode == "forbidden" ? HttpStatusCode.Forbidden : HttpStatusCode.OK)
             {
-                Content = Mode == "large" ? new ByteArrayContent(new byte[2_000_001]) : new StringContent("<p>fixture</p>")
+                Content = new StringContent(Mode == "forbidden" ? "<p>403</p>" : "<p>fixture</p>")
             };
+            // Exercise the host's current header limit without allocating a 64 MiB payload.
+            if (Mode == "large") response.Content.Headers.ContentLength = HtmlHostResponse.MaxResourceBytes + 1L;
             return Task.FromResult(response);
         }
     }

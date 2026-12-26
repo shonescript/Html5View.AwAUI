@@ -26,3 +26,5 @@ dotnet run -c Release --no-build --project tests/Shone.Html5.Checks -- --g4-grid
 ```
 
 脚本遇错即停。按 `artifacts/` 中的日志区分实现缺陷、过期预期和环境问题，修复后重跑相关检查和完整链路。记录命令、环境、证据路径及未验证项。单项通过或空的 `dotnet test` 不能替代完整回归。裁剪与 NativeAOT 在隔离副本中验证，避免改写锁文件。
+
+Windows x64 发布预检使用 `.\Verify-G3Release.cmd`，脚本自动创建副本。无参数运行后若返回 2，核对 `STATUS.txt` 和各子命令退出码，区分预检结果与尚缺的发布验收证据。详见 [NativeAOT 验证记录](docs/Html5View%20NativeAOT验证记录.md)。

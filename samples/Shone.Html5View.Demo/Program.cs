@@ -59,7 +59,7 @@ internal sealed class DemoApplication : Application
                 var surface = Find(current.Root.RootElement, "html5-viewport");
                 if (page == null || surface == null) { window.Close(); return; }
                 Point point;
-                if (stage is 0 or 4 && page.GetText("count") == "00")
+                if (stage is 0 or 5 && page.GetText("count") == "00")
                 {
                     var button = page.GetBoundingClientRect("change");
                     var bounds = surface.GetBoundingClientRect();
@@ -68,14 +68,26 @@ internal sealed class DemoApplication : Application
                 else if (stage == 1 && page.GetText("count") == "01") point = Center("demo-page");
                 else if (stage == 2 && _browser!.Address == "demo:DemoPage")
                 {
-                    var button = page.GetBoundingClientRect("next");
-                    var bounds = surface.GetBoundingClientRect();
-                    point = new Point(bounds.X + button.X + 8, bounds.Y + button.Y + 8);
+                    // The current DemoPage dispatches one synthetic click during setup.
+                    // Scroll the event example into view before testing a real pointer.
+                    var button = page.GetBoundingClientRect("dyn-btn");
+                    stage++;
+                    current.FrameCompleted += Completed;
+                    page.ScrollTo(page.ScrollY + button.Y - 100);
+                    return;
                 }
-                else if (stage == 3 && page.GetText("details").Contains("1")) point = Center("g3-demo-page");
+                else if (stage == 3 && page.GetText("dyn-bubble") == "1")
+                {
+                    var button = page.GetBoundingClientRect("dyn-btn");
+                    var bounds = surface.GetBoundingClientRect();
+                    point = new Point(bounds.X + (button.X + button.Width / 2) * page.Zoom,
+                        bounds.Y + (button.Y + button.Height / 2) * page.Zoom);
+                }
+                else if (stage == 4 && page.GetText("dyn-bubble") == "2" && page.GetText("dyn-btn") == "点击次数：2")
+                    point = Center("g3-demo-page");
                 else
                 {
-                    SmokePassed = stage == 5 && page.GetText("count") == "01" && page.GetText("log").Contains("26 cm");
+                    SmokePassed = stage == 6 && page.GetText("count") == "01" && page.GetText("log").Contains("26 cm");
                     window.Close();
                     return;
                 }

@@ -21,4 +21,7 @@
     <None Update="Canvas2D/LICENSE" TargetPath="AwAUI.Canvas2D.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../external/Jaunt.X/LICENSE" TargetPath="Jaunt.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <Folder Include="SimdCodecs\" />
+  </ItemGroup>
 </Project>

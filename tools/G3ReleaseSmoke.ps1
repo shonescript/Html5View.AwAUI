@@ -31,11 +31,17 @@ function Publish([string]$project, [string]$name, [string]$mode) {
     if ($mode -eq 'aot') { $flags += '-p:PublishAot=true' }
     $flags += @('-o',$dir)
     Invoke-Logged "publish-$name-$mode" 'dotnet' (@('publish',$project) + $flags)
-    foreach ($notice in @('Jaunt.LICENSE.txt','Jaunt.THIRD_PARTY_NOTICES.md','AwAUI.Canvas2D.LICENSE.txt')) {
+    $notices = @('Jaunt.LICENSE.txt','Jaunt.THIRD_PARTY_NOTICES.md','AwAUI.Canvas2D.LICENSE.txt','SimdCodecs.LICENSE.txt')
+    if ($name -eq 'Shone.Html5View.Demo') { $notices += 'SharpH26X.LICENSE.txt' }
+    foreach ($notice in $notices) {
         if (-not (Test-Path -LiteralPath (Join-Path $dir $notice) -PathType Leaf)) { throw "Missing $notice in $dir" }
     }
+    # Only the Windows comparison hosts use WebView. The renderer and GPU probe remain independent.
+    $comparisonHost = $mode -eq 'trim' -and $name -in @('Shone.Html5View.Demo','Shone.Html5.Checks')
     foreach ($dll in Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.dll') {
-        if ($dll.Name -match '^(AwAUI\.WebView.*|AwAUI\.Canvas2D|Jaunt\.Jit|Jaunt\.Generators|Microsoft\.CodeAnalysis.*)\.dll$' -or
+        if ($comparisonHost -and $dll.Name -in @('AwAUI.WebView.dll','AwAUI.WebView.Desktop.dll','AwAUI.WebView.Win32.dll')) { continue }
+        if ($dll.Name -match '^(AwAUI\.WebView.*|AwAUI\.Canvas2D|Jaunt\.Jit|Jaunt\.Generators|Microsoft\.CodeAnalysis.*|SharpMP4)\.dll$' -or
+            ($name -ne 'Shone.Html5View.Demo' -and $dll.Name -in @('SharpH26X.dll','SharpMP4Common.dll')) -or
             ($mode -eq 'aot' -and $dll.Name -match '^(coreclr|clrjit|hostfxr|hostpolicy|Shone\..*)\.dll$')) {
             throw "Unexpected runtime dependency $($dll.FullName)"
         }
@@ -44,9 +50,9 @@ function Publish([string]$project, [string]$name, [string]$mode) {
 }
 function Run-Checks([string]$exe, [string]$tag) {
     foreach ($case in @(
-        @('g3-all','--g3-all'), @('g2','--g2'),
+        @('g3-all','--g3-all'), @('g2','--g2'), @('browser-shell','--browser-shell'),
         @('g4-table','--g4'), @('g4-grid','--g4-grid'), @('g4-flow','--g4-flow'), @('g4-nesting','--g4-nesting'),
-        @('g3-lifetime','--g3-lifetime')
+        @('g4-runtime','--g4-runtime'), @('g4-pseudo','--g4-pseudo'), @('g3-lifetime','--g3-lifetime')
     )) { Invoke-Logged "$tag-$($case[0])" $exe @($case[1]) }
 }
 
@@ -97,6 +103,15 @@ try {
     Push-Location $snapshot
     try {
         Invoke-Logged 'restore-locked' 'dotnet' @('restore','Html5View.slnx','--locked-mode')
+        # Inspect the inputs too: native linking may hide dependencies from the DLL scan.
+        foreach ($project in @('src/Shone.Html5.Core','src/Shone.Html5View','tools/Shone.Html5.GpuProbe')) {
+            $assets = Get-Content -LiteralPath "$project/obj/project.assets.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($library in $assets.libraries.PSObject.Properties.Name) {
+                if ($library -match '^(AwAUI\.WebView[^/]*|SharpH26X|SharpMP4Common|SharpMP4|Jaunt\.Jit)/') {
+                    throw "Unexpected dependency $library in $project"
+                }
+            }
+        }
         foreach ($tag in @('trim','aot')) {
             $demo = Publish 'samples/Shone.Html5View.Demo/Shone.Html5View.Demo.csproj' 'Shone.Html5View.Demo' $tag
             Invoke-Logged "$tag-demo-smoke" $demo @('--smoke')
