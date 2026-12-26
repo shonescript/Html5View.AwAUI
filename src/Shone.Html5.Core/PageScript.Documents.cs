@@ -4,7 +4,7 @@ namespace Shone.Html5;
 
 internal sealed partial class PageScript
 {
-    private static void BindDocuments(JsEngine engine, DomTree dom)
+    private void BindDocuments(JsEngine engine, DomTree dom)
     {
         engine.SetFunction<int,int,int>("__page_documentPosition", dom.DocumentPosition);
         engine.SetFunction<int,string>("__page_docType", dom.ContentType);
@@ -17,7 +17,7 @@ internal sealed partial class PageScript
         engine.SetFunction("__page_setAttrNS",(ref JsCallContext c) =>
         {
             dom.SetAttribute(c.GetInt32(0), c.GetString(1)!, c.GetString(2), c.GetString(3));
-            return default;
+            return RunInsertedScripts(ref c);
         });
         engine.SetFunction<string,string,int>("__page_qualifiedElement",dom.QualifiedElement);
         engine.SetFunction<string,int>("__page_newDocument",dom.NewDocument);
@@ -45,6 +45,11 @@ internal sealed partial class PageScript
 
     private const string DocumentBindings = """
           const frameViews=new WeakMap();
+          // A same-origin initial about:blank frame shares the document's
+          // realm. Keep its intrinsics available to library feature probes
+          // even after a polyfill replaces a property on the top window.
+          const blankIntrinsics={Promise,Array,Object,String,Number,Boolean,Error,TypeError,Map,Set,
+            WeakMap,WeakSet,Symbol,RegExp,Date,JSON,Math,ArrayBuffer,Uint8Array};
           Document.prototype.hasFocus=function(){
             if(!(this instanceof Document))throw new TypeError('Illegal invocation');
             return this===doc;
@@ -87,6 +92,11 @@ internal sealed partial class PageScript
             };
             view.scroll=view.scrollTo;
             Object.setPrototypeOf(view,EventTarget.prototype);
+            if(host.blankFrame(id)){
+              for(const name of Object.keys(blankIntrinsics))
+                Object.defineProperty(view,name,{value:blankIntrinsics[name],writable:true,configurable:true});
+              view.globalThis=view;
+            }
             view.window=view.self=view.frames=view;
             frameViews.set(frame,{version,view});
             return view;

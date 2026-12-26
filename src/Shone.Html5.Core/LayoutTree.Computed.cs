@@ -230,6 +230,12 @@ internal sealed partial class LayoutTree
             "color-interpolation-filters" => "linearRGB",
             "backdrop-filter" => FilterText(id, s.BackdropFilter),
             "z-index" => s.Grid?.ZIndex?.ToString(CultureInfo.InvariantCulture) ?? "auto",
+            "align-items" => s.Grid?.AlignItems switch
+            {
+                GridAlign.FlexStart => "flow-start", GridAlign.FlexEnd => "flow-end",
+                GridAlign.Start => "start", GridAlign.End => "end", GridAlign.Baseline => "baseline",
+                GridAlign.Center => "center", GridAlign.Stretch => "stretch", _ => "normal"
+            },
             "border-collapse" => s.Collapse ? "collapse" : "separate",
             "border-spacing" => s.SpacingX == s.SpacingY ? Pixels(s.SpacingX) : Pixels(s.SpacingX) + " " + Pixels(s.SpacingY),
             "transform" when s.HasTransform && s.Transform.Spatial != null => Matrix3DText(s.Transform, rect),

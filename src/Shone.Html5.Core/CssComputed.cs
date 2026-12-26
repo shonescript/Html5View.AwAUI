@@ -108,7 +108,9 @@ internal sealed partial class CssCascade
         ref readonly var lh = ref values[(int)Property.LineHeight];
         float lineScale = nativeControl && lh.Rank == 0 ? -1 : lh.Rank == 0 || lh.Unit == Unit.Inherit ? parent.LineScale :
             lh.Unit == Unit.Initial ? 1.25f : lh.Unit == Unit.Multiple ? lh.Number : -1;
-        float line = nativeControl && lh.Rank == 0 ? font * (textArea ? 1.1f : 1.2f) : lineScale >= 0 ? Math.Min(16_777_216, lineScale * font) :
+        // Native controls establish their own font and normal line box. Keep
+        // author line heights, including explicit inheritance, on the CSS path.
+        float line = nativeControl && lh.Rank == 0 ? font * (textArea ? 1.075f : buttonControl ? 1.17f : 1.14f) : lineScale >= 0 ? Math.Min(16_777_216, lineScale * font) :
             Scalar(values, Property.LineHeight, parent.LineHeight, parent.LineHeight, em: font);
         int defaultWeight = tag is "th" or "strong" or "b" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" ? 700 : nativeControl ? 400 : parent.FontWeight;
         int weight = (int)Scalar(values, Property.Bold, defaultWeight, parent.FontWeight, 400);

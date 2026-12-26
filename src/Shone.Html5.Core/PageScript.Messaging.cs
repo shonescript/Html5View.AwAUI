@@ -48,7 +48,13 @@ internal sealed partial class PageScript
                   result=new type(buffer,value.byteOffset,value.length);
                 }
               }else if(blobData.has(value)){
-                charge(value.size);result=new Blob([value],{type:value.type});
+                const data=asBlob(value),file=fileMetadata.get(value);
+                charge(data.size);
+                if(file){
+                  charge((file.name.length+(file.relativePath?.length??0))*2);
+                  result=new File([value],file.name,{type:data.type,lastModified:file.lastModified});
+                  fileMetadata.get(result).relativePath=file.relativePath;
+                }else result=new Blob([value],{type:data.type});
               }else if(value instanceof Map){
                 result=new Map();seen.set(value,result);
                 for(const [key,entry] of value)result.set(visit(key,depth+1),visit(entry,depth+1));

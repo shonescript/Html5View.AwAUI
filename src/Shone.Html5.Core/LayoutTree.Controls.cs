@@ -118,15 +118,14 @@ internal sealed partial class LayoutTree
     private int SelectRows(int id) => int.TryParse(_dom.Attribute(id,"size"),out int size) && size>0
         ? Math.Min(1024,size) : _dom.Attribute(id,"multiple")!=null ? 4 : 1;
 
-    private static float SelectRowHeight(BoxStyle style) => Math.Max(style.LineHeight + 3.4f, style.FontSize * 1.45f);
+    private static float SelectRowHeight(in BoxStyle style) => Math.Max(style.LineHeight + 3, style.FontSize * 1.425f);
 
     private string OptionLabel(int option) => _dom.Attribute(option,"label") ?? _dom.TextContent(option).Trim();
 
     private ControlText ChoiceLabel(int id,string value,BoxStyle style)
     {
         if (_controlText.TryGetValue(id,out var entry) && entry.Value==value && entry.Style==style) return entry;
-        var layout=_text.CreateLayout(value,Formatting(style with { WhiteSpace=WhiteSpace.NoWrap }),1000000);
-        layout.Layout(1000000);
+        var layout = LayoutText(value, style with { WhiteSpace = WhiteSpace.NoWrap }, 1_000_000);
         _paragraphs++;
         return _controlText[id]=new(value,style,layout.Width,layout);
     }
@@ -153,8 +152,8 @@ internal sealed partial class LayoutTree
                 _selectStart[id] = visibleRows <= 1 ? 0 : Math.Min(start, Math.Max(0, options.Count - visibleRows));
             }
             int selectRows = SelectRows(id);
-            width ??= MathF.Ceiling(longest) + (selectRows == 1 ? 22 : 19);
-            height ??= selectRows == 1 ? Math.Max(s.LineHeight, s.FontSize * 1.26f) : selectRows * SelectRowHeight(s);
+            width ??= longest + (selectRows == 1 ? 22 : 19);
+            height ??= selectRows == 1 ? Math.Max(s.LineHeight, s.FontSize * 1.23f) : selectRows * SelectRowHeight(s);
             return;
         }
         if (tag is "progress" or "meter") { width ??= (tag == "meter" ? 5 : 10)*s.FontSize; height ??= s.FontSize; return; }

@@ -125,9 +125,9 @@ internal sealed partial class PageScript
                 check();
               });
             }
-            get width() { return this.isConnected ? this.offsetWidth : Number(this.getAttribute('width') ?? this.naturalWidth); }
+            get width() { return this.isConnected ? Math.round(host.scrollMetric(idOf(this),6)) : Number(this.getAttribute('width') ?? this.naturalWidth); }
             set width(value) { this.setAttribute('width',value >>> 0); }
-            get height() { return this.isConnected ? this.offsetHeight : Number(this.getAttribute('height') ?? this.naturalHeight); }
+            get height() { return this.isConnected ? Math.round(host.scrollMetric(idOf(this),7)) : Number(this.getAttribute('height') ?? this.naturalHeight); }
             set height(value) { this.setAttribute('height',value >>> 0); }
           }
           function Image(width,height){
@@ -353,7 +353,8 @@ internal sealed partial class PageScript
           for (const prop of ['name', 'content', 'media']) semanticStringAttribute(HTMLMetaElement, prop);
           semanticStringAttribute(HTMLMetaElement, 'httpEquiv', 'http-equiv');
           semanticStringAttribute(HTMLStyleElement, 'media');
-          semanticBooleanAttribute(HTMLScriptElement, 'async');
+          semanticProperty(HTMLScriptElement,'async',id=>host.scriptAsync(id),
+            (id,value)=>host.setScriptAsync(id,!!value));
           semanticBooleanAttribute(HTMLScriptElement, 'defer');
           semanticBooleanAttribute(HTMLScriptElement, 'noModule', 'nomodule');
           for(const prop of ['type','integrity'])semanticStringAttribute(HTMLScriptElement,prop);

@@ -14,10 +14,13 @@ internal sealed partial class PageScript
     private readonly IJsModuleResolver? _moduleResolver;
     private readonly HashSet<string> _openModules = [];
     private readonly Dictionary<string, List<Action<Exception?>>> _moduleCompletions = new(StringComparer.Ordinal);
+    private Queue<(string Id, List<Action<Exception?>> Callbacks, Exception? Error)>? _settledModules;
+    private bool _deliveringModules;
     private JsFunction? _importInline;
     private readonly Dictionary<string, string?> _importMapImports = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, string?>> _importMapScopes = new(StringComparer.Ordinal);
     private readonly Dictionary<int, Exception> _inlineModuleCompileErrors = [];
+    private readonly Dictionary<string, string> _insertedModuleBases = new(StringComparer.Ordinal);
     private Uri? _importMapBase;
 
     internal sealed record ExternalModuleSource(string Id, byte[] Bytes, string Source);
@@ -66,6 +69,8 @@ internal sealed partial class PageScript
         public JsModuleSource? Resolve(string specifier, string? referrerId,
             IReadOnlyDictionary<string, string> attributes)
         {
+            if (referrerId != null && page._insertedModuleBases.TryGetValue(referrerId, out var documentBase))
+                referrerId = documentBase;
             if (page.TryResolveImportMap(specifier, referrerId, out string? mapped, out bool blocked))
             {
                 if (blocked) return null;
@@ -317,6 +322,8 @@ internal sealed partial class PageScript
 
     private Uri DynamicModuleReferrer(string? referrerId, Uri fallback)
     {
+        if (referrerId != null && _insertedModuleBases.TryGetValue(referrerId, out var documentBase))
+            referrerId = documentBase;
         if (Uri.TryCreate(referrerId, UriKind.Absolute, out var referrer) && referrer.Scheme is "http" or "https")
             return new Uri(referrer.GetLeftPart(UriPartial.Query));
         if (_environment?.Invoke("base") is { } baseAddress &&
@@ -325,9 +332,11 @@ internal sealed partial class PageScript
         return fallback;
     }
 
-    private bool TryResolveDynamicModuleAddress(string specifier, string? referrerId, out Uri address)
+    internal bool TryResolveDynamicModuleAddress(string specifier, string? referrerId, out Uri address)
     {
         address = null!;
+        if (referrerId != null && _insertedModuleBases.TryGetValue(referrerId, out var documentBase))
+            referrerId = documentBase;
         if (specifier.Length is 0 or > 4096 || HasControlCharacter(specifier) || specifier.Contains('\\')) return false;
         if (TryResolveImportMap(specifier, referrerId, out string? mapped, out bool blocked))
         {
@@ -339,8 +348,8 @@ internal sealed partial class PageScript
         if (basis == null && _environment?.Invoke("base") is { } baseAddress &&
             Uri.TryCreate(baseAddress, UriKind.Absolute, out var parsedBase) && parsedBase.Scheme is "http" or "https")
             basis = parsedBase;
-        bool absolute = Uri.TryCreate(specifier, UriKind.Absolute, out Uri? requested);
-        bool supported = absolute && requested!.Scheme is "http" or "https" ||
+        bool absolute = Uri.TryCreate(specifier, UriKind.Absolute, out Uri? requested) && requested.Scheme is "http" or "https";
+        bool supported = absolute ||
             specifier.StartsWith("./", StringComparison.Ordinal) || specifier.StartsWith("../", StringComparison.Ordinal) ||
             specifier.StartsWith('/', StringComparison.Ordinal) || specifier.StartsWith("//", StringComparison.Ordinal);
         if (!supported) return false;
@@ -601,20 +610,15 @@ internal sealed partial class PageScript
             }
             _moduleCompletions.Add(id, [completed]);
             _openModules.Add(id);
-            try { engine.Invoke(_importInline!, id); }
-            catch
-            {
-                _openModules.Remove(id);
-                _moduleCompletions.Remove(id);
-                throw;
-            }
+            engine.Invoke(_importInline!, id);
             Checkpoint(engine);
             ReportErrors(id);
         }
         catch (Exception error)
         {
+            _openModules.Remove(id);
             if (_moduleCompletions.Remove(id, out var callbacks))
-                foreach (var callback in callbacks) callback(error);
+                (_settledModules ??= []).Enqueue((id, callbacks, error));
             throw;
         }
         finally { Exit(engine); }
@@ -653,6 +657,21 @@ internal sealed partial class PageScript
         RunExternalModule($"inline:{index}", completed);
     }
 
+    internal IReadOnlyList<JsModuleRequest> RegisterInsertedModule(string id, string source, Uri? address)
+    {
+        var module = JsCompiler.CompileModule(source, new JsCompileOptions
+        {
+            SourceName = id,
+            MaxSourceLength = CompileOptions.MaxSourceLength,
+            MaxNestingDepth = CompileOptions.MaxNestingDepth,
+            MaxNodes = CompileOptions.MaxNodes,
+            Timeout = CompileDeadline
+        });
+        if (address != null) _insertedModuleBases[id] = address.AbsoluteUri;
+        _modules!.Add(id, module);
+        return module.RequestedModuleRequests;
+    }
+
     private JsValue ModuleDone(ref JsCallContext context)
     {
         string id = context.GetString(0)!;
@@ -660,12 +679,34 @@ internal sealed partial class PageScript
         Exception? error = null;
         if (context.ArgumentCount > 1)
         {
-            error = JsException.FromThrownValue(context[1]);
-            _reported ??= error;
+            try { error = JsException.FromThrownValue(context[1]); }
+            catch (Exception failure) when (failure is not OutOfMemoryException) { error = failure; }
         }
         if (_moduleCompletions.Remove(id, out var callbacks))
-            foreach (var completed in callbacks) completed(error);
-        if (_openModules.Count == 0) _requestFrame?.Invoke();
+            (_settledModules ??= []).Enqueue((id, callbacks, error));
         return default;
+    }
+
+    // Completing a module can run the next ordered/deferred script, including
+    // another import. Never re-enter the VM from a Promise reaction. Preserve
+    // the original rejection and its JS stack independently of callback errors.
+    private void DeliverSettledModules()
+    {
+        if (_deliveringModules || _settledModules is not { Count: > 0 } queue) return;
+        _deliveringModules = true;
+        try
+        {
+            while (queue.TryDequeue(out var result))
+            {
+                if (result.Error != null) OnError?.Invoke(result.Id, result.Error);
+                foreach (var callback in result.Callbacks)
+                {
+                    try { callback(result.Error); }
+                    catch (Exception error) when (error is not OutOfMemoryException) { OnError?.Invoke(result.Id, error); }
+                }
+            }
+            if (_openModules.Count == 0) _requestFrame?.Invoke();
+        }
+        finally { _deliveringModules = false; }
     }
 }

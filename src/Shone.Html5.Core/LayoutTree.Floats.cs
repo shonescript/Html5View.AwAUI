@@ -145,7 +145,7 @@ internal sealed partial class LayoutTree
             ChargeFlow(1 + text.Length / 16);
             _paragraphs++;
             // Fragments separated by float bands or columns continue the same paragraph.
-            var layout = _text.CreateLayout(text, FragmentStyle(style, sourceStart), available);
+            var layout = LayoutFragment(text, style, sourceStart, available);
             if (layout.LineCount == 0) break;
             if (layout.GetLine(0).Width > available && float.IsFinite(band.Next))
             {
@@ -175,13 +175,14 @@ internal sealed partial class LayoutTree
         y = cursor - dy;
     }
 
-    private ParagraphStyle FragmentStyle(in BoxStyle style, int start) =>
-        start == 0 || style.TextIndent == default ? Formatting(style) : Formatting(style with { TextIndent = default });
+    private TextLayout LayoutFragment(string text, in BoxStyle style, int start, float width) =>
+        start == 0 || style.TextIndent == default ? LayoutText(text, style, width) :
+            LayoutText(text, style with { TextIndent = default }, width);
 
     private TextLayout Shape(string text, in BoxStyle style, float width, int start)
     {
         _paragraphs++;
-        return _text.CreateLayout(text, FragmentStyle(style, start), width);
+        return LayoutFragment(text, style, start, width);
     }
 
     private void AddText(int owner, int leaf, FragmentFlow flow, TextLayout layout, float x, float dy, ref float y, int start, int length)

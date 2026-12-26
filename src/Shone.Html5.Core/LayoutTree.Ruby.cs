@@ -12,7 +12,7 @@ internal sealed partial class LayoutTree
     {
         var flow = StartFragments(id);
         var style = _boxes[id].Style with { Align = TextAlign.Start, WhiteSpace = WhiteSpace.NoWrap };
-        float x = 0, over = 0, under = 0;
+        float x = 0, under = 0;
         for (int first = NextFormattingItem(id, -1, false); first >= 0;)
         {
             ChargeFlow();
@@ -38,19 +38,14 @@ internal sealed partial class LayoutTree
             {
                 flow.Add(new() { Node = annotation, Inline = note, Height = note.Height },
                     x + (width - note.Layout.Width) / 2, -note.Height, 0);
-                over = Math.Max(over, note.Height);
             }
             x += width;
             first = next;
         }
-        for (int i = 0; i < flow.Offsets.Count; i++)
-        {
-            var point = flow.Offsets[i];
-            point.Y += over;
-            flow.Offsets[i] = point;
-        }
-        FinishFragments(flow, over + under, over + under);
+        // Keep the base on the surrounding baseline. The negative annotation
+        // offsets are indexed as ink overflow by FinishFragments.
+        FinishFragments(flow, under, under);
         flow.ContentWidth = x;
-        return new Size(x, over + under);
+        return new Size(x, under);
     }
 }

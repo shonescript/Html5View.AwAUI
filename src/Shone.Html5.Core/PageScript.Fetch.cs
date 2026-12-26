@@ -73,6 +73,8 @@ internal sealed partial class PageScript
             {
                 var (state, response, error) = item;
                 if (!_fetches.Remove(state.Token.Request.Generation)) continue;
+                _operation = error == null ? "response" : "reject";
+                _operationId = state.Token.Request.Generation;
                 try
                 {
                     if (error != null) engine.Invoke(state.Reject, error.Message, error is OperationCanceledException);
@@ -232,9 +234,11 @@ internal sealed partial class PageScript
             append('--'+boundary+'--\r\n');
             return {data:joinBytes(chunks),type:'multipart/form-data; boundary='+boundary};
           }
-          function initializeBody(self,body,headers){
+          function initializeBody(self,body,headers,network=false){
             let data=null,type='';
-            if(body!=null){
+            if(network&&body!=null){
+              data=body.base64;
+            }else if(body!=null){
               if(blobData.has(body)){
                 const blob=asBlob(body);data=blob.bytes;type=blob.type;
               }else if(body instanceof FormData){
@@ -250,19 +254,34 @@ internal sealed partial class PageScript
               if(data.length>2000000)throw new RangeError('Body limit exceeded');
               if(type&&!headers.has('content-type'))headers.set('content-type',type);
             }
-            const state={data,headers,stream:null,used:false};
+            const state={data,headers,stream:null,used:false,size:network?(body?.size??0):(data?.length??0)};
             bodyStates.set(self,state);
-            if(data!==null)state.stream=new ReadableStream({
+            if(data!==null)state.stream=makeBodyStream(state);
+          }
+          function makeBodyStream(state){
+            return new ReadableStream({
               pull(controller){
                 if(state.signal?.aborted)throw state.signal.reason;
                 if(state.used)throw new TypeError('Body already consumed');
                 state.used=true;
-                if(data.length)controller.enqueue(data.slice());
+                const encoded=typeof state.data==='string',bytes=takeBodyData(state,true,false);
+                if(bytes.length)controller.enqueue(encoded?bytes:bytes.slice());
                 controller.close();
               }
             });
           }
-          function bodyContent(self,consume){
+          function takeBodyData(state,consume,text){
+            const data=state.data;
+            if(consume)state.data=null;
+            if(typeof data==='string'){
+              if(!text)return Uint8Array.fromBase64(data);
+              const decoded=host.decodeText('utf-8',data,false);
+              return decoded.charCodeAt(0)===0xfeff?decoded.slice(1):decoded;
+            }
+            if(text)return data===null?'':new TextDecoder().decode(data);
+            return data;
+          }
+          function bodyContent(self,consume,text=false){
             const state=bodyState(self);
             if(state.signal?.aborted)throw state.signal.reason;
             if(state.used||state.stream?._disturbed||state.stream?.locked)throw new TypeError('Body already consumed');
@@ -270,7 +289,7 @@ internal sealed partial class PageScript
               state.used=true;
               state.stream._controller.close();
             }
-            return state.data;
+            return takeBodyData(state,consume,text);
           }
           class FetchBody {
             get headers(){return bodyState(this).headers}
@@ -278,7 +297,7 @@ internal sealed partial class PageScript
             get bodyUsed(){const state=bodyState(this);return state.used||!!(state.stream?._disturbed)}
             async arrayBuffer(){return bodyContent(this,true)?.slice().buffer??new ArrayBuffer(0)}
             async bytes(){return bodyContent(this,true)?.slice()??new Uint8Array()}
-            async text(){return new TextDecoder().decode(bodyContent(this,true)??new Uint8Array())}
+            async text(){return bodyContent(this,true,true)}
             async json(){return JSON.parse(await this.text())}
             async blob(){
               const bytes=bodyContent(this,true);
@@ -352,6 +371,7 @@ internal sealed partial class PageScript
             get signal(){return requestStates.get(this).signal}
             clone(){return new Request(this.url,{...requestStates.get(this),headers:this.headers,body:bodyContent(this,false)})}
           }
+          const networkResponse = {};
           class Response extends FetchBody {
             constructor(body=null,init={}){
               super();init??={};
@@ -359,7 +379,7 @@ internal sealed partial class PageScript
               if(!Number.isInteger(status)||status<200||status>599)throw new RangeError('Invalid status');
               if(/[^\t\x20-\x7e\x80-\xff]/.test(statusText))throw new TypeError('Invalid status text');
               if(body!=null&&[204,205,304].includes(status))throw new TypeError('Body forbidden');
-              initializeBody(this,body,new Headers(init.headers));
+              initializeBody(this,body,new Headers(init.headers),arguments[2]===networkResponse);
               responseStates.set(this,{status,statusText,url:'',redirected:false,type:'default'});
             }
             get status(){return responseStates.get(this).status}
@@ -427,9 +447,10 @@ internal sealed partial class PageScript
               const ok=(status,size,finalUrl,redirected,statusText,cors)=>{
                 s.actions.delete(cancel);
                 try{
-                  const bytes=method==='HEAD'||[204,205,304].includes(status)?null:new Uint8Array(size);
-                  if(bytes)for(let i=0;i<size;i+=196608)bytes.set(Uint8Array.fromBase64(host.bodyChunk(i)),i);
-                  const response=new Response(bytes,{status,statusText,headers:host.responseHeaders()});
+                  const empty=method==='HEAD'||[204,205,304].includes(status);
+                  if(!empty&&size>2000000)throw new RangeError('Body limit exceeded');
+                  const body=empty?null:{size,base64:host.bodyData()};
+                  const response=new Response(body,{status,statusText,headers:host.responseHeaders()},networkResponse);
                   bodyState(response).signal=s;
                   frozenHeaders.add(response.headers);
                   const address=finalUrl||url;
@@ -552,17 +573,18 @@ internal sealed partial class PageScript
               this._responseHeaders=response.headers;
               this._change(2);
               if(!this._active(c))return;
-              const bytes=bodyContent(response,true)??new Uint8Array();
-              const progress={lengthComputable:true,loaded:bytes.length,total:bytes.length};
-              if(this.responseType==='arraybuffer')this._value=bytes.slice().buffer;
-              else if(this.responseType==='blob')this._value=new Blob([bytes],{type:response.headers.get('content-type')??''});
-              else {
-                const text=new TextDecoder().decode(bytes);
+              const size=bodyState(response).size;
+              const progress={lengthComputable:true,loaded:size,total:size};
+              if(this.responseType==='arraybuffer'||this.responseType==='blob'){
+                const bytes=bodyContent(response,true)??new Uint8Array();
+                this._value=this.responseType==='arraybuffer'?bytes.slice().buffer:new Blob([bytes],{type:response.headers.get('content-type')??''});
+              }else{
+                const text=bodyContent(response,true,true);
                 if(this.responseType==='json'){
                   try{this._value=JSON.parse(text)}catch{this._value=null}
                 }else this._text=text;
               }
-              if(bytes.length){
+              if(size){
                 this._change(3);
                 if(!this._active(c))return;
                 this.dispatchEvent(new ProgressEvent('progress',progress));

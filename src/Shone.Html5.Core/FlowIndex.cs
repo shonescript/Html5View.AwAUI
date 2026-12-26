@@ -23,6 +23,7 @@ internal class FlowIndex
     internal float Total { get; private protected set; }
     internal float Overhang { get; private set; }
     internal float ContentOffset; // extra space above middle/bottom-aligned cell content
+    internal float CollapsedAfter; // last child margin carried outside an auto-height block
     internal bool Horizontal; // all cells of a row share its block origin
     internal int Prefix; // out-of-flow caption / column slots, always at the grid origin
     private int[]? _ends;
@@ -31,7 +32,7 @@ internal class FlowIndex
     internal void Reset()
     {
         Rows.Clear();
-        Total = Overhang = ContentOffset = 0;
+        Total = Overhang = ContentOffset = CollapsedAfter = 0;
         Horizontal = false;
         Prefix = _base = 0;
     }

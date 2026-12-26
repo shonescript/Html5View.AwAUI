@@ -170,7 +170,7 @@ internal static class StaticPageRenderer
         stream.Write(rgb);
     }
 
-    internal static (int Width, int Height, byte[] Rgb) ReadPpm(string path)
+    internal static (int Width, int Height, byte[] Rgb) ReadPpm(string path, int maxHeight = 8192)
     {
         byte[] data = File.ReadAllBytes(path);
         int cursor = 0;
@@ -194,7 +194,7 @@ internal static class StaticPageRenderer
         if (Token() != "P6") throw new InvalidDataException("Only binary P6 PPM baselines are supported.");
         int width = int.Parse(Token(), CultureInfo.InvariantCulture);
         int height = int.Parse(Token(), CultureInfo.InvariantCulture);
-        if (Token() != "255" || width is < 1 or > 8192 || height is < 1 or > 8192) throw new InvalidDataException("Unsupported PPM dimensions or channel depth.");
+        if (Token() != "255" || width is < 1 or > 8192 || height < 1 || height > maxHeight) throw new InvalidDataException("Unsupported PPM dimensions or channel depth.");
         if (cursor >= data.Length || !char.IsWhiteSpace((char)data[cursor])) throw new InvalidDataException("Missing PPM pixel separator.");
         cursor++;
         int count = checked(width * height * 3);

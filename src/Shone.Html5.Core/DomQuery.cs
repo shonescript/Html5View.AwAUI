@@ -120,6 +120,8 @@ internal sealed partial class DomTree
         }
         int copy = Add(original.Tag, original.Text);
         At(copy).Svg = original.Svg;
+        At(copy).CanStartScript = original.CanStartScript;
+        At(copy).ForceAsync = original.ForceAsync;
         if (_qualified.TryGetValue(source,out var qualified)) _qualified[copy] = qualified;
         if (_attributeNamespaces.Count != 0 && original.Attributes is { } attributes)
             foreach (var attr in attributes) SetClonedNamespace(attr.Name);

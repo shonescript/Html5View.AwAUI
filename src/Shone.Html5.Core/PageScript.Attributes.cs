@@ -135,10 +135,22 @@ internal sealed partial class PageScript
           Object.defineProperty(Element.prototype,'attributes',{get(){
             let result=attributeMaps.get(this);
             if(!result){
-              result=new Proxy(new NamedNodeMap(attributeToken,this),{get(map,key,receiver){
-                if(typeof key==='string'&&String(key>>>0)===key)return map.item(key)??undefined;
-                return Reflect.get(map,key,receiver);
-              }});
+              // Indexed and legacy named properties are live. Built-in
+              // members (notably length and item) keep their normal priority.
+              const lookup=(map,key)=>typeof key!=='string'?null:
+                String(key>>>0)===key?map.item(key):map.getNamedItem(key);
+              result=new Proxy(new NamedNodeMap(attributeToken,this),{
+                get(map,key,receiver){
+                  return Reflect.has(map,key)?Reflect.get(map,key,receiver):lookup(map,key)??undefined;
+                },
+                has(map,key){return Reflect.has(map,key)||lookup(map,key)!==null},
+                getOwnPropertyDescriptor(map,key){
+                  if(Reflect.has(map,key))return Reflect.getOwnPropertyDescriptor(map,key);
+                  if(!Reflect.isExtensible(map))return undefined;
+                  const value=lookup(map,key);
+                  if(value!==null)return {value,configurable:true,enumerable:String(key>>>0)===key};
+                }
+              });
               attributeMaps.set(this,result);
             }
             return result;

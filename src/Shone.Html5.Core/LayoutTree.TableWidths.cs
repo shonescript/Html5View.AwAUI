@@ -104,7 +104,7 @@ internal sealed partial class LayoutTree
             string value = _dom.TextContent(child);
             if (OnlyCollapsible(value, box.Style.WhiteSpace)) return default;
             _paragraphs++;
-            cell.Text = _text.CreateLayout(value, Formatting(box.Style), float.PositiveInfinity);
+            cell.Text = LayoutText(value, box.Style, float.PositiveInfinity);
         }
         return (cell.Text.MinIntrinsicWidth, cell.Text.MaxIntrinsicWidth);
     }
@@ -131,7 +131,7 @@ internal sealed partial class LayoutTree
                 string value = _dom.TextContent(n);
                 if (OnlyCollapsible(value, s.WhiteSpace)) continue;
                 _paragraphs++;
-                var layout = _text.CreateLayout(value, Formatting(s), float.PositiveInfinity);
+                var layout = LayoutText(value, s, float.PositiveInfinity);
                 lo = layout.MinIntrinsicWidth;
                 hi = layout.MaxIntrinsicWidth;
             }

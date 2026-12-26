@@ -22,6 +22,7 @@ internal sealed partial class DomTree
         internal long AppendOrder;
         internal int Depth;
         internal bool Connected, Exposed, PendingResource, Svg;
+        internal bool CanStartScript, ForceAsync;
         internal string? FormValue;
         internal bool? Checked;
         internal int FormSelectionStart = -1, FormSelectionEnd = -1;
@@ -162,7 +163,21 @@ internal sealed partial class DomTree
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         if (tag[0] == '#' || tag.AsSpan().ContainsAny(" \t\n\r\f<>/")) throw new ArgumentException("Invalid tag.", nameof(tag));
-        return Add(Name(tag), null);
+        int id = Add(Name(tag), null);
+        // Parser-created scripts (including innerHTML) use Add directly. Only
+        // DOM-created script elements enter the dynamic preparation path.
+        if (Tag(id) == "script") At(id).CanStartScript = At(id).ForceAsync = true;
+        return id;
+    }
+
+    internal bool CanStartScript(int id) => Connected(id) && At(id).CanStartScript && !IsSvg(id) &&
+        NamespaceOf(id) == "http://www.w3.org/1999/xhtml";
+    internal void MarkScriptStarted(int id) => At(id).CanStartScript = false;
+    internal bool ScriptAsync(int id) => At(id).ForceAsync || Attribute(id, "async") != null;
+    internal void SetScriptAsync(int id, bool value)
+    {
+        At(id).ForceAsync = false;
+        SetAttribute(id, "async", value ? "" : null);
     }
 
     internal int CreateText(string text) => Add("#text", text ?? throw new ArgumentNullException(nameof(text)));
@@ -260,6 +275,7 @@ internal sealed partial class DomTree
             if (attributeNamespace != null) _attributeNamespaces[(id,name)] = attributeNamespace;
         }
         node.Attributes = attributes.Length == 0 ? null : attributes;
+        if (name == "async" && node.Tag == "script") node.ForceAsync = false;
         if (name == "onwheel")
         {
             if (value == null) _inlineWheel?.Remove(id);
@@ -577,7 +593,7 @@ internal sealed partial class DomTree
                 current.PendingResource = !current.Svg;
                 ImageDisconnected?.Invoke(i);
             }
-            if (connected && current.PendingResource) QueueResource(i);
+            if (connected && (current.PendingResource || current.CanStartScript)) QueueResource(i);
             if (current.Attributes == null) continue;
             if (connected) Index(i, Attribute(i, "id"));
             else Unindex(i, Attribute(i, "id"));

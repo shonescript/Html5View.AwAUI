@@ -877,7 +877,7 @@ internal sealed partial class DomTree
                 if (_scripts?.Count >= 1024) throw new InvalidOperationException("Inline module script count exceeded.");
                 (_scripts ??= []).Add(new(id, text, false, false, true, Module: true, InlineModuleIndex: moduleIndex));
             }
-            else if (tag is "script" or "js" && closed && IsClassic(id))
+            else if (tag is "script" or "js" && closed && tree.IsClassicScript(id))
             {
                 if (_scripts?.Count >= 1024) throw new InvalidOperationException("Inline script count exceeded.");
                 bool external = tree.Attribute(id, "src") != null;
@@ -888,14 +888,18 @@ internal sealed partial class DomTree
             }
         }
 
-        private bool IsClassic(int id)
-        {
-            if (tree.Attribute(id, "nomodule") != null) return false;
-            string? type = tree.Attribute(id, "type");
-            if (type == null && tree.Attribute(id, "language") is { Length: > 0 } language)
-                type = "text/" + language;
-            return type?.Trim().ToLowerInvariant() is null or "" or "text/rms" or "text/javascript" or "application/javascript" or
-                "text/ecmascript" or "application/ecmascript" or "application/x-javascript" or "text/x-javascript";
-        }
+    }
+
+    internal bool IsClassicScript(int id)
+    {
+        if (Attribute(id, "nomodule") != null) return false;
+        string? type = Attribute(id, "type");
+        if (type == null && Attribute(id, "language") is { Length: > 0 } language)
+            type = "text/" + language;
+        return type?.Trim().ToLowerInvariant() is null or "" or "text/rms" or "text/javascript" or "application/javascript" or
+            "text/ecmascript" or "application/ecmascript" or "application/x-javascript" or "text/x-javascript" or
+            "application/x-ecmascript" or "text/x-ecmascript" or "text/jscript" or "text/livescript" or
+            "text/javascript1.0" or "text/javascript1.1" or "text/javascript1.2" or "text/javascript1.3" or
+            "text/javascript1.4" or "text/javascript1.5";
     }
 }

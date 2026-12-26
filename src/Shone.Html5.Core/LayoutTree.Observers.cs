@@ -17,7 +17,7 @@ internal sealed partial class LayoutTree
         if (id >= _boxes.Length || !FixedVisible(id)) return default;
         ref var box = ref _boxes[id];
         if (box.Style.Display == BoxDisplay.Inline && _dom.Tag(id) is not ("img" or "canvas" or "svg" or "iframe" or "video")) return default;
-        var style = box.Style;
+        ref readonly var style = ref box.Style;
         border = box.Local.Size;
         var edges = style.Flow?.Edges;
         return new Rect(style.PaddingLeft - (edges?.Left ?? 0), style.PaddingTop - (edges?.Top ?? 0),

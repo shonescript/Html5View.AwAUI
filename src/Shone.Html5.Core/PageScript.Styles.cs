@@ -100,14 +100,50 @@ internal sealed partial class PageScript
     }
 
     private const string StyleBindings = """
+          // Enumerating every property and allocating hundreds of descriptors
+          // on a one-property getComputedStyle read exhausted the realm budget.
+          const computedNames=Object.keys(CSSStyleDeclaration.prototype).filter(k=>!/[A-Z]/.test(k)&&!k.startsWith('-'));
+          const computedState=new WeakMap();
+          function propertyNames(target){
+            const state=computedState.get(target);
+            if(state.names)return state.names;
+            const custom=state.which<0?'':host.computed(state.id,'--',state.which);
+            return state.names=custom?computedNames.concat([...new Set(custom.split('\n').filter(k=>k.startsWith('--')))]):computedNames;
+          }
+          function computedIndex(target,key){
+            if(typeof key!=='string')return false;
+            if(key.startsWith('--'))return propertyNames(target).includes(key,computedNames.length);
+            return key.length>0&&key.charCodeAt(0)<=57&&String(key>>>0)===key&&(key>>>0)<propertyNames(target).length;
+          }
+          const computedProperties={
+            get(target,key,receiver){
+              if(computedIndex(target,key))return key.startsWith('--')?target.getPropertyValue(key):propertyNames(target)[key];
+              return Reflect.get(target,key,receiver);
+            },
+            has(target,key){return key in target||computedIndex(target,key)},
+            set(target,key,value,receiver){
+              if(computedIndex(target,key))return false;
+              return Reflect.set(target,key,value,receiver);
+            },
+            defineProperty(target,key,descriptor){
+              if(computedIndex(target,key))return false;
+              return Reflect.defineProperty(target,key,descriptor);
+            },
+            preventExtensions(){return false},
+            ownKeys(target){
+              const names=propertyNames(target);
+              return [...names.map((_,i)=>String(i)),...names.slice(computedNames.length),...Reflect.ownKeys(target)];
+            },
+            getOwnPropertyDescriptor(target,key){
+              if(!computedIndex(target,key))return Reflect.getOwnPropertyDescriptor(target,key);
+              return {value:this.get(target,key,target),configurable:true,enumerable:true};
+            }
+          };
           function computedStyle(element,pseudo){
             if(!(element instanceof Element))throw new TypeError('Expected an element');
             const id=idOf(element);
             pseudo=String(pseudo??'').trim().toLowerCase();
             const which=!pseudo?0:/^::?before$/.test(pseudo)?1:/^::?after$/.test(pseudo)?2:-1;
-            const custom=which<0?'':host.computed(id,'--',which);
-            const names=Object.keys(CSSStyleDeclaration.prototype).filter(k=>!/[A-Z]/.test(k)&&!k.startsWith('-'));
-            if(custom)names.push(...custom.split('\n'));
             function read(key){
               key=cssName(key);
               if(!key.startsWith('--'))key=key.toLowerCase();
@@ -124,18 +160,14 @@ internal sealed partial class PageScript
               return which<0?'':host.computed(id,key,which);
             }
             const result=Object.create(CSSStyleDeclaration.prototype);
+            computedState.set(result,{id,which,names:null});
             const deny=()=>{throw new DOMException('Read-only style','NoModificationAllowedError')};
             Object.defineProperties(result,{
-              length:{value:names.length},cssText:{get:()=>'',set:deny},getPropertyValue:{value:read},
-              item:{value:i=>names[i>>>0]??''},getPropertyPriority:{value:()=>''},
-              setProperty:{value:deny},removeProperty:{value:deny},[Symbol.iterator]:{value:()=>names.values()}
+              length:{get:()=>propertyNames(result).length},cssText:{get:()=>'',set:deny},getPropertyValue:{value:read},
+              item:{value:i=>propertyNames(result)[i>>>0]??''},getPropertyPriority:{value:()=>''},
+              setProperty:{value:deny},removeProperty:{value:deny},[Symbol.iterator]:{value:()=>propertyNames(result).values()}
             });
-            for(let i=0;i<names.length;i++){
-              const key=names[i];
-              Object.defineProperty(result,i,{value:key,enumerable:true});
-              if(key.startsWith('--'))Object.defineProperty(result,key,{get:()=>read(key),enumerable:true});
-            }
-            return result;
+            return new Proxy(result,computedProperties);
           }
           globalThis.getComputedStyle=computedStyle;
           Object.defineProperties(Element.prototype,{
@@ -146,12 +178,14 @@ internal sealed partial class PageScript
             clientTop:{get(){return host.offset(idOf(this),4)}}
           });
           class DOMRectReadOnly {
+            #x; #y; #width; #height;
             constructor(x=0,y=0,width=0,height=0){
-              for(const [name,value] of Object.entries({x,y,width,height})) {
-                const captured=+value;
-                Object.defineProperty(this,name,{get(){return captured},enumerable:false,configurable:false});
-              }
+              this.#x=+x;this.#y=+y;this.#width=+width;this.#height=+height;
             }
+            get x(){return this.#x}
+            get y(){return this.#y}
+            get width(){return this.#width}
+            get height(){return this.#height}
             get top(){return Math.min(this.y,this.y+this.height)}
             get bottom(){return Math.max(this.y,this.y+this.height)}
             get left(){return Math.min(this.x,this.x+this.width)}

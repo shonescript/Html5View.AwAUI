@@ -6,6 +6,7 @@ internal sealed partial class PageScript
 {
     private JsFunction? _resizeStep, _sampleIntersections, _intersectionTask, _sampleProgress;
     private LayoutTree? _sampling;
+    private long _resizedAt = -1, _intersectedAt = -1;
 
     private void BindLayoutObservers(JsEngine engine)
     {
@@ -15,6 +16,7 @@ internal sealed partial class PageScript
         });
         engine.SetFunction<JsValue, JsValue, JsValue>("__page_watchLayout", (resize, intersection) =>
         {
+            _resizedAt = _intersectedAt = -1;
             _resizeStep = resize.IsFunction ? JsFunction.FromValue(engine, resize) : null;
             _sampleIntersections = intersection.IsFunction ? JsFunction.FromValue(engine, intersection) : null;
             if (_resizeStep != null || _sampleIntersections != null) _requestFrame?.Invoke();
@@ -41,20 +43,33 @@ internal sealed partial class PageScript
 
     internal void AfterLayout(LayoutTree tree)
     {
-        if (_resizeStep == null && _sampleIntersections == null && _sampleProgress == null &&
+        // A running timer or paint-only frame does not by itself change an
+        // observation. Registrations always invalidate the saved revisions.
+        if ((_resizeStep == null || _resizedAt == tree.VisibilityRevision) &&
+            (_sampleIntersections == null || _intersectedAt == tree.VisibilityRevision) &&
+            _sampleProgress == null &&
             (_painters.Count == 0 || tree.BackgroundOwners.Count == 0 && _paintCache == null)) return;
         var engine = Enter();
         _sampling = tree;
         try
         {
-            for (int pass = 0; _resizeStep != null; pass++)
+            for (int pass = 0; _resizeStep != null && _resizedAt != tree.VisibilityRevision; pass++)
             {
                 // Each batch gets a real Jaunt checkpoint before the next layout.
                 // The final probe detects overflow without running another callback.
+                _operation = "ResizeObserver";
+                _operationId = pass;
+                _resizedAt = tree.VisibilityRevision;
                 bool changed = engine.Invoke(_resizeStep, pass == 8).AsBoolean();
                 Checkpoint(engine);
                 if (!changed) break;
-                if (pass == 8) throw new InvalidOperationException("ResizeObserver feedback limit exceeded.");
+                if (pass == 8)
+                {
+                    _resizedAt = -1;
+                    _requestFrame?.Invoke();
+                    OnError?.Invoke("ResizeObserver", new InvalidOperationException("ResizeObserver loop completed with undelivered notifications."));
+                    break;
+                }
                 tree.Ensure();
             }
             if (_sampleProgress != null)
@@ -63,8 +78,11 @@ internal sealed partial class PageScript
                 Checkpoint(engine);
                 tree.Ensure();
             }
-            if (_sampleIntersections != null)
+            if (_sampleIntersections != null && _intersectedAt != tree.VisibilityRevision)
             {
+                _operation = "IntersectionObserver";
+                _operationId = 0;
+                _intersectedAt = tree.VisibilityRevision;
                 engine.Invoke(_sampleIntersections, _now);
                 Checkpoint(engine);
             }

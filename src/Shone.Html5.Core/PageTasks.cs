@@ -50,11 +50,14 @@ internal sealed class PageTasks(int maximum = PageTasks.Capacity)
     // least 'now', they cannot precede a due member of the current snapshot.
     internal long LastOrder => _sequence;
 
-    internal bool TryTake(double now, long through, out JsFunction callback)
+    internal bool TryTake(double now, long through, out JsFunction callback) => TryTake(now, through, out callback, out _);
+
+    internal bool TryTake(double now, long through, out JsFunction callback, out int handle)
     {
         if (_ordered.Min is not { } entry || entry.Key.Due > now || entry.Key.Order > through)
         {
             callback = null!;
+            handle = 0;
             return false;
         }
         _ordered.Remove(entry);
@@ -71,6 +74,7 @@ internal sealed class PageTasks(int maximum = PageTasks.Capacity)
             _ordered.Add(entry);
         }
         callback = entry.Callback;
+        handle = entry.Handle;
         return true;
     }
 

@@ -6,6 +6,9 @@ internal sealed partial class PageScript
 {
     private readonly DomTree _imageDom;
     private bool _windowLoadPending;
+    internal bool WindowLoaded { get; private set; }
+    internal bool HasPendingScripts => PendingExternalScripts != 0 || _openModules.Count != 0 ||
+        _dynamicModuleGraphs.Count != 0 || _insertedScripts != null;
     private Dictionary<int,bool>? _frameEvents;
     private HashSet<int>? _loadingFrames;
     internal int PendingStyleLinks { get; set; }
@@ -50,7 +53,7 @@ internal sealed partial class PageScript
         if(_frameEvents is {Count:>0} events)
         {
             foreach(int id in events.Keys.ToArray())
-                if(events.Remove(id,out bool loaded)&&_imageDom.ComposedConnected(id))
+                if(events.Remove(id,out bool loaded)&&(_imageDom.ComposedConnected(id) || _imageDom.Tag(id) == "script"))
                     DispatchEvent(engine,loaded?"load":"error",id);
         }
         if (_imageDom.ImageEvents is { Count: > 0 } batch)
@@ -63,6 +66,7 @@ internal sealed partial class PageScript
         if (CanLoadWindow && _frameEvents?.Count is not > 0 && _imageDom.ImageEvents.Count == 0)
         {
             _windowLoadPending = false;
+            WindowLoaded = true;
             DispatchEvent(engine, "load", -1);
         }
     }

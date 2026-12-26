@@ -5,7 +5,7 @@ namespace Shone.Html5;
 
 internal sealed partial class PageScript
 {
-    private static void BindTree(JsEngine engine, DomTree dom)
+    private void BindTree(JsEngine engine, DomTree dom)
     {
         engine.SetFunction<int, string>("__page_expose", dom.Expose);
         engine.SetFunction<int, int>("__page_attributeCount", dom.AttributeCount);
@@ -48,7 +48,11 @@ internal sealed partial class PageScript
         });
         engine.SetFunction<int, string>("__page_outerHtml", dom.OuterHtml);
         engine.SetFunction<int, string, JsValue>("__page_setOuterHtml", (id, html) => { dom.SetOuterHtml(id, html); return default; });
-        engine.SetFunction<int, string, JsValue>("__page_setHtml", (id, html) => { dom.SetInnerHtml(id, html); return default; });
+        engine.SetFunction("__page_setHtml", (ref JsCallContext c) =>
+        {
+            dom.SetInnerHtml(c.GetInt32(0), c.GetString(1)!);
+            return RunInsertedScripts(ref c);
+        });
         engine.SetFunction<int, double>("__page_version", dom.ChildVersion);
         engine.SetFunction<double>("__page_queryRevision", () => dom.QueryRevision);
         engine.SetFunction<int>("__page_prepareCanvas", dom.PrepareCanvas);

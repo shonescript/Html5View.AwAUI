@@ -23,6 +23,47 @@ internal sealed class LiveHost : IDisposable
     public int Requests => Volatile.Read(ref _requests);
     public long Bytes => Interlocked.Read(ref _bytes);
     public IReadOnlyList<string> Errors => _errors;
+    internal sealed record ResourceFailure(int Frame, long? Generation, string Method, string Url, int? Status, string Reason);
+    internal sealed class LoadReport
+    {
+        public int Frames { get; set; }
+        public long ElapsedMs { get; set; }
+        public int? ResourcesEndedFrame { get; set; }
+        public long? ResourcesEndedMs { get; set; }
+        public int? DomStableFrame { get; set; }
+        public int StableFrames { get; set; }
+        public bool ResourcesComplete { get; set; }
+        public bool WindowLoaded { get; set; }
+        public bool LoadComplete => ResourcesComplete && WindowLoaded;
+        public int FailedRequests { get; private set; }
+        public List<ResourceFailure> Failures { get; } = [];
+        public string StopReason { get; set; } = "failed";
+
+        internal void Failed(HtmlHostRequest? request, string reason, int? status = null, Uri? address = null)
+        {
+            FailedRequests++;
+            if (address == null && request != null) Uri.TryCreate(request.Target, UriKind.Absolute, out address);
+            // Keep a small sample. Do not copy query strings, credentials,
+            // response bodies or arbitrary exception messages into it.
+            string url = address is { Scheme: "http" or "https", UserInfo.Length: 0 }
+                ? address.GetLeftPart(UriPartial.Path) : "";
+            if (url.Length > 384) url = url[..288] + "…" + url[^95..];
+            var failure = new ResourceFailure(Frames, request?.Generation, request?.Method ?? "frame", url, status, reason);
+            if (Failures.Count < 16) Failures.Add(failure);
+            else if (IsScript(url))
+            {
+                // Later script dependencies matter even on media-heavy pages.
+                int index = Failures.FindIndex(item => !IsScript(item.Url));
+                if (index >= 0) Failures[index] = failure;
+            }
+
+            static bool IsScript(string path) => path.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".mjs", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private readonly List<LoadReport> _loads = [];
+    internal IReadOnlyList<LoadReport> Loads => _loads;
 
     public LiveHost()
     {
@@ -87,9 +128,41 @@ internal sealed class LiveHost : IDisposable
     public HtmlDocument Pump(HtmlDocument document, CancellationToken cancellation, int maxFrames = 300, int settleMs = 2500)
     {
         var clock = Stopwatch.StartNew();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        limit.CancelAfter(TimeSpan.FromSeconds(20));
+        var report = new LoadReport();
+        _loads.Add(report);
+        bool changed = false;
+        void Change(int id, DomChange kind, string? name)
+        {
+            if (!changed && document.Dom.ComposedConnected(id)) changed = true;
+        }
+        document.Dom.Changed += Change;
+        try
+        {
+            return PumpCore(document, limit.Token, maxFrames, settleMs, clock, report, ref changed);
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        {
+            report.StopReason = "time-limit";
+            return document;
+        }
+        finally
+        {
+            document.Dom.Changed -= Change;
+            report.ElapsedMs = clock.ElapsedMilliseconds;
+        }
+    }
+
+    private HtmlDocument PumpCore(HtmlDocument document, CancellationToken cancellation, int maxFrames, int settleMs,
+        Stopwatch clock, LoadReport report, ref bool changed)
+    {
         int idleFrames = 0;
         for (int frame = 0; frame < maxFrames; frame++)
         {
+            cancellation.ThrowIfCancellationRequested();
+            changed = false;
+            report.Frames++;
             document.AdvanceFrame(frame * 16.0);
             if (_navigations.TryDequeue(out var pendingNavigation))
             {
@@ -99,8 +172,12 @@ internal sealed class LiveHost : IDisposable
                 {
                     _pending.Clear();
                     _navigations.Clear();
+                    _frames.Clear();
                     next.Address = result.Address;
                     next.Referrer = pendingNavigation.Referrer?.AbsoluteUri ?? "";
+                    report.StopReason = "navigation";
+                    report.ResourcesComplete = false;
+                    report.WindowLoaded = document.WindowLoaded;
                     return next;
                 }
             }
@@ -118,12 +195,22 @@ internal sealed class LiveHost : IDisposable
                 {
                     if (!tasks[i].IsCompletedSuccessfully)
                     {
+                        report.Failed(batch[i].Token.Request, tasks[i].IsCanceled ? "cancelled" : "transport");
                         batch[i].Document.FailHostRequest(batch[i].Token, "Resource request timed out or was cancelled.");
                         continue;
                     }
-                    var (response, error) = tasks[i].Result;
-                    if (response is not null) batch[i].Document.CompleteHostRequest(batch[i].Token, response);
-                    else batch[i].Document.FailHostRequest(batch[i].Token, error ?? "Resource request failed.");
+                    var (response, error, reason) = tasks[i].Result;
+                    if (response is not null)
+                    {
+                        if (response.StatusCode >= 400)
+                            report.Failed(batch[i].Token.Request, "http", response.StatusCode, response.FinalUrl);
+                        batch[i].Document.CompleteHostRequest(batch[i].Token, response);
+                    }
+                    else
+                    {
+                        report.Failed(batch[i].Token.Request, reason);
+                        batch[i].Document.FailHostRequest(batch[i].Token, error ?? "Resource request failed.");
+                    }
                 }
             }
             while (_frames.TryDequeue(out var pendingFrame))
@@ -132,9 +219,11 @@ internal sealed class LiveHost : IDisposable
                 idleFrames = 0;
                 try
                 {
-                    var page = FetchPageAsync(pendingFrame.Request.Address, pendingFrame.Request.Cancellation)
+                    using var frameCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation, pendingFrame.Request.Cancellation);
+                    var page = FetchPageAsync(pendingFrame.Request.Address, frameCancellation.Token)
                         .GetAwaiter().GetResult();
                     if (pendingFrame.Request.Cancellation.IsCancellationRequested) continue;
+                    if (page.Status >= 400) report.Failed(null, "http", page.Status, page.Address);
                     Uri? referrer = pendingFrame.Referrer;
                     Uri childAddress = page.Address;
                     pendingFrame.Parent.CompleteTrustedFrame(pendingFrame.Request, page.Html,
@@ -142,23 +231,48 @@ internal sealed class LiveHost : IDisposable
                 }
                 catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException or CookieException)
                 {
+                    if (!pendingFrame.Request.Cancellation.IsCancellationRequested)
+                        report.Failed(null, FailureKind(error), address: pendingFrame.Request.Address);
                     pendingFrame.Parent.FailFrame(pendingFrame.Request);
                 }
             }
+            // Count all connected mutations, including text changes and updates
+            // which replace one node with another without changing the count.
+            report.StableFrames = changed ? 0 : report.StableFrames + 1;
+            if (changed) report.DomStableFrame = null;
+            else if (report.StableFrames == 4) report.DomStableFrame = report.Frames;
+            report.WindowLoaded = document.WindowLoaded;
+            report.ResourcesComplete = _pending.Count == 0 && _frames.Count == 0 && _navigations.Count == 0 &&
+                !document.HasPendingResources;
+            if (report.ResourcesComplete)
+            {
+                report.ResourcesEndedFrame ??= report.Frames;
+                report.ResourcesEndedMs ??= clock.ElapsedMilliseconds;
+            }
+            else
+            {
+                report.ResourcesEndedFrame = null;
+                report.ResourcesEndedMs = null;
+            }
+            cancellation.ThrowIfCancellationRequested();
             if (_pending.Count > 0)
             {
                 // Child frames may have queued their own subresources during the frame pass.
                 continue;
             }
-            if (!document.NeedsFrame)
+            if (report.LoadComplete && !document.NeedsFrame)
             {
                 idleFrames++;
-                if (idleFrames >= 4 && clock.ElapsedMilliseconds >= settleMs) break;
+                if (idleFrames >= 4 && report.DomStableFrame != null && clock.ElapsedMilliseconds >= settleMs)
+                {
+                    report.StopReason = "settled";
+                    return document;
+                }
             }
             else idleFrames = 0;
-            if (clock.ElapsedMilliseconds > 20_000) break;
             Thread.Sleep(8);
         }
+        report.StopReason = "frame-limit";
         return document;
     }
 
@@ -205,7 +319,14 @@ internal sealed class LiveHost : IDisposable
         throw new InvalidOperationException("Too many redirects.");
     }
 
-    private async Task<(HtmlHostResponse? Response, string? Error)> ServeAsync(HtmlDocument document, HtmlHostRequestToken token, CancellationToken cancellation)
+    private static string FailureKind(Exception error) => error switch
+    {
+        HttpRequestException http => http.HttpRequestError.ToString(),
+        OperationCanceledException => "timeout-or-cancellation",
+        _ => error.GetType().Name
+    };
+
+    private async Task<(HtmlHostResponse? Response, string? Error, string Reason)> ServeAsync(HtmlDocument document, HtmlHostRequestToken token, CancellationToken cancellation)
     {
         var info = token.Request;
         var policy = info.FetchPolicy;
@@ -255,20 +376,20 @@ internal sealed class LiveHost : IDisposable
                 if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } next)
                 {
                     if (policy?.RejectRedirects == true)
-                        return (new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), ReadOnlyMemory<byte>.Empty, address), null);
+                        return (new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), ReadOnlyMemory<byte>.Empty, address), null, "");
                     address = new Uri(address, next);
                     continue;
                 }
                 await using var stream = await response.Content.ReadAsStreamAsync(requestCancellation).ConfigureAwait(false);
                 byte[] body = await document.ReadResourceAsync(stream, requestCancellation, MaxSiteResponseBytes).ConfigureAwait(false);
                 Interlocked.Add(ref _bytes, body.Length);
-                return (new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), body, address, response.ReasonPhrase), null);
+                return (new HtmlHostResponse((int)response.StatusCode, CopyHeaders(response), body, address, response.ReasonPhrase), null, "");
             }
-            return (null, "Too many redirects.");
+            return (null, "Too many redirects.", "redirect-limit");
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException or CookieException)
         {
-            return (null, ex.GetBaseException().Message);
+            return (null, ex.GetBaseException().Message, token.Cancellation.IsCancellationRequested ? "cancelled" : FailureKind(ex));
         }
     }
 

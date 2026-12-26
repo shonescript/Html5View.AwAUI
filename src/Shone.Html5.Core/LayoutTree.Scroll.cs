@@ -45,6 +45,10 @@ internal sealed partial class LayoutTree
         };
         if (!HasBox(id)) return 0;
         ref readonly var box = ref _boxes[id];
+        // HTMLImageElement.width/height expose the untransformed content
+        // dimensions. Padding in the layout box includes the border edges.
+        if (metric == 6) return Math.Max(0, box.Local.Width - box.Style.PaddingLeft - box.Style.PaddingRight);
+        if (metric == 7) return Math.Max(0, box.Local.Height - box.Style.PaddingTop - box.Style.PaddingBottom);
         if (metric == 3) return ScrollLeft(id);
         if (metric is 4 or 5)
         {

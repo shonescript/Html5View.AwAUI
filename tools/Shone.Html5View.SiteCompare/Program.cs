@@ -5,11 +5,12 @@ using Shone.Html5.Tools;
 
 namespace Shone.Html5.SiteCompare;
 
-internal sealed record Site(string Name, string Url);
+internal sealed record Site(string Name, string Url, string? SharedInterstitial = null);
 internal sealed record SiteResult(string Name, string Url, string Status, int? HttpStatus, long ElapsedMs,
     int? Nodes, float? ContentHeight, string? Error, string? Html5ViewImage, string? DifferenceImage,
     StaticPageRenderer.Difference? PixelDifference, string? Evaluation = null,
-    int? ResourceRequests = null, long? ResourceBytes = null, string? ScriptErrors = null);
+    int? ResourceRequests = null, long? ResourceBytes = null, string? ScriptErrors = null,
+    IReadOnlyList<LiveHost.LoadReport>? Loads = null, string? SharedInterstitial = null, string? HeightDiagnostic = null);
 
 internal static class Program
 {
@@ -64,8 +65,12 @@ internal static class Program
             string? html = null;
             string? htmlPath = null;
             int? resourceRequests = null;
+            string? heightDiagnostic = null;
             long? resourceBytes = null;
             string? scriptErrors = null;
+            IReadOnlyList<LiveHost.LoadReport>? loads = null;
+            string? interstitial = string.IsNullOrWhiteSpace(site.SharedInterstitial) ? null : site.SharedInterstitial.Trim();
+            string? compareAgainst = interstitial == null ? baselineDirectory : null;
             try
             {
                 if (string.IsNullOrWhiteSpace(site.Name) || !Uri.TryCreate(site.Url, UriKind.Absolute, out Uri? uri) ||
@@ -75,6 +80,7 @@ internal static class Program
                 if (live)
                 {
                     using var host = new LiveHost();
+                    loads = host.Loads;
                     var page = await host.FetchPageAsync(uri, CancellationToken.None);
                     statusCode = page.Status;
                     html = page.Html;
@@ -96,11 +102,15 @@ internal static class Program
                                 : failure.ToString();
                             if (detail.Length > 4096) detail = detail[..4096] + "…";
                             errors.Add(source + ": " + detail);
-                        }, textEngine, profile ? (doc, text) => PageProfile.Run(site.Name, doc, text, width, height) : null);
+                        }, textEngine, (doc, text) =>
+                        {
+                            heightDiagnostic = doc.Tree.DescribeExcessHeight();
+                            if (profile) PageProfile.Run(site.Name, doc, text, width, height);
+                        });
                     resourceRequests = host.Requests;
                     resourceBytes = host.Bytes;
                     scriptErrors = errors.Count == 0 ? null : string.Join(" | ", errors.Take(8));
-                    (image, diffImage, difference) = await SaveRenderAsync(site.Name, rendered, width, height, baselineDirectory, output);
+                    (image, diffImage, difference) = await SaveRenderAsync(site.Name, rendered, width, height, compareAgainst, output);
                     status = "rendered-live";
                 }
                 else
@@ -129,8 +139,8 @@ internal static class Program
                         await File.WriteAllTextAsync(htmlPath, html);
                     }
                     rendered = StaticPageRenderer.Render(html, width, height, out evaluation, evaluate, setAddress ? site.Url : null, textEngine);
-                    (image, diffImage, difference) = await SaveRenderAsync(site.Name, rendered, width, height, baselineDirectory, output);
-                    status = difference is null && baselineDirectory is not null ? "baseline-missing" : "rendered-static-html";
+                    (image, diffImage, difference) = await SaveRenderAsync(site.Name, rendered, width, height, compareAgainst, output);
+                    status = difference is null && compareAgainst is not null ? "baseline-missing" : "rendered-static-html";
                 }
                 nodes = rendered.Nodes;
                 contentHeight = rendered.ContentHeight;
@@ -147,11 +157,19 @@ internal static class Program
                 }
             }
             timer.Stop();
-            results.Add(new(site.Name, site.Url, status, statusCode, timer.ElapsedMilliseconds, nodes, contentHeight, error, image, diffImage, difference, evaluation, resourceRequests, resourceBytes, scriptErrors));
+            results.Add(new(site.Name, site.Url, status, statusCode, timer.ElapsedMilliseconds, nodes, contentHeight,
+                error, image, diffImage, difference, evaluation, resourceRequests, resourceBytes, scriptErrors, loads, interstitial, heightDiagnostic));
+            if (loads is { Count: > 0 })
+            {
+                var final = loads[^1];
+                Console.WriteLine($"load {site.Name} frames={final.Frames} stop={final.StopReason} resources={final.ResourcesComplete} stableFrames={final.StableFrames} complete={final.LoadComplete}");
+            }
             Console.WriteLine($"{status} {site.Name} {site.Url} {timer.ElapsedMilliseconds}ms req={resourceRequests ?? 0} nodes={nodes} h={contentHeight?.ToString("F0")}{(evaluation is null ? "" : " eval=" + evaluation)}{(error is null ? "" : " ERR=" + error)}{(scriptErrors is null ? "" : " JS=" + scriptErrors)}");
         }
 
         string reportPath = Path.Combine(output, "report.json");
+        var comparable = results.Where(site => site.SharedInterstitial == null && site.PixelDifference != null)
+            .Select(site => site.PixelDifference!).ToArray();
         await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(new
         {
             createdUtc = DateTimeOffset.UtcNow,
@@ -161,6 +179,13 @@ internal static class Program
                 : "static HTML source only. Scripts, redirects, cookies and external subresources are not executed or loaded.")
                 + (realFonts ? " Real system fonts via AwAUI.Text.DefaultTextEngine." : " TestTextEngine placeholder glyphs."),
             browserBaselineDirectory = baselineDirectory,
+            comparison = new
+            {
+                included = comparable.Length,
+                sharedInterstitials = results.Count(site => site.SharedInterstitial != null),
+                meanChangedRatio = comparable.Average(diff => (double?)diff.ChangedRatio),
+                meanChannelError = comparable.Average(diff => (double?)diff.MeanAbsoluteChannelError)
+            },
             sites = results
         }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"Report: {Path.GetFullPath(reportPath)}");
@@ -194,5 +219,5 @@ internal static class Program
         return name.Length is > 0 and <= 80 ? name : "site";
     }
 
-    private static void Usage() => Console.WriteLine("Usage: Shone.Html5View.SiteCompare --sites sites.json [--baseline-dir browser-ppm-directory] [--output directory] [--width px] [--height px] [--dump-html] [--eval expression] [--set-address] [--live] [--real-fonts] [--profile]");
+    private static void Usage() => Console.WriteLine("Usage: Shone.Html5View.SiteCompare --sites sites.json [--baseline-dir browser-ppm-directory] [--output directory] [--width px] [--height px] [--dump-html] [--eval expression] [--set-address] [--live] [--real-fonts] [--profile]\nOptional site field SharedInterstitial names a confirmed interstitial on both sides. Its capture is kept and omitted from pixel metrics.");
 }

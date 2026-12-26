@@ -17,9 +17,32 @@ internal sealed partial class LayoutTree
         return py + ClampSize(height, basis, s.MinHeightSize, s.MaxHeightSize, s.BorderBox ? py : 0);
     }
 
-    // Only adjoining, in-flow sibling block margins collapse here. Keep offsets
-    // relative to the row so a height-only edit can still update the prefix index.
-    private float BlockHeight(FlowIndex flow, int slot, ref Box box)
+    private static float MarginOverlap(float previous, float next) =>
+        previous > 0 && next > 0 ? Math.Min(previous, next) : previous < 0 && next < 0 ? Math.Max(previous, next) : 0;
+
+    private static float AfterMargin(in Box box)
+    {
+        float bottom = box.Style.MarginBottom;
+        if (box.Flow is not { CollapsedAfter: not 0 } flow) return bottom;
+        return bottom + flow.CollapsedAfter - MarginOverlap(bottom, flow.CollapsedAfter);
+    }
+
+    private void CollapseDetailsMargin(int id, FlowIndex flow)
+    {
+        ref readonly var b = ref _boxes[id];
+        ref readonly var s = ref b.Style;
+        if (s.Display != BoxDisplay.Block || IsFormattingRoot(s) || s.PaddingBottom != 0 || SpecifiedBlockHeight(b) ||
+            s.MinHeightSize.Unit is not (SizeUnit.Auto or SizeUnit.Pixels) || s.MinHeightSize.Value != 0 ||
+            (uint)b.Owner >= _boxes.Length || _boxes[b.Owner].Flow is IndexedFlow ||
+            flow.Rows.Count == 0 || flow.Rows[^1].Inline != null) return;
+        ref readonly var last = ref _boxes[flow.Rows[^1].Node];
+        if (last.Style.Display == BoxDisplay.Block && !IsFormattingRoot(last.Style))
+            flow.CollapsedAfter = AfterMargin(last);
+    }
+
+    // Keep offsets relative to the row so a height-only edit can still update
+    // the prefix index, including the first legend's overlap with the border.
+    private float BlockHeight(FlowIndex flow, int slot, int id, ref Box box)
     {
         float height = OuterHeight(box);
         if (flow.Horizontal || flow is IndexedFlow || box.Flow is TableFlow || box.Style.Display < BoxDisplay.Block) return height;
@@ -27,9 +50,17 @@ internal sealed partial class LayoutTree
         // offset rather than retaining the previous layout's collapsed margin.
         float top = box.Style.MarginTop;
         float previous = slot == 0 || top == 0 || flow.Rows[slot - 1].Inline != null
-            ? 0 : _boxes[flow.Rows[slot - 1].Node].Style.MarginBottom;
-        float overlap = previous > 0 && top > 0 ? Math.Min(previous, top) : previous < 0 && top < 0 ? Math.Max(previous, top) : 0;
-        if (box.Local.Y != top - overlap) box.Local = new Rect(box.Local.X, top - overlap, box.Local.Width, box.Local.Height);
+            ? 0 : AfterMargin(_boxes[flow.Rows[slot - 1].Node]);
+        float overlap = MarginOverlap(previous, top);
+        if (slot == 0 && _dom.Tag(id) == "legend" && _dom.Tag(box.Owner) == "fieldset")
+        {
+            ref readonly var field = ref _boxes[box.Owner].Style;
+            top -= field.PaddingTop;
+            overlap = Math.Min(height, field.Flow?.Edges?.Top ?? 0);
+            flow.IncludeOverflow(-top + overlap);
+        }
+        else top -= overlap;
+        if (box.Local.Y != top) box.Local = new Rect(box.Local.X, top, box.Local.Width, box.Local.Height);
         return Math.Max(0, height - overlap);
     }
 

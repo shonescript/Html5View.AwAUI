@@ -100,6 +100,19 @@ public sealed partial class HtmlDocument : IDisposable
     public bool WebGlRequested => _webGlRequested;
     internal DomTree Dom => _dom;
     internal bool HasScriptRuntime => _script != null;
+    internal bool WindowLoaded => _script?.WindowLoaded ?? ((_scriptsDisabled || !_trusted) && _dom.ParserComplete);
+    internal bool HasPendingResources
+    {
+        get
+        {
+            if (!_dom.ParserComplete || _pendingParserScript != null || _script?.HasPendingScripts == true ||
+                _hostRequests.Count != 0 || _hostCompletions.Count != 0 || _styleTransfers.Count != 0 ||
+                _scheduleFonts || _scheduleBackgrounds || _dom.PendingImages != 0 || _unsent.Count != 0) return true;
+            foreach (var frame in _children.Values)
+                if (!frame.Invalid && (frame.Request != null || frame.Child?.HasPendingResources == true)) return true;
+            return false;
+        }
+    }
     internal double? NextTaskDue
     {
         get
@@ -116,7 +129,7 @@ public sealed partial class HtmlDocument : IDisposable
     public float ScrollY => _layout?.ScrollY ?? 0;
     public float ContentHeight { get { Check(); Tree.Ensure(true); return Tree.ContentHeight; } }
     public bool NeedsFrame => !_disposed && (_pending || _scheduleStyles || _scheduleFonts || _scheduleBackgrounds || _svgPlaying || _playingImages != 0 || _nextHtml != null || _unsent.Count != 0 ||
-        _hostCompletions.Count != 0 || _script?.HasFrameWork == true || _layout?.HasTransitions == true || ChildrenNeedFrame());
+        _scheduleInsertedScripts || _hostCompletions.Count != 0 || _script?.HasFrameWork == true || _layout?.HasTransitions == true || ChildrenNeedFrame());
     private void UpdateTime(double timestamp)
     {
         if (!double.IsFinite(timestamp)) throw new ArgumentOutOfRangeException(nameof(timestamp));
@@ -347,7 +360,8 @@ public sealed partial class HtmlDocument : IDisposable
     private void InitializeResource(int id)
     {
         if (_dom.IsSvg(id)) return;
-        if (_dom.Tag(id) == "canvas") ResizeCanvas(id);
+        if (_dom.Tag(id) == "script") PrepareInsertedScript(id);
+        else if (_dom.Tag(id) == "canvas") ResizeCanvas(id);
         else UpdateSource(id);
     }
 
@@ -365,8 +379,13 @@ public sealed partial class HtmlDocument : IDisposable
             change == DomChange.Children && _dom.Tag(id) is "video" or "audio")) _script?.QueueMedia(id);
         if (ResourceHintRequested != null)
             QueueHint(change == DomChange.Text ? _dom.Parent(id) : id);
-        if (change == DomChange.Attribute && name == "src" && _dom.Tag(id) == "script")
-            ParserScriptSourceChanged(id);
+        int owner = change == DomChange.Text ? _dom.Parent(id) : id;
+        if (_dom.Tag(owner) == "script")
+        {
+            if (change == DomChange.Attribute && name == "src") ParserScriptSourceChanged(owner);
+            if (change != DomChange.Attribute || name is "src" or "type" or "language" or "nomodule")
+                PrepareInsertedScript(owner);
+        }
         if (change == DomChange.Attribute && name is "type" or "readonly" && id == Tree.Focused)
             SetTextControl(id, id, id);
         // Images created with new Image() are intentionally detached while their

@@ -131,6 +131,8 @@ internal sealed partial class LayoutTree
         var previous = _lastFonts;
         _lastFonts = ActiveFonts;
         if (previous.SequenceEqual(ActiveFonts)) return;
+        _inlineMetrics = default;
+        _lastFormat = null;
         _probes.Clear();
         _alt.Clear();
         _markerCache.Clear();
@@ -140,6 +142,8 @@ internal sealed partial class LayoutTree
 
     internal void FontAvailable(string family)
     {
+        _inlineMetrics = default;
+        _lastFormat = null;
         // These layouts retain shaped glyph runs independently of the text
         // engine's cache. The style may compare equal after a face arrives.
         foreach (var (id, probe) in _probes)

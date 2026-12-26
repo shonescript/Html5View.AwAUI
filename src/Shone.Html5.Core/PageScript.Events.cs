@@ -207,6 +207,8 @@ internal sealed partial class PageScript
     private bool DispatchEvent(JsEngine engine, string type, int target, float deltaY = 0,
         string? inputType = null, string? data = null)
     {
+        _operation = type;
+        _operationId = target;
         JsValue result = inputType == null ? engine.Invoke(_dispatch!, type, target, deltaY) :
             engine.Invoke(_dispatch!, new JsValue[] { type, target, deltaY, inputType, data ?? "" });
         Checkpoint(engine);

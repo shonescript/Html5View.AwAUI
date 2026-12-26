@@ -197,15 +197,15 @@ internal sealed partial class LayoutTree
         else if (_dom.Tag(id)=="audio") { width ??= 300; height ??= 54; }
         else if (!size.IsEmpty)
         {
-            if (width == null && height == null)
+            if (width == null && height == null || ratio.IsEmpty)
             {
-                width = size.Width;
-                height = size.Height;
+                width ??= size.Width;
+                height ??= size.Height;
             }
             else
             {
-                width ??= height * ratio.Width / ratio.Height ?? size.Width;
-                height ??= width * ratio.Height / ratio.Width;
+                width ??= height * (ratio.Width / ratio.Height) ?? size.Width;
+                height ??= width * (ratio.Height / ratio.Width);
             }
         }
         else if (Alt(id) is { } text)

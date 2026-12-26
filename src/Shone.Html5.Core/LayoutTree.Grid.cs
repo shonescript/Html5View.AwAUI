@@ -436,7 +436,7 @@ internal sealed partial class LayoutTree
                 string value = _dom.TextContent(leaf);
                 if (!OnlyCollapsible(value, s.WhiteSpace))
                 {
-                    item.Text = _text.CreateLayout(value, Formatting(s), float.PositiveInfinity);
+                    item.Text = LayoutText(value, s, float.PositiveInfinity);
                     _paragraphs++;
                 }
             }
@@ -501,7 +501,7 @@ internal sealed partial class LayoutTree
         // The anonymous grid item has no DOM element or separate JS wrapper.
         if (item.Text == null)
         {
-            item.Text = _text.CreateLayout(_dom.TextContent(item.Id), Formatting(box.Style), item.Width);
+            item.Text = LayoutText(_dom.TextContent(item.Id), box.Style, item.Width);
             _paragraphs++;
         }
         else item.Text.Layout(item.Width);

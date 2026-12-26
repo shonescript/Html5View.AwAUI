@@ -36,15 +36,20 @@ internal sealed partial class PageScript
               let size = 0;
               for (const part of parts) {
                 let piece;
-                if (typeof part === 'string') piece = new TextEncoder().encode(part);
-                else if (blobData.has(part)) piece = asBlob(part).bytes;
-                else piece = byteView(part);
+                if (blobData.has(part)) piece = asBlob(part).bytes;
+                else if (part instanceof ArrayBuffer || ArrayBuffer.isView(part)) piece = byteView(part);
+                else {
+                  const text = semanticString(part);
+                  if (text.length > MAX_PART_BYTES - size) throw new RangeError('Blob exceeds 1 MiB');
+                  piece = new TextEncoder().encode(text);
+                }
                 size += piece.length;
                 if (size > MAX_PART_BYTES) throw new RangeError('Blob exceeds 1 MiB');
                 chunks.push(piece);
               }
-              const type = String(options?.type ?? '').toLowerCase();
-              if (type && (type.length > 128 || !/^[\x20-\x7e]*$/.test(type))) throw new TypeError('Invalid Blob type');
+              let type = semanticString(options?.type ?? '');
+              if (type.length > 128) throw new RangeError('Blob type limit exceeded');
+              type = /^[\x20-\x7e]*$/.test(type) ? type.toLowerCase() : '';
               reserveBytes(size);
               blobData.set(this, { bytes:joinBytes(chunks), size, type });
               capabilityBudget.blobs++;
@@ -79,13 +84,15 @@ internal sealed partial class PageScript
               const modified=options?.lastModified===undefined?Date.now():Number(options.lastModified);
               if(!Number.isSafeInteger(Math.trunc(modified)))
                 throw new TypeError('Invalid lastModified value');
-              const name=String(fileName).replaceAll('/' ,':');
+              const name=semanticString(fileName);
+              if(name.length>8192)throw new RangeError('File name limit exceeded');
               super(parts,options);
               fileMetadata.set(this,{name,lastModified:Math.trunc(modified)});
             }
             get name(){const info=fileMetadata.get(this);if(!info)throw new TypeError('Illegal File receiver');return info.name}
             get webkitRelativePath(){const info=fileMetadata.get(this);if(!info)throw new TypeError('Illegal File receiver');return info.relativePath??''}
             get lastModified(){const info=fileMetadata.get(this);if(!info)throw new TypeError('Illegal File receiver');return info.lastModified}
+            get lastModifiedDate(){return new Date(this.lastModified)}
             get [Symbol.toStringTag](){return 'File'}
           }
           const fileReaderState=new WeakMap();

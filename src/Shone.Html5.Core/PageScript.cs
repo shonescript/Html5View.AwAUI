@@ -38,6 +38,10 @@ internal sealed partial class PageScript : IDisposable
     private JsScript? _lastScript;
     private Exception? _reported;
     private string? _reportedSource;
+    private string? _rejection;
+    private string? _operation;
+    private long _operationId, _turnBytes;
+    internal string? LimitContext { get; private set; }
     internal Action<string, Exception>? OnError { get; set; }
     private bool _running;
     private string _hashOld = "", _hashNew = "";
@@ -79,13 +83,14 @@ internal sealed partial class PageScript : IDisposable
                 Timeout = Deadline, MaxInstructions = WorkLimit, MaxStackDepth = 512,
                 MaxPendingJobs = 4096, MaxTrackedBytes = 768L * 1024 * 1024, MaxStringLength = 8 * 1024 * 1024
             },
-            UnhandledRejection = e => _reported ??= new InvalidOperationException("Unhandled Promise rejection: " + e.Reason)
+            UnhandledRejection = e => _rejection ??= e.Reason
         });
         engine.SetDynamicModuleResolver((IJsDynamicModuleResolver)_moduleResolver!);
         try
         {
             engine.SetFunction<string, int>("__page_byId", dom.ById);
             BindTree(engine, dom);
+            BindInsertedScripts(engine, dom);
             BindXPath(engine, dom);
             engine.SetFunction<int,int,int,bool>("__page_documentWindow", (id,w,h) => documentWindow?.Invoke(id,w,h) == true);
             BindDocuments(engine, dom);
@@ -244,19 +249,27 @@ internal sealed partial class PageScript : IDisposable
                 }
                 return default;
             });
-            engine.SetFunction<int, string, JsValue>("__page_setText", (id, text) => { dom.SetText(id, text); return default; });
-            engine.SetFunction<int, int, JsValue>("__page_append", (id, child) => { dom.Append(id, child); return default; });
-            engine.SetFunction<int, int, int, JsValue>("__page_insert", (id, child, before) =>
+            engine.SetFunction("__page_setText", (ref JsCallContext c) =>
             {
-                dom.InsertBefore(id, child, before);
-                return default;
+                dom.SetText(c.GetInt32(0), c.GetString(1)!);
+                return RunInsertedScripts(ref c);
+            });
+            engine.SetFunction("__page_append", (ref JsCallContext c) =>
+            {
+                dom.Append(c.GetInt32(0), c.GetInt32(1));
+                return RunInsertedScripts(ref c);
+            });
+            engine.SetFunction("__page_insert", (ref JsCallContext c) =>
+            {
+                dom.InsertBefore(c.GetInt32(0), c.GetInt32(1), c.GetInt32(2));
+                return RunInsertedScripts(ref c);
             });
             engine.SetFunction<int>("__page_remove", dom.Remove);
             engine.SetFunction<int, string, string?>("__page_attr", dom.Attribute);
-            engine.SetFunction<int, string, string?, JsValue>("__page_setAttr", (id, name, value) =>
+            engine.SetFunction("__page_setAttr", (ref JsCallContext c) =>
             {
-                dom.SetAttribute(id, name, value);
-                return default;
+                dom.SetAttribute(c.GetInt32(0), c.GetString(1)!, c.GetString(2));
+                return RunInsertedScripts(ref c);
             });
             BindStyles(engine, dom, layout);
             engine.SetFunction<int, int, string>("__page_styleName", (id, index) =>
@@ -320,6 +333,7 @@ internal sealed partial class PageScript : IDisposable
             BindPaintWorklet(engine);
             BindMedia(engine, viewport);
             BindObservers(engine, dom);
+            BindIndexedDb(engine);
             _dispatch = JsFunction.FromValue(engine, engine.Evaluate(Bindings));
             _window = engine.GetGlobal("window");
         }
@@ -431,7 +445,7 @@ internal sealed partial class PageScript : IDisposable
 
     internal bool HasFrameWork => _focusEvents.Count != 0 || _channels?.Pending == true || _mediaLoads.Count != 0 || _pending.Count != 0 || _lifecyclePending && _openModules.Count == 0 || ImagesReady || _scrollPending || _hashChanges.Count != 0 ||
         _pictureWindowClosed > 0 || _fragmentTarget > 0 || _elementScroll is { Count: > 0 } || _toggles is { Count: > 0 } || MutationsPending || _intersectionTask != null ||
-        _fetchCompletions.Count != 0 || _paintPending || _pickerControl != null;
+        _fetchCompletions.Count != 0 || _paintPending || _pickerControl != null || _insertedScripts != null;
     internal double? NextTaskDue => _tasks.NextDue;
     internal void SetTime(double now) => _now = now;
 
@@ -458,6 +472,7 @@ internal sealed partial class PageScript : IDisposable
         var engine = Enter();
         try
         {
+            RunInsertedScripts(engine);
             if (_paintPending) DeliverPaintTiming(engine);
             if (_focusEvents.Count != 0) DispatchEvent(engine, "@focus", 0);
             if (_pickerControl != null) DeliverInputPicker(engine, _imageDom!);
@@ -481,8 +496,10 @@ internal sealed partial class PageScript : IDisposable
             long through = _tasks.LastOrder;
             DeliverIntersections(engine);
             long slice = Stopwatch.GetTimestamp();
-            while (_tasks.TryTake(_now, through, out var timer))
+            while (_tasks.TryTake(_now, through, out var timer, out int handle))
             {
+                _operation = "timer";
+                _operationId = handle;
                 try { engine.InvokeWithThis(timer, _window, []); }
                 catch (JsException error) { _reported ??= error; }
                 Checkpoint(engine);
@@ -500,6 +517,8 @@ internal sealed partial class PageScript : IDisposable
             for (int i = 0; i < _snapshot.Count; i++)
             {
                 if (_snapshot[i].Callback is not { } callback) continue;
+                _operation = "requestAnimationFrame";
+                _operationId = _snapshot[i].Handle;
                 _snapshot[i] = default;
                 // Each Invoke is a short root, so Promise jobs can cancel a later snapshot entry.
                 try { engine.InvokeWithThis(callback, _window, [timestamp]); }
@@ -527,6 +546,9 @@ internal sealed partial class PageScript : IDisposable
         _running = true;
         _start = Stopwatch.GetTimestamp();
         _work = 0;
+        _turnBytes = engine.GetStatistics().TrackedBytes;
+        _operation = LimitContext = null;
+        _operationId = 0;
         if (_imageDom is { } dom && (_publishedRoots < dom.DeclaredRoots.Count || dom.HasWindowKeys))
         {
             try
@@ -550,22 +572,38 @@ internal sealed partial class PageScript : IDisposable
     {
         _work += engine.GetStatistics().LastWorkUnits;
         if (_work <= WorkLimit && Stopwatch.GetElapsedTime(_start) <= Deadline) return;
+        DescribeLimit(engine);
         Dispose();
         throw new TimeoutException("Page script turn exceeded its cumulative work or time budget.");
     }
 
+    private void DescribeLimit(JsEngine engine)
+    {
+        var stats = engine.GetStatistics();
+        string callback = _operation == null ? "" : $" {_operation} #{_operationId}";
+        LimitContext = $"{callback} (pageTime={_now:F0}ms, turnBytes={stats.TrackedBytes - _turnBytes}, " +
+            $"realmBytes={stats.TrackedBytes}, lastWork={stats.LastWorkUnits}, executions={stats.Executions})";
+    }
+
     private void ReportErrors(string? source = null)
     {
-        if (_reported is not { } error) return;
-        OnError?.Invoke(_reportedSource ?? source ?? "script", error);
+        if (_reported is { } error) OnError?.Invoke(_reportedSource ?? source ?? "script", error);
+        if (_rejection is { } reason)
+            OnError?.Invoke(source ?? _operation ?? "script", new InvalidOperationException("Unhandled Promise rejection: " + reason));
     }
 
     private void Exit(JsEngine engine)
     {
         _reported = null;
         _reportedSource = null;
+        _rejection = null;
         _running = false;
-        if (engine.IsFaulted) Dispose();
+        if (engine.IsFaulted)
+        {
+            if (LimitContext == null) DescribeLimit(engine);
+            Dispose();
+        }
+        else DeliverSettledModules();
     }
 
     private void CheckOwner()
@@ -617,8 +655,12 @@ internal sealed partial class PageScript : IDisposable
         ReleaseObservers();
         _window = default;
         _importInline = null;
+        _inlineRunner = null;
+        _insertedScripts = null;
         _openModules.Clear();
         _moduleCompletions.Clear();
+        _settledModules?.Clear();
+        _insertedModuleBases.Clear();
         DisposeDynamicModuleGraphs();
         _externalModules.Clear();
         _compiledExternalModules.Clear();
@@ -641,6 +683,7 @@ internal sealed partial class PageScript : IDisposable
               delete globalThis[key];
             }
           }
+          host.inlineRunner((id,source)=>{try{host.evalInserted(id,source)}catch(error){host.report(error)}});
           if(host.importHook)host.importHook(id=>import(id).then(()=>host.moduleDone(id),error=>host.moduleDone(id,error)));
           const nodes = new Map(), ids = new WeakMap(), styles = new WeakMap(), contexts = new WeakMap();
           function node(id) {
@@ -711,28 +754,35 @@ internal sealed partial class PageScript : IDisposable
             count--;
           }
           let trustedActivation = false;
-          const trustedEvents = new WeakSet();
+          const trustedEvents = new WeakSet(), eventStates = new WeakMap();
           class Event {
             get isTrusted() { return trustedEvents.has(this); }
+            get target() { return eventStates.get(this).target; }
+            get currentTarget() { return eventStates.get(this).current; }
+            get eventPhase() { return eventStates.get(this).phase; }
+            get defaultPrevented() { return eventStates.get(this).prevented; }
+            get cancelBubble() { return eventStates.get(this).stop; }
+            set cancelBubble(value) { if (value) this.stopPropagation(); }
+            get _path() { return eventStates.get(this).path; }
             constructor(type, options = {}) {
               this.type = String(type); this.bubbles = !!options.bubbles; this.cancelable = !!options.cancelable;
               this.composed=!!options.composed;
-              this.defaultPrevented = false; this.target = null; this.currentTarget = null; this.eventPhase = 0;
-              this.cancelBubble = false;
+              eventStates.set(this,{target:null,current:null,phase:0,path:null,prevented:false,stop:false,immediate:false,passive:false});
             }
             initEvent(type,bubbles=false,cancelable=false){
               if(this._path)return;
               trustedEvents.delete(this);
               this.type=String(type);this.bubbles=!!bubbles;this.cancelable=!!cancelable;
-              this.defaultPrevented=this.cancelBubble=this._immediate=false;
-              this.target=null;
+              const s=eventStates.get(this);
+              s.prevented=s.stop=s.immediate=false;
+              s.target=null;
             }
-            preventDefault() { if (this.cancelable&&!this._passive) this.defaultPrevented = true; }
+            preventDefault() { const s=eventStates.get(this); if (this.cancelable&&!s.passive) s.prevented=true; }
             get returnValue(){return !this.defaultPrevented}
             set returnValue(value){if(!value)this.preventDefault()}
             get srcElement(){return this.target}
-            stopPropagation() { this.cancelBubble = true; }
-            stopImmediatePropagation() { this.cancelBubble = true; this._immediate = true; }
+            stopPropagation() { eventStates.get(this).stop=true; }
+            stopImmediatePropagation() { const s=eventStates.get(this); s.stop=s.immediate=true; }
             composedPath() { return this._path ? this._path.slice() : []; }
           }
           class CustomEvent extends Event {
@@ -773,7 +823,10 @@ internal sealed partial class PageScript : IDisposable
           function* dispatch(type, id, bubbles = true, cancelable = true, supplied = null, self = null, deltaY = 0, inputType = null, data = null, trusted = false) {
             const path = [];
             let boundaries;
-            if (id === undefined) path.push(self);
+            if (id === undefined) {
+              path.push(self);
+              if(type==='error'||type==='abort')idbEvents.appendParents(path,self);
+            }
             else if (id < 0) path.push(globalThis);
             else if(!hasShadow){
               for(let i=id;i>=0;i=host.parent(i))path.push(node(i));
@@ -823,55 +876,62 @@ internal sealed partial class PageScript : IDisposable
               event.newState = path[0].open ? 'open' : 'closed';
             }
             // The main document load event uses Window's legacy target override.
-            event.target = !supplied && type === 'load' && id === -1 ? doc : path[0];
-            event._path = path;
-            for (let k = 0, limit = path.length + (bubbles||boundaries ? path.length : 1); k < limit && !stopped; k++) {
-              const capture = k < path.length;
-              const index = capture ? path.length - 1 - k : k - path.length;
-              const current = path[index];
-              if(boundaries){
-                event.target=path[0];event._path=path;
-                for(const p of boundaries){
-                  if(p>=index)break;
-                  if(event.target.getRootNode()===path[p])event.target=path[p].host;
-                  if(path[p].mode==='closed')event._path=path.slice(p+1);
+            // Dispatch updates internal slots even if a listener freezes the
+            // event or shadows currentTarget with a read-only own property.
+            const state = eventStates.get(event);
+            state.target = !supplied && type === 'load' && id === -1 ? doc : path[0];
+            state.path = path;
+            try {
+              for (let k = 0, limit = path.length + (bubbles||boundaries ? path.length : 1); k < limit && !stopped; k++) {
+                const capture = k < path.length;
+                const index = capture ? path.length - 1 - k : k - path.length;
+                const current = path[index];
+                if(boundaries){
+                  state.target=path[0];state.path=path;
+                  for(const p of boundaries){
+                    if(p>=index)break;
+                    if(state.target.getRootNode()===path[p])state.target=path[p].host;
+                    if(path[p].mode==='closed')state.path=path.slice(p+1);
+                  }
+                }
+                const targetPhase=index===0||boundaries&&current===state.target;
+                if(!capture&&!bubbles&&!targetPhase)continue;
+                if (current === globalThis) { if (type === 'load' && doc.body?.getAttribute('onload') != null) syncInlineHandler(doc.body, 'load'); }
+                else if (current.nodeType === 1 && (type === 'wheel' || current.getAttribute('on' + type) !== null)) syncInlineHandler(current, type);
+                const list = listeners.get(current);
+                if (!list?.length) continue;
+                state.current = current;
+                state.phase = targetPhase ? 2 : capture ? 1 : 3;
+                immediate = false;
+                // Freeze membership before invoking callbacks. A single listener can be
+                // read directly: additions during invocation cannot extend the fixed limit.
+                const length = list.length, snapshot = length === 1 ? list : list.slice();
+                for (let j = 0; j < length && !immediate; j++) {
+                  const r = snapshot[j];
+                  if (r.removed || r.capture !== capture || r.type !== type) continue;
+                  if (r.once) drop(list, r);
+                  state.passive=r.passive;
+                  try {
+                    if (typeof r.callback === 'function') {
+                      if (r.handler && type==='error' && current===globalThis && event instanceof ErrorEvent) {
+                        if (r.callback.call(current,event.message,event.filename,event.lineno,event.colno,event.error)===true)
+                          event.preventDefault();
+                      } else if (r.callback.call(current, event) === false && r.handler) event.preventDefault();
+                    } else r.callback.handleEvent(event);
+                  } catch (error) {
+                    if(id===undefined)idbEvents.handlerFailed(event);
+                    host.report(error);
+                  }
+                  state.passive=false;
+                  if (state.stop) stopped = true;
+                  if (state.immediate) immediate = true;
+                  yield;
                 }
               }
-              const targetPhase=index===0||boundaries&&current===event.target;
-              if(!capture&&!bubbles&&!targetPhase)continue;
-              if (current === globalThis) { if (type === 'load' && doc.body?.getAttribute('onload') != null) syncInlineHandler(doc.body, 'load'); }
-              else if (current.nodeType === 1 && (type === 'wheel' || current.getAttribute('on' + type) !== null)) syncInlineHandler(current, type);
-              const list = listeners.get(current);
-              if (!list?.length) continue;
-              event.currentTarget = current;
-              event.eventPhase = targetPhase ? 2 : capture ? 1 : 3;
-              immediate = false;
-              // Freeze membership before invoking callbacks. A single listener can be
-              // read directly: additions during invocation cannot extend the fixed limit.
-              const length = list.length, snapshot = length === 1 ? list : list.slice();
-              for (let j = 0; j < length && !immediate; j++) {
-                const r = snapshot[j];
-                if (r.removed || r.capture !== capture || r.type !== type) continue;
-                if (r.once) drop(list, r);
-                event._passive=r.passive;
-                try {
-                  if (typeof r.callback === 'function') {
-                    if (r.handler && type==='error' && current===globalThis && event instanceof ErrorEvent) {
-                      if (r.callback.call(current,event.message,event.filename,event.lineno,event.colno,event.error)===true)
-                        event.preventDefault();
-                    } else if (r.callback.call(current, event) === false && r.handler) event.preventDefault();
-                  } else r.callback.handleEvent(event);
-                } catch (error) { host.report(error); }
-                event._passive=false;
-                if (event.cancelBubble) stopped = true;
-                if (event._immediate) immediate = true;
-                yield;
-              }
+            } finally {
+              state.current=null; state.phase=0; state.path=null;
+              state.stop=state.immediate=state.passive=false;
             }
-            event.currentTarget = null;
-            event.eventPhase = 0;
-            event._path = null;
-            event.cancelBubble = event._immediate = false;
             if (type === 'click' && !supplied && !event.defaultPrevented && !activateMedia(node(id),event) && !activateForm(node(id))) host.activate(id);
             return !event.defaultPrevented;
           }
@@ -1014,6 +1074,7 @@ internal sealed partial class PageScript : IDisposable
               if (!style) styles.set(this, style = new CSSStyleDeclaration(this));
               return style;
             }
+            set style(value) { this.style.cssText = value === null ? '' : value; }
             click() {
               if (clicking.has(this)||['input','select','textarea','button'].includes(this.localName)&&host.disabled(idOf(this))) return;
               clicking.add(this);

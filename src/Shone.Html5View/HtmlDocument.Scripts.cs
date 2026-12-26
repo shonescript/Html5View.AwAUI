@@ -27,6 +27,8 @@ public sealed partial class HtmlDocument
         internal bool Executed;
         internal bool ModuleStarted;
         internal bool ModuleCompleted;
+        internal bool Inserted;
+        internal HtmlFetchOptions? Options;
         internal Exception? ModuleError;
         internal ReadOnlyMemory<byte>? ResponseBytes;
         internal long Generation;
@@ -145,6 +147,7 @@ public sealed partial class HtmlDocument
     {
         if (error is JsLimitExceededException or TimeoutException or JsEngineFaultedException && _script is { } runtime)
         {
+            source += runtime.LimitContext;
             _script = null;
             _dom.DisclosureChanged -= runtime.QueueToggle;
             runtime.Dispose();
@@ -223,12 +226,13 @@ public sealed partial class HtmlDocument
     private void StartScheduledScripts()
     {
         int active = _scheduledScripts.Count(script => script.Token != null);
-        foreach (var scheduled in _scheduledScripts)
+        for (int i = 0, count = _scheduledScripts.Count; i < count; i++)
         {
+            var scheduled = _scheduledScripts[i];
             if (active >= MaxActiveScriptRequests) return;
             if (scheduled.Attempted || scheduled.Completed || scheduled.Token != null) continue;
             scheduled.Attempted = true;
-            string? source = _dom.Attribute(scheduled.Item.Element, "src")?.Trim();
+            string? source = scheduled.Inserted ? scheduled.Address?.AbsoluteUri : _dom.Attribute(scheduled.Item.Element, "src")?.Trim();
             if (source is not { Length: > 0 and <= 4096 } || ContainsControl(source) || source.Contains('\\') ||
                 _externalScriptRequests >= MaxExternalScriptRequests || !TryScriptAddress(source, out string target))
             {
@@ -244,7 +248,7 @@ public sealed partial class HtmlDocument
                 _script?.FrameLoading(scheduled.Item.Element);
                 var token = StartScriptFetch("GET", target, default,
                     [new("Accept", "text/javascript, application/javascript, */*;q=0.8")],
-                    ScriptFetchOptions(scheduled.Item.Element, scheduled.Item.Module),
+                    scheduled.Options ?? ScriptFetchOptions(scheduled.Item.Element, scheduled.Item.Module),
                     (response, error) => CompleteScheduledScript(scheduled, generation, response, error));
                 if (scheduled.Generation == generation && !scheduled.Completed) scheduled.Token = token;
                 else CancelHostRequest(token);
@@ -283,7 +287,11 @@ public sealed partial class HtmlDocument
         scheduled.ResponseBytes = success && scheduled.Item.Module ? response!.Body : null;
         scheduled.Source = success && !scheduled.Item.Module ? DecodeExternalScript(response!.Body.Span) : null;
         if (response?.FinalUrl is { } finalUrl) scheduled.Address = finalUrl;
-        if (scheduled.Item.Module)
+        if (scheduled.Inserted && !scheduled.Async)
+        {
+            DrainOrderedScripts();
+        }
+        else if (scheduled.Item.Module)
         {
             if (scheduled.Async && scheduled.ResponseBytes.HasValue) StartExternalModuleGraph(scheduled);
             else if (scheduled.Async)
@@ -296,7 +304,7 @@ public sealed partial class HtmlDocument
         {
             if (scheduled.Source is { } source)
             {
-                EvaluateParserScript(source, $"script[{scheduled.Index + 1}]", scheduled.Item.Element);
+                EvaluateParserScript(source, scheduled.Inserted ? scheduled.Address!.AbsoluteUri : $"script[{scheduled.Index + 1}]", scheduled.Item.Element);
             }
             scheduled.MarkExecuted();
             _script?.FrameEvent(scheduled.Item.Element, success);
@@ -304,7 +312,7 @@ public sealed partial class HtmlDocument
         else if (scheduled.Source == null && _dom.ParserComplete)
             _script?.FrameEvent(scheduled.Item.Element, false);
         RefreshScriptLoadCounts();
-        if (!scheduled.Async) DrainDeferredScripts();
+        if (!scheduled.Async && !scheduled.Inserted) DrainDeferredScripts();
         if (scheduleMore) StartScheduledScripts();
         Request();
     }
@@ -410,6 +418,7 @@ public sealed partial class HtmlDocument
         {
             if (requestedId != null && _script is { } existingRuntime)
                 existingRuntime.RegisterExternalModuleAlias(id, requestedId, type);
+            ContinueModuleGraph(graph);
             return;
         }
         if (bytes.Length > MaxExternalModuleBytes - graph.Bytes)
@@ -432,17 +441,27 @@ public sealed partial class HtmlDocument
         }
         else if (requestedId != null && _script is { } existingRuntime)
             existingRuntime.RegisterExternalModuleAlias(id, requestedId, type);
-        foreach (Jaunt.JsModuleRequest request in cached.Dependencies)
+        AddModuleDependencies(graph, cached.Address, cached.Dependencies);
+    }
+
+    private void AddModuleDependencies(ExternalModuleGraph graph, Uri? address, IReadOnlyList<JsModuleRequest> dependencies)
+    {
+        foreach (var request in dependencies)
         {
-            if (!TryResolveModuleAddress(cached.Address, request.Specifier, out var dependency))
+            if (_script == null || !_script.TryResolveDynamicModuleAddress(request.Specifier, address?.AbsoluteUri, out var dependency))
                 throw new InvalidOperationException("External module specifier is not a supported HTTP(S) URL: " + request.Specifier);
             request.Attributes.TryGetValue("type", out string? dependencyType);
             string dependencyKey = ModuleGraphKey(dependency.GetLeftPart(UriPartial.Query), dependencyType);
             if (graph.Discovered.Contains(dependencyKey)) continue;
             if (graph.ModuleCount + graph.Pending.Count >= MaxModulesPerEntry)
                 throw new InvalidOperationException("External module graph budget exceeded.");
-            if (graph.Discovered.Add(dependencyKey)) graph.Pending.Enqueue((dependency, address, dependencyType));
+            if (graph.Discovered.Add(dependencyKey)) graph.Pending.Enqueue((dependency, address ?? dependency, dependencyType));
         }
+        ContinueModuleGraph(graph);
+    }
+
+    private void ContinueModuleGraph(ExternalModuleGraph graph)
+    {
         if (graph.Pending.TryDequeue(out var next)) StartModuleDependency(graph, next.Address, next.Referrer, next.Type);
         else StartExternalModuleEvaluation(graph, graph.RootId!);
     }
@@ -461,7 +480,8 @@ public sealed partial class HtmlDocument
         {
             var token = StartScriptFetch("GET", address.GetLeftPart(UriPartial.Query), default,
                 [new("Accept", ModuleAccept(type))],
-                ScriptFetchOptions(scheduled.Item.Element, module: true, referrerSource: referrer),
+                scheduled.Options is { } options ? options with { ReferrerSource = referrer } :
+                    ScriptFetchOptions(scheduled.Item.Element, module: true, referrerSource: referrer),
                 (response, error) => CompleteModuleDependency(graph, generation, address, type, response, error));
             if (ReferenceEquals(scheduled.ModuleGraph, graph) && scheduled.Generation == generation)
                 scheduled.Token = token;
@@ -523,10 +543,12 @@ public sealed partial class HtmlDocument
     {
         ScheduledScript scheduled = graph.Scheduled;
         if (_disposed || !ReferenceEquals(scheduled.ModuleGraph, graph) || scheduled.ModuleCompleted) return;
+        if (error is JsCompileException) ReportScriptError(graph.RootId ?? "module", error);
         scheduled.Token = null;
         scheduled.ModuleCompleted = true;
         scheduled.ModuleError = error;
-        if (scheduled.Async)
+        if (scheduled.Inserted) CompleteInsertedModule(scheduled);
+        else if (scheduled.Async)
         {
             scheduled.MarkExecuted();
             _script?.FrameEvent(scheduled.Item.Element, error == null);
@@ -535,20 +557,6 @@ public sealed partial class HtmlDocument
         else if (!_updating) DrainDeferredScripts();
         if (_updating && !_commitDrained) _deferredWakePending = true;
         Request();
-    }
-
-    private static bool TryResolveModuleAddress(Uri parent, string specifier, out Uri address)
-    {
-        address = null!;
-        if (specifier.Length is 0 or > 4096 || ContainsControl(specifier) || specifier.Contains('\\')) return false;
-        bool relativeOrAbsolute = specifier.StartsWith("./", StringComparison.Ordinal) ||
-            specifier.StartsWith("../", StringComparison.Ordinal) || specifier.StartsWith('/', StringComparison.Ordinal) ||
-            specifier.StartsWith("//", StringComparison.Ordinal) || Uri.TryCreate(specifier, UriKind.Absolute, out _);
-        if (!relativeOrAbsolute || !Uri.TryCreate(parent, specifier, out var resolved) ||
-            resolved.Scheme is not ("http" or "https") || resolved.Host.Length == 0 || resolved.UserInfo.Length != 0 ||
-            resolved.AbsoluteUri.Length > 4096) return false;
-        address = new Uri(resolved.GetLeftPart(UriPartial.Query));
-        return true;
     }
 
     private bool TryScriptAddress(string raw, out string target)
@@ -606,7 +614,7 @@ public sealed partial class HtmlDocument
         }
         foreach (var scheduled in _scheduledScripts)
         {
-            if (scheduled.Item.Element != element || scheduled.Executed) continue;
+            if (scheduled.Item.Element != element || scheduled.Executed || scheduled.Inserted) continue;
             if (scheduled.Item.Module && scheduled.ModuleStarted && scheduled.Token == null) return;
             HtmlHostRequestToken? previous = scheduled.Token;
             scheduled.Token = null;
@@ -627,12 +635,22 @@ public sealed partial class HtmlDocument
 
     private void ResumeParserScriptRequest()
     {
-        if (_lifecycleRequested) return; // Parser, deferred and async entries are all settled.
+        _scheduleInsertedScripts = false;
+        if (_lifecycleRequested && !_pendingInsertedScripts) return;
         if (_pendingParserScript is { Token: null }) StartPendingParserScript();
         StartScheduledScripts();
-        foreach (var scheduled in _scheduledScripts)
-            if (scheduled.Item.Module && scheduled.Async && scheduled.Completed && scheduled.ResponseBytes.HasValue && !scheduled.ModuleStarted)
-                StartExternalModuleGraph(scheduled);
+        for (int i = 0, count = _scheduledScripts.Count; i < count; i++)
+        {
+            var scheduled = _scheduledScripts[i];
+            if (!scheduled.Item.Module || !scheduled.Async || !scheduled.Completed || scheduled.ModuleStarted || scheduled.Executed) continue;
+            if (scheduled.Inserted)
+            {
+                if (_scheduledScripts.Count(s => s.Token != null) >= MaxActiveScriptRequests) break;
+                StartInsertedModule(scheduled);
+            }
+            else if (scheduled.ResponseBytes.HasValue) StartExternalModuleGraph(scheduled);
+        }
+        DrainOrderedScripts();
         DrainDeferredScripts();
         QueueParserLifecycle();
     }
@@ -665,6 +683,7 @@ public sealed partial class HtmlDocument
 
     private void RefreshScriptLoadCounts()
     {
+        if (_pendingInsertedScripts) _pendingInsertedScripts = _scheduledScripts.Any(s => s.Inserted && !s.Executed);
         if (_script is not { } runtime) return;
         runtime.PendingDeferScripts = _deferredScripts.Count;
         runtime.PendingExternalScripts = _scheduledScripts.Count(script => !script.Executed);
@@ -685,7 +704,7 @@ public sealed partial class HtmlDocument
         // scripts have completed.  Once queued, keep the request latched so a
         // frame after dispatch does not enqueue the lifecycle turn again.
         if (_lifecycleRequested || !_dom.ParserComplete || _pendingParserScript != null ||
-            _deferredScripts.Count != 0 || _scheduledScripts.Any(script => !script.Executed))
+            _deferredScripts.Count != 0 || _scheduledScripts.Any(script => !script.Inserted && !script.Executed))
             return;
         _lifecycleRequested = true;
         _script?.QueueLifecycleEvents();
@@ -695,6 +714,7 @@ public sealed partial class HtmlDocument
     {
         _pendingParserScript = null;
         _scheduledScripts.Clear();
+        _orderedScripts.Clear();
         _deferredScripts.Clear();
         _externalModuleCache.Clear();
         _externalModuleCount = 0;

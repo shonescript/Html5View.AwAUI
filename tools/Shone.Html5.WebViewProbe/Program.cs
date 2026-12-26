@@ -113,7 +113,7 @@ internal sealed class ProbeApplication : Application
 
         if (SitesProbe.Create() is { } sites)
         {
-            sites.Window.Opened += opened => _ = SitesProbe.RunAsync(opened, sites.View, CancellationToken.None);
+            sites.Window.Opened += opened => _ = RunSitesAsync(opened, sites.View);
             desktop.MainWindow = sites.Window;
             return;
         }
@@ -182,6 +182,18 @@ internal sealed class ProbeApplication : Application
         window.Opened += opened => _ = RunAsync(opened, view);
         window.Closed += _ => Fail("Probe window closed.");
         desktop.MainWindow = window;
+    }
+
+    private static async Task RunSitesAsync(Window window, WebView view)
+    {
+        var dispatcher = window.Host?.Dispatcher;
+        try { Result = await SitesProbe.RunAsync(window, view, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { ReportError(ex.GetBaseException().Message); }
+        finally
+        {
+            if (dispatcher != null) dispatcher.Post(window.Close);
+            else window.Close();
+        }
     }
 
     private void Fail(string reason)

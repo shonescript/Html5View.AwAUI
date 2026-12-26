@@ -1042,6 +1042,8 @@ internal sealed partial class CssCascade
                     "end" => GridAlign.End,
                     "flex-start" => GridAlign.FlexStart,
                     "flex-end" => GridAlign.FlexEnd,
+                    "flow-start" when key == GridKey.AlignItems => GridAlign.FlexStart,
+                    "flow-end" when key == GridKey.AlignItems => GridAlign.FlexEnd,
                     "self-start" when !content => GridAlign.Start,
                     "self-end" when !content => GridAlign.End,
                     "auto" when key is GridKey.AlignSelf or GridKey.JustifySelf => GridAlign.Auto,

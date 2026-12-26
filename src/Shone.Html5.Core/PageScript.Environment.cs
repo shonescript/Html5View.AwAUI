@@ -122,54 +122,26 @@ internal sealed partial class PageScript
           const localStorage=createStorage(),sessionStorage=createStorage();
           const storageManager=Object.freeze({
             async estimate(){
-              const usage=storageState(localStorage).characters*2;
-              return Object.freeze({usage,quota:2097152,usageDetails:Object.freeze({localStorage:usage})});
+              const local=storageState(localStorage).characters*2,db=idbEvents.usage();
+              return Object.freeze({usage:local+db.bytes,quota:2097152+db.quota,
+                usageDetails:Object.freeze({localStorage:local,indexedDB:db.bytes})});
             },
             async persist(){return false},
             async persisted(){return false}
           });
           Object.assign(globalThis,{Storage,localStorage,sessionStorage});
           Object.defineProperty(globalThis.navigator,'storage',{value:storageManager,enumerable:true});
-          // IndexedDB is intentionally unavailable. Publish a bounded async
-          // failure instead of exposing a host database or filesystem.
-          const databaseRequests=new WeakMap();
-          class IDBRequest extends EventTarget {
-            constructor(){super();throw new TypeError('Illegal constructor')}
-            get readyState(){return databaseRequests.get(this).readyState}
-            get error(){
-              const state=databaseRequests.get(this);
-              if(state.readyState==='pending')throw new DOMException('Request pending','InvalidStateError');
-              return state.error;
-            }
-            get result(){void this.error;return undefined}
-            get source(){return null}
-            get transaction(){return null}
-          }
-          class IDBOpenDBRequest extends IDBRequest {}
-          class IDBFactory {
+        """ + WorkerBindings + IndexedDbBindings + """
+          class BarProp {
             constructor(){throw new TypeError('Illegal constructor')}
-            open(name,version){
-              if(this!==indexedDB||!arguments.length)throw new TypeError('Expected database name');
-              semanticString(name);
-              if(version!==undefined&&(!Number.isSafeInteger(version=Number(version))||version<1))
-                throw new TypeError('Invalid database version');
-              const request=Object.create(IDBOpenDBRequest.prototype),state={readyState:'pending'};
-              databaseRequests.set(request,state);
-              timer(host.internalTask,()=>{
-                state.readyState='done';
-                state.error=new DOMException('Storage is unavailable','UnknownError');
-                request.dispatchEvent(new Event('error',{bubbles:true,cancelable:true}));
-              },0,[]);
-              return request;
-            }
-            deleteDatabase(name){
-              if(!arguments.length)throw new TypeError('Expected database name');
-              return this.open(name);
-            }
-            async databases(){throw new DOMException('Storage is unavailable','SecurityError')}
+            get visible(){return true}
+            get [Symbol.toStringTag](){return 'BarProp'}
           }
-          const indexedDB=Object.create(IDBFactory.prototype);
-          Object.assign(globalThis,{IDBFactory,IDBRequest,IDBOpenDBRequest,indexedDB});
+          Object.defineProperty(globalThis,'BarProp',{value:BarProp,configurable:true,writable:true});
+          for(const name of ['locationbar','menubar','personalbar','scrollbars','statusbar','toolbar']){
+            const bar=Object.create(BarProp.prototype);
+            Object.defineProperty(globalThis,name,{configurable:true,enumerable:true,get:()=>bar});
+          }
           let windowName='';
           Object.defineProperty(globalThis,'name',{
             configurable:true, enumerable:true,get(){return windowName},set(value){windowName=semanticString(value)}
