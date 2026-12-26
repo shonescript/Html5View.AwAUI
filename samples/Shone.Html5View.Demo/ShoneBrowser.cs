@@ -39,7 +39,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     }
 
     private void ShowDemo(bool legacy) =>
-        ShowPage(legacy ? DemoPage.Content : G3DemoPage.Content, legacy ? "demo:DemoPage" : "demo:G3DemoPage");
+        ShowPage(legacy ? DemoPage.Content1 : G3DemoPage.Content, legacy ? "demo:DemoPage" : "demo:G3DemoPage");
 
     protected override NodeList BuildToolbarActions() =>
     [
@@ -168,6 +168,9 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
 
     private async Task FetchFrameAsync(HtmlDocument parent, HtmlFrameRequest request, Action<Action> post)
     {
+        // Capture the initiating URL on the document owner thread. The HTTP
+        // continuation runs on a worker and must not inspect the live parent.
+        string referrer = parent.Address?.GetLeftPart(UriPartial.Query) ?? "";
         string? html = null;
         Uri? address = null;
         try
@@ -179,7 +182,6 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
         catch (OperationCanceledException) when (request.Cancellation.IsCancellationRequested) { return; }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException) { }
         if (request.Cancellation.IsCancellationRequested) return;
-        string referrer = parent.Address?.AbsoluteUri ?? "";
         post(() =>
         {
             if (!IsMounted || request.Cancellation.IsCancellationRequested) return;

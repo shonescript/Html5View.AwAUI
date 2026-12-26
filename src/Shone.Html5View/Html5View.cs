@@ -314,7 +314,9 @@ public sealed partial class Html5View : Component
 
     private void ScheduleTask(double? due)
     {
-        if (_taskDue == due) return;
+        // A commit can settle requests and replace several child timers. Arm
+        // the single host wake from the final document state after the commit.
+        if (_inFrame || _taskDue == due && (due == null || _taskTimer != null)) return;
         long generation = ++_wakeGeneration;
         _taskTimer?.Dispose();
         _taskTimer = null;
@@ -364,7 +366,12 @@ public sealed partial class Html5View : Component
             UpdateScrollbar(_page, viewport);
         }
         finally { _inFrame = false; }
-        if (!_page.NeedsFrame || _nextHost != null || _fallback != null) return;
+        // Short intervals used for drawing can share the next presentation
+        // wake with rAF. AdvanceFrame still enforces the actual timer deadline.
+        var due = _page.NextTaskDue;
+        bool nextFrame = Root.Host != null && due is { } time && time - PageNow() <= 16;
+        ScheduleTask(nextFrame ? null : due);
+        if (!nextFrame && !_page.NeedsFrame || _nextHost != null || _fallback != null) return;
         // RequestAfterLayout may run more than once per host frame. Schedule recursive rAF only after presentation work.
         if (Root.Host is { } host)
         {
@@ -378,7 +385,7 @@ public sealed partial class Html5View : Component
     {
         host.FrameCompleted -= OnFrameCompleted;
         _nextHost = null;
-        if (_page?.NeedsFrame == true) QueueFrame();
+        if (_page != null && (_page.NeedsFrame || _page.NextTaskDue is { } time && time - PageNow() <= 16)) QueueFrame();
     }
 
     protected override void OnUnmount()

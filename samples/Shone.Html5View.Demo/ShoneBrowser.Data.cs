@@ -2,6 +2,11 @@ namespace Shone.Html5;
 
 public sealed partial class ShoneBrowser : Shone.WebViewer
 {
+    // Local fixtures have no HTTP origin. Absolute subresource URLs still use
+    // the browser's normal bounded transport, without assigning a synthetic base.
+    protected override void ConfigureLocalDocument(HtmlDocument document) =>
+        document.SetRequestHandler(token => DispatchDocumentRequest(document, token));
+
     internal const string StartHtml = """
     <!doctype html>
     <html lang="zh-CN">

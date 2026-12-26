@@ -4,7 +4,31 @@ namespace Shone.Html5;
 
 internal sealed partial class CssCascade
 {
-    private static void ReadContent(ReadOnlySpan<char> declarations, out bool present, out string? content, out bool important)
+    // Resolve attr() only on the winning declaration and always against the
+    // originating element. Attribute values are text, never CSS to reparse.
+    private readonly record struct ContentAttribute(string Prefix, string Name, string Fallback);
+    private sealed class ContentValue(string suffix, ContentAttribute[]? attributes)
+    {
+        internal string Resolve(DomTree dom, int id)
+        {
+            if (attributes == null) return suffix;
+            if (attributes is [{ Prefix.Length: 0 } only] && suffix.Length == 0)
+            {
+                var value = dom.Attribute(id, only.Name) ?? only.Fallback;
+                return value.Length <= 4096 ? value : "";
+            }
+            var text = new StringBuilder();
+            foreach (var part in attributes)
+            {
+                var value = dom.Attribute(id, part.Name) ?? part.Fallback;
+                if (value.Length > 4096 - text.Length - part.Prefix.Length) return "";
+                text.Append(part.Prefix).Append(value);
+            }
+            return suffix.Length > 4096 - text.Length ? "" : text.Append(suffix).ToString();
+        }
+    }
+
+    private static void ReadContent(ReadOnlySpan<char> declarations, out bool present, out ContentValue? content, out bool important)
     {
         present = false;
         content = null;
@@ -24,18 +48,62 @@ internal sealed partial class CssCascade
         }
     }
 
-    private static bool TryContent(ReadOnlySpan<char> value, out string? content)
+    private static bool TryContent(ReadOnlySpan<char> value, out ContentValue? content)
     {
         value = value.Trim();
         content = null;
         if (value.Equals("none", StringComparison.OrdinalIgnoreCase) ||
             value.Equals("normal", StringComparison.OrdinalIgnoreCase)) return true;
-        if (value.Length < 2 || value.Length > 4098 || value[0] is not ('\'' or '"') || value[^1] != value[0]) return false;
-        char quote = value[0];
+        if (value.Length is < 2 or > 4098) return false;
         var builder = new StringBuilder(value.Length - 2);
-        for (int i = 1; i < value.Length - 1; i++)
+        List<ContentAttribute>? attributes = null;
+        while (!value.IsEmpty)
+        {
+            if (value.StartsWith("attr(", StringComparison.OrdinalIgnoreCase))
+            {
+                value = value[5..].TrimStart();
+                if (!SelectorIdentifierStart(value) || Identifier(ref value) is not { } name) return false;
+                value = value.TrimStart();
+                if (value.StartsWith("raw-string", StringComparison.OrdinalIgnoreCase)) value = value[10..].TrimStart();
+                string prefix = builder.ToString(), fallback = "";
+                builder.Clear();
+                if (Take(ref value, ','))
+                {
+                    value = value.TrimStart();
+                    if (!ContentString(ref value, builder)) return false;
+                    fallback = builder.ToString();
+                    builder.Clear();
+                    value = value.TrimStart();
+                }
+                if (!Take(ref value, ')') || attributes?.Count >= 64) return false;
+                (attributes ??= []).Add(new(prefix, name, fallback));
+            }
+            else if (!ContentString(ref value, builder)) return false;
+            value = value.TrimStart();
+            if (Take(ref value, '/'))
+            {
+                // The optional spoken alternative does not contribute glyphs.
+                value = value.TrimStart();
+                if (!ContentString(ref value, new StringBuilder()) || !value.Trim().IsEmpty) return false;
+                break;
+            }
+        }
+        content = new(builder.ToString(), attributes?.ToArray());
+        return true;
+    }
+
+    private static bool ContentString(ref ReadOnlySpan<char> value, StringBuilder builder)
+    {
+        if (value.Length < 2 || value[0] is not ('\'' or '"')) return false;
+        char quote = value[0];
+        for (int i = 1; i < value.Length; i++)
         {
             char c = value[i];
+            if (c == quote)
+            {
+                value = value[(i + 1)..];
+                return true;
+            }
             if (c == '\\')
             {
                 if (++i >= value.Length - 1) return false;
@@ -47,22 +115,21 @@ internal sealed partial class CssCascade
                 if (char.IsAsciiHexDigit(value[i]))
                 {
                     int start = i;
-                    while (i < start + 6 && char.IsAsciiHexDigit(value[i])) i++;
+                    while (i < value.Length && i < start + 6 && char.IsAsciiHexDigit(value[i])) i++;
+                    if (i == value.Length) return false;
                     int code = int.Parse(value[start..i], System.Globalization.NumberStyles.HexNumber,
                         System.Globalization.CultureInfo.InvariantCulture);
                     builder.Append(code != 0 && Rune.IsValid(code) ? char.ConvertFromUtf32(code) : "\uFFFD");
                     if (!Whitespace.Contains(value[i])) i--;
-                    else if (value[i] == '\r' && value[i + 1] == '\n') i++;
+                    else if (value[i] == '\r' && i + 1 < value.Length && value[i + 1] == '\n') i++;
                     continue;
                 }
                 c = value[i];
             }
-            else if (c == quote) return false;
             if (char.IsControl(c)) return false;
             builder.Append(c);
         }
-        content = builder.ToString();
-        return true;
+        return false;
     }
 
     internal BoxStyle PseudoStyle(int id, bool before, in BoxStyle parent, out string? content,

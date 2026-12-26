@@ -21,11 +21,13 @@ internal sealed partial class LayoutTree
     private void UpdateShortPageOverflow()
     {
         _shortPageBottom = 0;
+        // A viewport-height shell can contain absolute children whose own
+        // visible descendants extend far beyond the initial containing block.
+        IncludeOverflow(_documentRoot);
         if (_boxes[_documentRoot].Local.Height >= _viewport.Height) return;
         // A map or SPA shell can have zero in-flow height but fill the
         // viewport with positioned children. Reuse measured scroll overflow
         // instead of visiting the whole document for every extent query.
-        IncludeOverflow(_documentRoot);
         if (_html > 0) IncludeOverflow(_html);
         if (_body > 0) IncludeOverflow(_body);
         foreach (int id in _fixedPaint)

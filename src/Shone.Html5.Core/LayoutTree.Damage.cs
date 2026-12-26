@@ -35,7 +35,7 @@ internal sealed partial class LayoutTree
     {
         get
         {
-            if (_hasSticky || UsesBackdrop || HasViewTransition) return false;
+            if (_hasSticky || UsesBackdrop || HasViewTransition || _mixedLayers.Count != 0) return false;
             int background = CanvasBackground;
             if (background < 0) return true;
             ref readonly var style = ref _boxes[background].Style;

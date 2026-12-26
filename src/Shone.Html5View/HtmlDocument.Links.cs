@@ -191,6 +191,20 @@ public sealed partial class HtmlDocument
     }
 
     private bool _cancelledMouseDown;
+    private Point? _hoverPoint;
+
+    // A widget may replace its hovered descendants while the mouse is still.
+    // Re-hit after the mutation batch, without synthesizing another mousemove
+    // or moving the active press to a different control.
+    private void RefreshDetachedHover()
+    {
+        if (_hoverPoint is not { } point || _dom.HoverTarget <= 0 || _dom.ComposedConnected(_dom.HoverTarget)) return;
+        int hit = Tree.HitTest(point);
+        if (hit == 0) hit = _dom.DocumentElement;
+        Tree.SetPointerTargets(hit, _dom.PressedTarget);
+        UpdateLinkHint(hit);
+    }
+
     internal bool RoutePointer(string type, PagePointer pointer)
     {
         Check();
@@ -200,7 +214,11 @@ public sealed partial class HtmlDocument
         if (!listening && !Tree.TracksPointer && LinkHintChanged == null && _dom.HoverTarget < 0 && _dom.PressedTarget < 0) return true;
         int previous = _dom.HoverTarget;
         int hit = type is "pointerleave" or "pointercancel" ? -1 : Tree.HitTest(new Point(pointer.X, pointer.Y));
-        if (pointer.Primary && pointer.Kind != "touch") UpdateLinkHint(hit);
+        if (pointer.Primary)
+        {
+            _hoverPoint = hit >= 0 && pointer.Kind != "touch" ? new Point(pointer.X, pointer.Y) : null;
+            if (pointer.Kind != "touch") UpdateLinkHint(hit);
+        }
         int captured = _script?.PointerTarget(pointer.Id) ?? -1;
         if (captured > 0 && _dom.ComposedConnected(captured)) hit = captured;
         if (hit == 0) hit = _dom.DocumentElement;

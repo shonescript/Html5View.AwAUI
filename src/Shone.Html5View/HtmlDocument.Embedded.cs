@@ -247,7 +247,7 @@ public sealed partial class HtmlDocument
         ApplyFrameRestrictions(child, id);
         child.Attach(
             () => { Tree.ChangedPixels(id); Request(); },
-            _ => RequestTask(_script?.NextTaskDue),
+            due => _taskNotify?.Invoke(EarliestTask(_script?.NextTaskDue, child, due)),
             _clock);
         return child;
     }
@@ -302,7 +302,8 @@ public sealed partial class HtmlDocument
     private bool ChildrenNeedFrame()
     {
         foreach(var entry in _children.Values)
-            if(!entry.Invalid && entry.Child is {Initialized:true} child && (child.NeedsFrame || child.TaskDueAt(PageTime)))return true;
+            if (!entry.Invalid && entry.Child is { } child &&
+                (!child.Initialized || child.NeedsFrame || child.TaskDueAt(PageTime))) return true;
         return false;
     }
     private void UpdateEmbedded(TextEngine text)

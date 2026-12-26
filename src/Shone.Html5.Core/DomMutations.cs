@@ -24,6 +24,9 @@ internal sealed class DomMutations(DomTree dom, Action wake)
     private int _registrations, _records, _handles, _chars;
     private bool _overflow;
     private const int MaxHandles = 65536;
+    // Each shadow tree can register two slot observers, a component root
+    // observer and a reflected-attribute observer on its host.
+    private const int MaxRegistrations = 2048 + 4 * DomTree.MaxShadowRoots;
     internal bool Empty => _registrations == 0;
     internal bool Pending => _pending.Count != 0 || _overflow;
 
@@ -40,7 +43,7 @@ internal sealed class DomMutations(DomTree dom, Action wake)
                 return;
             }
         }
-        if (_registrations >= 2048) throw new InvalidOperationException("MutationObserver registration limit exceeded.");
+        if (_registrations >= MaxRegistrations) throw new InvalidOperationException("MutationObserver registration limit exceeded.");
         _registrations++;
         Add(target, registration);
         _queues.TryAdd(observer, []);

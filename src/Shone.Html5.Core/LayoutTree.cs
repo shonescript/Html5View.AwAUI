@@ -1723,7 +1723,7 @@ internal sealed partial class LayoutTree
                 if (wordBreak != style.WordBreak) wordBreak = root.WordBreak;
                 if (overflowWrap != style.OverflowWrap) overflowWrap = root.OverflowWrap;
             }
-            else if (style.Display is not (BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex))
+            else if (style.Display is BoxDisplay.Inline or BoxDisplay.Contents)
                 for (int c = _dom.FlatFirst(node); c >= 0 && !mixed; c = _dom.FlatNext(c)) CollectMode(c);
         }
 
@@ -1736,7 +1736,13 @@ internal sealed partial class LayoutTree
             b.Inline = true;
             int start = offset;
             var tag = _dom.Tag(node);
-            if (tag is "img" or "canvas" or "svg" or "iframe" or "video" || b.Style.Display is BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex)
+            // Inline wrappers (including custom elements with shadow trees)
+            // may contain an independent block formatting context. Flattening
+            // its descendants into this paragraph loses flex/grid placement,
+            // scroll ports and explicit sizes.
+            bool nestedBlock = b.Style.Display is BoxDisplay.Block or BoxDisplay.Flex or BoxDisplay.Grid or BoxDisplay.FlowRoot or BoxDisplay.Table
+                && Position(b.Style) is not (BoxPosition.Absolute or BoxPosition.Fixed);
+            if (nestedBlock || tag is "img" or "canvas" or "svg" or "iframe" or "video" || b.Style.Display is BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex)
             {
                 // Auto-sized atomic inline formatting contexts shrink to their
                 // intrinsic range before they enter the surrounding paragraph.
@@ -1745,7 +1751,7 @@ internal sealed partial class LayoutTree
                 float objectWidth = b.Style.Display is BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex
                     ? ShrinkToFit(node, width) : width;
                 Measure(node, objectWidth, height);
-                var alignment = b.Style.Vertical switch
+                var alignment = nestedBlock ? PlaceholderAlignment.Top : b.Style.Vertical switch
                 {
                     CellAlign.Middle => PlaceholderAlignment.Middle, CellAlign.Top => PlaceholderAlignment.Top,
                     CellAlign.Bottom => PlaceholderAlignment.Bottom, CellAlign.TextTop => PlaceholderAlignment.TextTop,

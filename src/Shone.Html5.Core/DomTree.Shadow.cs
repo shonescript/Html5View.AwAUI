@@ -4,6 +4,9 @@ namespace Shone.Html5;
 
 internal sealed partial class DomTree
 {
+    // A single feed card may compose several custom elements. Root count is
+    // independent of nesting depth, which is limited by CheckAncestry.
+    internal const int MaxShadowRoots = 1024;
     private readonly Dictionary<int,int> _shadowRoots = [], _shadowHosts = [];
     [Flags]
     internal enum ShadowOptions { None = 0, Closed = 1, DelegatesFocus = 2, Clonable = 4, Serializable = 8 }
@@ -22,7 +25,7 @@ internal sealed partial class DomTree
 
     internal int AttachShadow(int host, ShadowOptions options = ShadowOptions.None)
     {
-        if (!IsElement(host) || _shadowRoots.ContainsKey(host) || _shadowRoots.Count >= 64)
+        if (!IsElement(host) || _shadowRoots.ContainsKey(host) || _shadowRoots.Count >= MaxShadowRoots)
             throw new InvalidOperationException("Invalid shadow host or shadow root limit exceeded.");
         int root = CreateFragment();
         _shadowRoots.Add(host,root);

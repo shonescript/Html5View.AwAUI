@@ -63,7 +63,12 @@ internal sealed partial class LayoutTree
             {
                 ref var child = ref _boxes[flow.Rows[slot].Node];
                 flow.ContentWidth = Math.Max(flow.ContentWidth, flow.Left(slot) + child.Local.Right + child.Style.MarginRight);
-                flow.ScrollBottom = Math.Max(flow.ScrollBottom, flow.Top(slot) + child.Local.Bottom + child.Style.TranslateY + child.Style.TranslateYFraction * child.Local.Height);
+                // A definite box height does not clip the scrollable content
+                // of an overflow-visible child. Propagate layout extents, not
+                // paint outsets (shadows and outlines never add scroll range).
+                float extent = child.Style.OverflowY == OverflowMode.Visible ? MeasuredScrollExtent(child) : child.Local.Height;
+                flow.ScrollBottom = Math.Max(flow.ScrollBottom, flow.Top(slot) + child.Local.Top + extent +
+                    child.Style.TranslateY + child.Style.TranslateYFraction * child.Local.Height);
             }
             flow.Index(i, range.Top, range.Bottom);
             bottom = Math.Max(bottom, range.Bottom);

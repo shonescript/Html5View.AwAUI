@@ -1,5 +1,6 @@
 using AwAUI;
 using AwAUI.Graphics;
+using AwAUI.Text;
 using System.Numerics;
 
 namespace Shone.Html5;
@@ -12,24 +13,36 @@ internal sealed partial class LayoutTree
         internal Playback? Playback;
         internal bool InFlow;
         internal Rect Local;
+        internal string? Text;
+        internal TextLayout? Layout;
+        internal float LayoutWidth;
     }
 
     private readonly Dictionary<(int Id, bool Before), PseudoBox> _generatedBoxes = [];
     private int _activePseudos;
 
-    // Empty generated boxes have no text run or DOM node. Keep their geometry
-    // local to the owner, and sample their effects on the document's clock.
+    // Positioned generated text uses its own box, even on a flex or grid owner.
+    // In-flow inline content remains part of the owner's paragraph.
     private void ResolvePseudoBox(CssCascade css, int id, bool before)
     {
         var key = (id, before);
         _generatedBoxes.TryGetValue(key, out var pseudo);
         ref readonly var owner = ref _boxes[id].Style;
         BoxStyle style = default;
+        string? text = null;
         if (owner.Display != BoxDisplay.None && css.HasPseudoRules && css.PseudoContent(id, before) is { } content)
         {
-            if (content.Length == 0) style = css.PseudoStyle(id, before, owner, out _, out _);
-            else if (owner.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.Cell)
-                _boxes[id].GeneratedText |= (byte)(before ? 1 : 2);
+            style = css.PseudoStyle(id, before, owner, out _, out _);
+            if (content.Length != 0 && style.Display != BoxDisplay.None)
+            {
+                if (Position(style) == BoxPosition.Absolute || style.Motion?.Path != null) text = content;
+                else
+                {
+                    if (owner.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.Cell)
+                        _boxes[id].GeneratedText |= (byte)(before ? 1 : 2);
+                    style = default;
+                }
+            }
         }
         if (pseudo?.Playback is { Done: false }) _activePseudos--;
         bool inFlow = owner.Display is BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.InlineBlock &&
@@ -62,7 +75,7 @@ internal sealed partial class LayoutTree
         if (inFlow) MarkFlow(id, BoxPosition.Static);
         if (!_all && (pseudo.InFlow != inFlow || inFlow && GeometryKey(pseudo.Style) != GeometryKey(style)))
             Invalidate(id);
-        UpdatePseudoStyle(id, pseudo, style, inFlow);
+        UpdatePseudoStyle(id, pseudo, style, inFlow, text);
     }
 
     private string? GeneratedRun(int node, bool before, out BoxStyle style)
@@ -75,11 +88,19 @@ internal sealed partial class LayoutTree
         return value;
     }
 
-    private bool UpdatePseudoStyle(int id, PseudoBox box, in BoxStyle next, bool inFlow)
+    private bool UpdatePseudoStyle(int id, PseudoBox box, in BoxStyle next, bool inFlow) =>
+        UpdatePseudoStyle(id, box, next, inFlow, box.Text);
+
+    private bool UpdatePseudoStyle(int id, PseudoBox box, in BoxStyle next, bool inFlow, string? text)
     {
         UsesBackdrop |= next.BackdropFilter != null;
-        if (box.InFlow == inFlow && box.Style == next) return false;
+        if (box.InFlow == inFlow && box.Style == next && box.Text == text) return false;
         DamagePseudoBox(id, box);
+        if (text != box.Text || !SameParagraph(next, box.Style))
+        {
+            box.Layout = null;
+            box.Text = text;
+        }
         box.InFlow = inFlow;
         box.Style = next;
         DamagePseudoBox(id, box);
@@ -124,7 +145,7 @@ internal sealed partial class LayoutTree
         cursor = Math.Max(0, cursor + s.MarginTop + block + py + s.MarginBottom);
     }
 
-    private static Rect PseudoRect(PseudoBox box, Rect container)
+    private Rect PseudoRect(PseudoBox box, Rect container)
     {
         ref readonly var style = ref box.Style;
         if (box.InFlow)
@@ -133,10 +154,29 @@ internal sealed partial class LayoutTree
         float? left = style.Flow?.Left.Resolve(container.Width), right = style.Flow?.Right.Resolve(container.Width);
         float? top = style.Flow?.Top.Resolve(container.Height), bottom = style.Flow?.Bottom.Resolve(container.Height);
         float px = style.PaddingLeft + style.PaddingRight, py = style.PaddingTop + style.PaddingBottom;
-        float width = Math.Max(px, style.WidthSize.Resolve(container.Width) + (style.BorderBox ? 0 : px) ??
-            container.Width - left - right - style.MarginLeft - style.MarginRight ?? px);
-        float height = Math.Max(py, style.HeightSize.Resolve(container.Height) + (style.BorderBox ? 0 : py) ??
-            container.Height - top - bottom - style.MarginTop - style.MarginBottom ?? py);
+        float? w = style.WidthSize.Resolve(container.Width) + (style.BorderBox ? 0 : px) ??
+            container.Width - left - right - style.MarginLeft - style.MarginRight;
+        float? h = style.HeightSize.Resolve(container.Height) + (style.BorderBox ? 0 : py) ??
+            container.Height - top - bottom - style.MarginTop - style.MarginBottom;
+        if (box.Text is { } value)
+        {
+            if (box.Layout == null)
+            {
+                if (value.Length > MaxPseudoTextPerLayout - _pseudoTextWork) return default;
+                _pseudoTextWork += value.Length;
+                box.Layout = LayoutText(value, style, float.PositiveInfinity);
+                box.LayoutWidth = float.PositiveInfinity;
+                _paragraphs++;
+            }
+            var layout = box.Layout;
+            float available = container.Width - (left ?? 0) - (right ?? 0) - style.MarginLeft - style.MarginRight - px;
+            float inner = w - px ?? Math.Min(layout.MaxIntrinsicWidth, Math.Max(layout.MinIntrinsicWidth, available));
+            inner = ClampSize(inner, container.Width, style.MinWidthSize, style.MaxWidthSize, style.BorderBox ? px : 0);
+            if (box.LayoutWidth != inner) layout.Layout(box.LayoutWidth = inner);
+            w = px + inner;
+            h = UsedHeight(style, h - py ?? layout.Height, container.Height);
+        }
+        float width = Math.Max(px, w ?? px), height = Math.Max(py, h ?? py);
         float x = (left ?? container.Width - right - width ?? 0) + style.MarginLeft;
         float y = (top ?? container.Height - bottom - height ?? 0) + style.MarginTop;
         return new(container.X + x + style.TranslateX + style.TranslateXFraction * width,
@@ -162,6 +202,9 @@ internal sealed partial class LayoutTree
         var owner = Bounds(id);
         if (!TryPseudoInk(id, pseudo, owner, out _, out _, out _, out var ink)) return;
         if (_boxes[id].Style.Clip) ink = ink.Intersect(owner);
+        // A detached tooltip may fall entirely below its owner's indexed row.
+        // Make a partial repaint visit that row as well as the new text bounds.
+        else if (pseudo.Text != null && !ink.Intersects(owner)) ink = ink.Union(owner);
         DamageInk(id, ink);
     }
 
@@ -235,6 +278,13 @@ internal sealed partial class LayoutTree
                 for (int i = pseudoStack.Layers.Length - 1; i >= 0; i--) dc.FillRoundRect(rounded, new Paint(pseudoStack.Layers[i].BrushFor(rect)));
             if (s.Shadow.Effect?.Inset == true) PaintShadow(dc, rect, s);
             if (s.Flow?.Edges != null) PaintStyledBorder(dc, rect, s, s.Flow.Edges);
+            if (pseudo.Layout is { } text)
+            {
+                Flush(dc);
+                if (s.Clip) { dc.Save(); dc.ClipRect(rect); }
+                text.Paint(dc, new Point(rect.X + s.PaddingLeft, rect.Y + s.PaddingTop), new Paint(s.Foreground));
+                if (s.Clip) dc.Restore();
+            }
             if (s.OutlineWidth > 0) PaintOutline(dc, rect, s, input);
             Flush(dc);
             if (s.Mask != null)

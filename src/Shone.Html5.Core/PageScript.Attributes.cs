@@ -156,6 +156,7 @@ internal sealed partial class PageScript
             return result;
           }});
           Object.assign(Element.prototype,{
+            hasAttributes(){return host.attributeCount(idOf(this))!==0},
             getAttributeNode(name){return this.attributes.getNamedItem(name)},
             getAttributeNodeNS(ns,key){return this.attributes.getNamedItemNS(ns,key)},
             getAttributeNames(){return Array.from(this.attributes,item=>item.name)},

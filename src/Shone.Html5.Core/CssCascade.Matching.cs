@@ -16,7 +16,7 @@ internal sealed partial class CssCascade
         internal bool HasContent;
 
         internal void Add(Part[] parts, ulong rank, Declaration[] values, VariableBlock? variables,
-            string? content, bool hasContent, bool important, string? id, string? cls, string? attribute,
+            ContentValue? content, bool hasContent, bool important, string? id, string? cls, string? attribute,
             Guard? guard, bool starting)
         {
             var subject = parts[0];
@@ -89,13 +89,13 @@ internal sealed partial class CssCascade
     }
 
     private sealed class Rule(Part[] parts, ulong rank, Declaration[] values, VariableBlock? variables,
-        string? content, ulong contentRank, bool simple, bool tagBucket, Guard? guard, bool starting)
+        ContentValue? content, ulong contentRank, bool simple, bool tagBucket, Guard? guard, bool starting)
     {
         internal readonly Part[] Parts = parts;
         internal readonly ulong Rank = rank, ContentRank = contentRank;
         internal readonly Declaration[] Values = values;
         internal readonly VariableBlock? Variables = variables;
-        internal readonly string? Content = content;
+        internal readonly ContentValue? Content = content;
         internal readonly bool Simple = simple;
         internal readonly Guard? Guard = guard;
         internal readonly bool Starting = starting;
@@ -210,7 +210,7 @@ internal sealed partial class CssCascade
         internal double Revision;
         internal bool Starting, MaskReady;
         internal AncestorMask Mask;
-        internal string? Content;
+        internal ContentValue? Content;
         internal ulong WinningRank;
     }
 
@@ -228,7 +228,7 @@ internal sealed partial class CssCascade
         if (index.Universal.Count != 0) Match(index.Universal, winners, ref work, ref state);
         if (index.Tags.TryGetValue(tag, out var rules)) Match(rules, winners, ref work, ref state);
         int attributes = _dom.AttributeCount(id);
-        if (attributes == 0) { contentSet = state.WinningRank != 0; return state.Content; }
+        if (attributes == 0) { contentSet = state.WinningRank != 0; return state.Content?.Resolve(_dom, id); }
         if (index.Ids.Count != 0 && _dom.Attribute(id, "id") is { } key && index.Ids.TryGetValue(key, out rules))
             Match(rules, winners, ref work, ref state);
         if (index.Classes.Count != 0 && _dom.Attribute(id, "class") is { Length: > 0 } names)
@@ -247,7 +247,7 @@ internal sealed partial class CssCascade
                 if (index.Attributes.TryGetValue(_dom.AttributeName(id, i), out rules))
                     Match(rules, winners, ref work, ref state);
         contentSet = state.WinningRank != 0;
-        return state.Content;
+        return state.Content?.Resolve(_dom, id);
     }
 
     private AncestorMask MaskFor(ref MatchState state)

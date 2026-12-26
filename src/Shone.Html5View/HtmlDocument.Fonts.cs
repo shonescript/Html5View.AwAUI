@@ -308,14 +308,14 @@ public sealed partial class HtmlDocument
         if (directoryEnd > input.Length) return false;
 
         uint sfntSize = BinaryPrimitives.ReadUInt32BigEndian(input[16..]);
-        uint compressedSize = BinaryPrimitives.ReadUInt32BigEndian(input[20..]);
+        // WOFF 1 bytes 20..23 hold the font's major/minor version. Compressed
+        // lengths are recorded per table and checked against the file below.
         if (sfntSize is < 28 or > 1_048_576 || sfntSize < 12u + (uint)tableCount * 16u) return false;
 
         Span<WoffTable> tables = tableCount <= 128
             ? stackalloc WoffTable[tableCount]
             : new WoffTable[tableCount];
         List<(uint Start, uint End)> payloads = new(tableCount + 2);
-        uint compressedSum = 0;
         uint originalSfntSize = 12u + (uint)tableCount * 16u;
         uint previousTag = 0;
         for (int i = 0, position = headerLength; i < tableCount; i++, position += tableRecordLength)
@@ -330,13 +330,12 @@ public sealed partial class HtmlDocument
                 originalLength > 1_048_576 || offset > (uint)input.Length ||
                 compressedLength > (uint)input.Length - offset) return false;
             previousTag = tag;
-            compressedSum = checked(compressedSum + compressedLength);
             uint alignedLength = checked((originalLength + 3u) & ~3u);
             originalSfntSize = checked(originalSfntSize + alignedLength);
             tables[i] = new(tag, offset, compressedLength, originalLength, checksum);
             payloads.Add((offset, offset + compressedLength));
         }
-        if (compressedSum != compressedSize || originalSfntSize != sfntSize) return false;
+        if (originalSfntSize != sfntSize) return false;
 
         uint metadataOffset = BinaryPrimitives.ReadUInt32BigEndian(input[24..]);
         uint metadataLength = BinaryPrimitives.ReadUInt32BigEndian(input[28..]);

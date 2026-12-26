@@ -15,24 +15,45 @@ internal sealed partial class LayoutTree
     private int _backdropCommands;
     private double _backdropPixels, _deviceScale;
     private readonly List<int> _fixedPaint = [];
+    private readonly List<int> _mixedLayers = [];
+    private List<int> ViewportLayers => _mixedLayers.Count == 0 ? _fixedPaint : _mixedLayers;
+
+    private int CompareLayers(int a, int b)
+    {
+        int modal = _modals.IndexOf(a).CompareTo(_modals.IndexOf(b));
+        if (modal != 0) return modal;
+        int topLayer = _dom.PopoverOrder(a).CompareTo(_dom.PopoverOrder(b));
+        if (topLayer != 0) return topLayer;
+        int order = Layer(_boxes[a].Style).CompareTo(Layer(_boxes[b].Style));
+        if (order != 0) return order;
+        int scopeA = _dom.ShadowScope(a), scopeB = _dom.ShadowScope(b);
+        return scopeA != scopeB ? scopeA.CompareTo(scopeB) : _dom.Compare(new(a, 0), new(b, 0));
+    }
+
     private void OrderFixed()
     {
         _fixedPaint.Clear();
+        _mixedLayers.Clear();
         foreach (int id in _fixed)
             if (FixedVisible(id)) _fixedPaint.Add(id);
-        if (_fixedPaint.Count < 2) return;
-        _fixedPaint.Sort((a, b) =>
+        if (_fixedPaint.Count == 0) return;
+        if (_fixedPaint.Count > 1) _fixedPaint.Sort(CompareLayers);
+        // Fixed and absolute descendants of the initial containing block
+        // share stacking levels. A fixed background can precede document
+        // content at the same level. Keep the normal fast path otherwise.
+        if (_boxes[_documentRoot].Flow is not FragmentFlow flow) return;
+        foreach (var row in flow.Rows)
         {
-            int modal = _modals.IndexOf(a).CompareTo(_modals.IndexOf(b));
-            if (modal != 0) return modal;
-            int topLayer = _dom.PopoverOrder(a).CompareTo(_dom.PopoverOrder(b));
-            if (topLayer != 0) return topLayer;
-            int order = Layer(_boxes[a].Style).CompareTo(Layer(_boxes[b].Style));
-            if (order != 0) return order;
-            int scopeA = _dom.ShadowScope(a), scopeB = _dom.ShadowScope(b);
-            return scopeA != scopeB ? scopeA.CompareTo(scopeB) : _dom.Compare(new(a, 0), new(b, 0));
-        });
+            if (row.Inline != null || Position(_boxes[row.Node].Style) != BoxPosition.Absolute) continue;
+            if (CompareLayers(row.Node, _fixedPaint[0]) > 0) _mixedLayers.Add(row.Node);
+        }
+        if (_mixedLayers.Count == 0) return;
+        _mixedLayers.AddRange(_fixedPaint);
+        _mixedLayers.Sort(CompareLayers);
     }
+
+    private bool InViewportLayers(int owner, int child) => owner == _documentRoot && _mixedLayers.Count != 0 &&
+        Position(_boxes[child].Style) == BoxPosition.Absolute && CompareLayers(child, _fixedPaint[0]) > 0;
     private int CanvasBackground => _html >= 0 && (!_boxes[_html].Style.Background.IsTransparent || _boxes[_html].Style.Image != null || _boxes[_html].Style.ImageStack != null || _boxes[_html].Style.Backdrop!=null) ? _html : _body;
 
     private bool FixedVisible(int id)
@@ -301,7 +322,7 @@ internal sealed partial class LayoutTree
         if (!Screen.Contains(point)) return hits;
         // Traverse in paint order, including underlying boxes and fixed overlays.
         int top = HitBox(_documentRoot, point, hits);
-        foreach (int id in _fixedPaint)
+        foreach (int id in ViewportLayers)
             if (FixedVisible(id) && HitBox(id, point, hits) is >= 0 and var hit) top = hit;
         // A spanning table cell can cover a later row's background.
         if (top > 0 && (hits.Count == 0 || hits[^1] != top)) hits.Add(top);
@@ -328,7 +349,7 @@ internal sealed partial class LayoutTree
         if (!Screen.Contains(point)) return -1;
         if (wheelScrollOnly && !_hasNestedWheelPort && ActiveModal < 0) return _documentRoot;
         int top = -1;
-        foreach (int fixedId in _fixedPaint)
+        foreach (int fixedId in ViewportLayers)
         {
             if (!FixedVisible(fixedId)) continue;
             int hit = HitBox(fixedId, point);
@@ -427,6 +448,7 @@ internal sealed partial class LayoutTree
             }
             else
             {
+                if (InViewportLayers(id, row.Node)) continue;
                 int h = HitBox(row.Node, p, hits);
                 // A cell extending from an earlier row is above this row's background.
                 if (h >= 0 && !(h == row.Node && _boxes[h].Style.Display == BoxDisplay.Row && result != id && result >= 0)) result = h;
@@ -464,9 +486,16 @@ internal sealed partial class LayoutTree
             if (!documentOnly)
             {
                 _paintedBottom = float.PositiveInfinity;
-                foreach (int id in _fixedPaint)
+                foreach (int id in ViewportLayers)
                     if (FixedVisible(id))
                     {
+                        if (!_boxes[id].Style.Fixed)
+                        {
+                            var rect = Bounds(id);
+                            if (rect.IsFinite && (_viewCapture == null || !CaptureViewBox(dc, id, rect, clip)))
+                                PaintPlacedBox(dc, id, rect, clip);
+                            continue;
+                        }
                         PaintTopLayerBackdrop(dc, id, clip);
                         PaintBox(dc, id, 0, 0, clip);
                     }
@@ -776,6 +805,7 @@ internal sealed partial class LayoutTree
                 if (row.Inline is { } paragraph) PaintInline(dc, paragraph, s, left, top, clip);
                 else
                 {
+                    if (InViewportLayers(id, row.Node)) continue;
                     var shift = StickyShift(row.Node, flow, x, y);
                     PaintBox(dc, row.Node, left + shift.X, top + shift.Y, clip);
                 }
@@ -786,14 +816,14 @@ internal sealed partial class LayoutTree
         {
             if (!s.Invisible) PaintFormControl(dc, id, x, y, clip);
         }
-        else if (_dom.Tag(id) is "canvas" or "img" or "svg" or "iframe" or "video" or "audio")
+        else if (!s.Invisible && _dom.Tag(id) is "canvas" or "img" or "svg" or "iframe" or "video" or "audio")
         {
             _paintedBottom = Math.Max(_paintedBottom, rect.Bottom);
             var inner = new Rect(x, y, rect.Width - s.PaddingLeft - s.PaddingRight, rect.Height - s.PaddingTop - s.PaddingBottom);
             Flush(dc);
             if (_dom.Tag(id) == "canvas") _canvas.Paint(id, dc, inner);
             else PaintImage(id, dc, inner, s.Foreground);
-            if (!s.Invisible && !inner.IsEmpty && (SvgPainted > 0 || _images.ContainsKey(id) ||
+            if (!inner.IsEmpty && (SvgPainted > 0 || _images.ContainsKey(id) ||
                 _imageVectors.ContainsKey(id) || _videoSizes.ContainsKey(id))) _paintContent = true;
         }
         if (firstPseudo.Order > 0) PaintPseudoBox(dc, id, firstPseudo.Box!, rect, clip);

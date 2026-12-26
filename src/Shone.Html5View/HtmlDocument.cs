@@ -113,17 +113,20 @@ public sealed partial class HtmlDocument : IDisposable
             return false;
         }
     }
-    internal double? NextTaskDue
+    internal double? NextTaskDue => EarliestTask(_script?.NextTaskDue);
+
+    // Child realms use the same monotonic timeline as their viewport. A
+    // notification describes the entire changed subtree, including cancellation.
+    private double? EarliestTask(double? due, HtmlDocument? changedChild = null, double? childDeadline = null)
     {
-        get
+        if (_fontBlockDue is { } fontDue && (due == null || fontDue < due)) due = fontDue;
+        foreach (var entry in _children.Values)
         {
-            double? due = _script?.NextTaskDue;
-            if (_fontBlockDue is { } fontDue && (due == null || fontDue < due)) due = fontDue;
-            foreach (var entry in _children.Values)
-                if (!entry.Invalid && entry.Child?.NextTaskDue is { } childDue && (due is null || childDue < due))
-                    due = childDue;
-            return due;
+            if (entry.Invalid || entry.Child is not { } child) continue;
+            var next = child == changedChild ? childDeadline : child.NextTaskDue;
+            if (next is { } childDue && (due is null || childDue < due)) due = childDue;
         }
+        return due;
     }
     public DocumentMetrics Metrics => _layout?.Metrics(_frames) ?? default;
     public float ScrollX => _layout?.ScrollX ?? 0;
@@ -186,14 +189,7 @@ public sealed partial class HtmlDocument : IDisposable
         _notify?.Invoke();
     }
 
-    private void RequestTask(double? due)
-    {
-        if (_fontBlockDue is { } fontDue && (due == null || fontDue < due)) due = fontDue;
-        foreach (var entry in _children.Values)
-            if (!entry.Invalid && entry.Child?.NextTaskDue is { } childDue && (due is null || childDue < due))
-                due = childDue;
-        _taskNotify?.Invoke(due);
-    }
+    private void RequestTask(double? due) => _taskNotify?.Invoke(EarliestTask(due));
 
     private bool TaskDueAt(double time) => NextTaskDue is { } due && due <= time;
 
@@ -252,6 +248,7 @@ public sealed partial class HtmlDocument : IDisposable
             else ApplyMediaPreferences();
             if (mounted) return;
             ResumeParserScriptRequest();
+            RefreshDetachedHover();
             _layout.Ensure();
             PromoteImages();
             UpdateBackgrounds();
@@ -646,6 +643,7 @@ public sealed partial class HtmlDocument : IDisposable
             if (runScript) RunScriptTurn("frame", static (runtime, page) => runtime.RunFrame(page.PageTime));
             DrainDeferredScripts();
             QueueParserLifecycle();
+            RefreshDetachedHover();
             Tree.Ensure();
             PromoteImages();
             UpdateBackgrounds();

@@ -112,7 +112,11 @@ public class WebViewer : Html5Viewer
         _sitesOpen.Value = false;
         _status.Value = address;
         LoadHtml(html);
+        ConfigureLocalDocument(Document!);
     }
+
+    /// <summary>Lets the host provide resources for trusted local pages before their first layout.</summary>
+    protected virtual void ConfigureLocalDocument(HtmlDocument document) { }
 
     /// <summary>The host supplies transport and policy for external custom-engine navigation.</summary>
     public bool Navigate(string address)

@@ -165,7 +165,7 @@ internal sealed partial class CssCascade
     {
         parent ??= ScopeParent;
         int count = Prepare(declarations, buffer, out var variables);
-        ReadContent(declarations, out bool hasContent, out string? content, out bool contentImportant);
+        ReadContent(declarations, out bool hasContent, out var content, out bool contentImportant);
         if (count == 0 && variables == null && !hasContent) return;
         var values = buffer[..count].ToArray();
         VariableBlock? hostBlock = null;
@@ -622,7 +622,7 @@ internal sealed partial class CssCascade
     }
 
     private void Index(ReadOnlySpan<char> selector, ulong rank, Declaration[] values, VariableBlock? variables,
-        PseudoTarget target, string? content, bool hasContent, bool contentImportant, Group? parent, string? argument)
+        PseudoTarget target, ContentValue? content, bool hasContent, bool contentImportant, Group? parent, string? argument)
     {
         var parts = ParseSelector(selector, ref rank, out string? id, out string? cls, out string? attribute, parent);
         if (parts == null) return;

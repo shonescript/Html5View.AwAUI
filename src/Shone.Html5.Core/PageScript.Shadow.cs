@@ -45,12 +45,17 @@ internal sealed partial class PageScript
           host.receiveRoot((owner,id,mode)=>registerRoot(node(owner),id,mode,true));
           function cloneInto(owner,input,deep){
             const result=host.clone(idOf(input),!!deep);
-            if(typeof result==='number')return ownedNode(owner,result);
-            const copy=ownedNode(owner,result[0]);
-            for(let i=1;i<result.length;i+=2){
+            const single=typeof result==='number';
+            const copy=ownedNode(owner,single?result:result[0]);
+            if(!single)for(let i=1;i<result.length;i+=2){
               const root=result[i+1];
               registerRoot(node(result[i]),root,host.shadowFlags(root)&1?'closed':'open',false);
             }
+            // Upgrade before the caller binds properties to a detached clone.
+            // Waiting for insertion would invoke inherited HTML setters instead
+            // of the custom element's accessors. Connection still waits for DOM insertion.
+            if(owner===doc&&definitions.size&&(copy instanceof Element||copy instanceof DocumentFragment))
+              visitComponents(copy);
             return copy;
           }
           Element.prototype.attachShadow=function(options){

@@ -860,7 +860,8 @@ internal sealed partial class CssCascade
         }
         else
         {
-            int split = input.IndexOfAny(Whitespace);
+            int split = FindTopLevel(input, Whitespace);
+            if (split == input.Length) split = -1;
             string first = split < 0 ? text : text[..split];
             string second = split < 0 ? text : input[split..].TrimStart().ToString();
             if (split < 0 && key == GridKey.PlaceContent && first.Equals("baseline", ignore)) second = "start";
@@ -1007,6 +1008,18 @@ internal sealed partial class CssCascade
                 break;
             case GridKey.RowGap or GridKey.ColumnGap:
                 if (text.Equals("normal", ignore)) data = default(GridBreadth);
+                else if (text.StartsWith("calc(", ignore) && text.EndsWith(')'))
+                {
+                    var expression = text.AsSpan(5, text.Length - 6);
+                    if (!Sum(ref expression, 0, out var term) || !expression.IsEmpty || term.Scalar ||
+                        term.View != default || term.Container != 0 || term.Lines != default || !term.Valid) return false;
+                    var lengths = term.Lengths;
+                    float px = lengths.X + 16 * lengths.Z;
+                    if (lengths.W != 0 && (px != 0 || lengths.Y != 0) || lengths.Y != 0 && px != 0) return false;
+                    data = lengths.W != 0 ? new GridBreadth(GridUnit.Fraction, Math.Max(0, lengths.W)) :
+                        lengths.Y != 0 ? new GridBreadth(GridUnit.Em, Math.Max(0, lengths.Y)) :
+                        new GridBreadth(GridUnit.Px, Math.Max(0, px));
+                }
                 else if (!GridBreadth.Parse(text, out var gap) || !gap.Fixed) return false;
                 else data = gap;
                 break;

@@ -171,6 +171,7 @@ internal sealed partial class LayoutTree
         _probes.Clear();
         _alt.Clear();
         _markerCache.Clear();
+        foreach (var pseudo in _generatedBoxes.Values) pseudo.Layout = null;
         _controlText.Clear();
         FontsChanged();
     }
@@ -186,6 +187,14 @@ internal sealed partial class LayoutTree
             if (Uses(probe.Style)) _probes.Remove(id);
         foreach (var (id, alt) in _alt)
             if (Uses(alt.Style)) _alt.Remove(id);
+        foreach (var (key, pseudo) in _generatedBoxes)
+        {
+            if (pseudo.Layout == null || !Uses(pseudo.Style)) continue;
+            bool visible = !_all && _dom.ComposedConnected(key.Id);
+            if (visible) DamagePseudoBox(key.Id, pseudo);
+            pseudo.Layout = null;
+            if (visible) DamagePseudoBox(key.Id, pseudo);
+        }
         _markerCache.Clear();
         if (_all) _controlText.Clear();
         if (_all) return;
