@@ -136,11 +136,23 @@ internal sealed partial class LayoutTree
                 SizeGridRows(items, y, style, availableHeight, reuse: stackColumns);
                 naturalHeight = y.Extent;
             }
-            if (!stackRows && !height.HasValue && y.CyclicPercentage)
+            // A min-height can leave space for auto tracks even when there
+            // is no explicit height. Use the constrained inner size for track
+            // distribution before placing centered and stretched items.
+            float rowBasis = naturalHeight;
+            if (!stackRows && !height.HasValue)
+            {
+                float padding = box.Style.PaddingTop + box.Style.PaddingBottom;
+                rowBasis = ClampSize(naturalHeight, availableHeight,
+                    BlockLimit(box.Style.MinHeightSize, box.IndefiniteHeightBasis),
+                    BlockLimit(box.Style.MaxHeightSize, box.IndefiniteHeightBasis),
+                    box.Style.BorderBox ? padding : 0);
+            }
+            if (!stackRows && !height.HasValue && (y.CyclicPercentage || rowBasis > naturalHeight))
             {
                 // Percent tracks and gaps count as auto / zero for intrinsic height,
                 // then use that height as their basis without growing the container.
-                y.Rebase(naturalHeight, style.RowGap);
+                y.Rebase(rowBasis, style.RowGap);
                 y.Initialize(placement.Rows, placement.RowOffset, style.AutoRows, items, false);
                 SizeGridRows(items, y, style, availableHeight, reuse: true);
             }
@@ -294,11 +306,11 @@ internal sealed partial class LayoutTree
     }
 
     // Contents wrappers remain style and DOM parents, but have no principal box.
-    // Slots in flex/grid have the same behavior unless explicitly styled.
-    private int NextFormattingItem(int owner, int previous, bool slots = true)
+    // The UA display value of a slot is contents in every formatting context.
+    private int NextFormattingItem(int owner, int previous)
     {
         int next = previous < 0 ? _dom.FlatFirst(owner) : _dom.FlatNext(previous);
-        if (!_hasContents && (!slots || !_dom.HasShadow)) return next;
+        if (!_hasContents) return next;
         for (;;)
         {
             if (next < 0)
@@ -307,9 +319,7 @@ internal sealed partial class LayoutTree
                 next = _dom.FlatNext(previous);
                 continue;
             }
-            if (_boxes[next].Style.Display != BoxDisplay.Contents &&
-                (!slots || _dom.Tag(next) != "slot" || _dom.ShadowScope(next) < 0 || _boxes[next].Style.Display == BoxDisplay.None ||
-                _dom.Attribute(next, "style") is { } inline && CssCascade.GetProperty(inline, "display") != null)) return next;
+            if (_boxes[next].Style.Display != BoxDisplay.Contents) return next;
             previous = next;
             next = _dom.FlatFirst(previous);
             if (next < 0) next = _dom.FlatNext(previous);
@@ -417,19 +427,19 @@ internal sealed partial class LayoutTree
         float edges = s.MarginLeft + s.MarginRight + s.PaddingLeft + s.PaddingRight;
         int n = item.Id;
         string tag = _dom.Tag(n);
-        if (s.Width is float px)
-        {
-            item.MinContent = item.MaxContent = px + edges - (s.BorderBox ? s.PaddingLeft + s.PaddingRight : 0);
-            return;
-        }
-        if (tag is "canvas" or "img" or "svg" or "iframe" or "video")
-        {
-            item.MinContent = item.MaxContent = edges + ReplacedWidth(n);
-            return;
-        }
+        float inset = s.BorderBox ? s.PaddingLeft + s.PaddingRight : 0;
         float min = 0, max = 0;
         int leaf = item.Anonymous ? n : _dom.FlatFirst(n);
-        if (leaf >= 0 && (item.Anonymous || _boxes[n].GeneratedText == 0 && _dom.Tag(leaf) == "#text" && _dom.FlatNext(leaf) < 0 && s.Display == BoxDisplay.Block))
+        if (s.Width is float px) min = max = Math.Max(0, px - inset);
+        else if (tag is "canvas" or "img" or "svg" or "iframe" or "video")
+        {
+            max = ReplacedIntrinsicWidth(n);
+            // For a cyclic percentage on a replaced item, resolve against
+            // zero for min-content and use its natural size for max-content.
+            min = s.WidthSize.Unit == SizeUnit.Fraction ? Math.Max(0, s.WidthSize.Resolve(0)!.Value - inset) : max;
+            if (s.MaxWidthSize.Unit == SizeUnit.Fraction) min = Math.Min(min, Math.Max(0, s.MaxWidthSize.Resolve(0)!.Value - inset));
+        }
+        else if (leaf >= 0 && (item.Anonymous || _boxes[n].GeneratedText == 0 && _dom.Tag(leaf) == "#text" && _dom.FlatNext(leaf) < 0 && s.Display == BoxDisplay.Block))
         {
             ref var b = ref _boxes[n];
             if (!_all && !b.Dirty && !item.Anonymous && b.Flow is { Rows.Count: 1 } flow && flow.Rows[0].Inline is { } text)
@@ -448,7 +458,6 @@ internal sealed partial class LayoutTree
         else if (leaf >= 0 || _boxes[n].GeneratedText != 0) (min, max) = IntrinsicChildren(n);
         if (s.WidthSize.Unit == SizeUnit.MinContent) max = min;
         if (s.WidthSize.Unit == SizeUnit.MaxContent) min = max;
-        float inset = s.BorderBox ? s.PaddingLeft + s.PaddingRight : 0;
         if (s.MaxWidthSize.Unit == SizeUnit.Pixels)
         {
             float limit = Math.Max(0, s.MaxWidthSize.Value - inset);

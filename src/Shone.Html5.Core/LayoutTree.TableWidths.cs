@@ -149,7 +149,7 @@ internal sealed partial class LayoutTree
                 if (s.Display >= BoxDisplay.Block && !Floating(s)) pendingSpace = -1;
                 else if (pendingSpace >= 0) IncludeSpace();
                 if (s.Width.HasValue) lo = hi = s.Width.Value;
-                else if (_dom.Tag(n) is "img" or "canvas" or "svg" or "iframe" or "video") lo = hi = ReplacedWidth(n);
+                else if (_dom.Tag(n) is "img" or "canvas" or "svg" or "iframe" or "video") lo = hi = ReplacedIntrinsicWidth(n);
                 else if (_dom.Tag(n) is "input" or "textarea" or "select" or "progress" or "meter")
                 {
                     float? width = null, height = null;

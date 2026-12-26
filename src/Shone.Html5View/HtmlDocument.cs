@@ -131,6 +131,7 @@ public sealed partial class HtmlDocument : IDisposable
     public DocumentMetrics Metrics => _layout?.Metrics(_frames) ?? default;
     public float ScrollX => _layout?.ScrollX ?? 0;
     public float ScrollY => _layout?.ScrollY ?? 0;
+    internal bool UsePrimaryScrollbar { get; set; }
     public float ContentHeight { get { Check(); Tree.Ensure(true); return Tree.ContentHeight; } }
     public bool NeedsFrame => !_disposed && (_pending || _scheduleStyles || _scheduleFonts || _scheduleBackgrounds || _svgPlaying || _playingImages != 0 || _nextHtml != null || _unsent.Count != 0 ||
         _scheduleInsertedScripts || _hostCompletions.Count != 0 || _script?.HasFrameWork == true || _layout?.HasTransitions == true || ChildrenNeedFrame());
@@ -302,7 +303,7 @@ public sealed partial class HtmlDocument : IDisposable
                     Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength,
                     CancelHostRequest, RequestNavigation, Channels, BrowserEnvironment, MaximumTimers, RequestPicker, _inlineModules,
                     () => _webGlRequested = true, _dom.InlineImportMaps, writeHistory: WriteHistory, traverseHistory: TraverseHistory,
-                    documentWindow: OpenPictureDocument);
+                    documentWindow: OpenPictureDocument, openWindow: RequestPopup);
                 BindScriptFonts(_script);
                 _script.OnError = (source, error) =>
                 {
@@ -730,6 +731,7 @@ public sealed partial class HtmlDocument : IDisposable
         LinkHintChanged = null;
         ScriptError = null;
         NavigationRequested = null;
+        PopupRequested = null;
         HostRequestCompleted = null;
         HostRequestFailed = null;
         _requestHandler = null;

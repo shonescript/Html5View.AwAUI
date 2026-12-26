@@ -36,10 +36,14 @@ internal abstract class IndexedFlow : FlowIndex
 
     private Bounds[] _bounds = [];
     private int _base;
+    // Layout overflow excludes paint effects, so it cannot reuse the run
+    // bounds used for culling. Computed lazily for grid and flex scroll ports.
+    internal float? ItemScrollBottom;
 
     internal void Begin(int count)
     {
         Reset();
+        ItemScrollBottom = null;
         Horizontal = true;
         Rows.EnsureCapacity(count);
         BeginIndex(count);
@@ -80,6 +84,7 @@ internal abstract class IndexedFlow : FlowIndex
     // rather than retaining the union of an unbounded animation history.
     internal void UpdateRun(int slot, float top, float bottom)
     {
+        ItemScrollBottom = null;
         IncludeOverflow(Math.Max(-top, bottom - Total));
         if (_base == 0) return;
         int i = _base + slot / Run;

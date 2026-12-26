@@ -388,8 +388,10 @@ internal sealed partial class PageScript
             function adopt(input){
               const next=Array.from(input);
               if(next.length>256)throw new RangeError('Adoption limit exceeded');
-              if(new Set(next).size!==next.length||next.some(s=>!sheetState.has(s)||sheetState.get(s).owner))
-                throw new DOMException('Expected unique constructed sheets','NotAllowedError');
+              // Repeated sheets are legal and retain their cascade positions.
+              // Only the reverse list of roots is a set.
+              if(next.some(s=>!sheetState.has(s)||sheetState.get(s).owner))
+                throw new DOMException('Expected constructed sheets','NotAllowedError');
               if(root!==doc&&!(root instanceof ShadowRoot))throw new DOMException('Foreign document','NotAllowedError');
               host.publishSheet(idOf(root),adoptionText(next),false);
               for(const sheet of items)sheetState.get(sheet).roots.delete(root);

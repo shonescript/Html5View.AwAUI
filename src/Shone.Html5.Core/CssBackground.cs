@@ -3,7 +3,21 @@ namespace Shone.Html5;
 [Flags]
 internal enum BackgroundRepeat { Both=0, StopX=1, StopY=2, None=3 }
 internal readonly record struct BackgroundSize(ObjectFit Fit,float Width,float Height,bool RelativeX,bool RelativeY);
-internal sealed record CssBackdrop(ImageCandidate Candidate,ObjectPlacement Position,BackgroundSize Size,BackgroundRepeat Repeat);
+internal sealed record CssPictureLayer(ImageCandidate Candidate, CssPictureLayer? Below);
+internal sealed record CssBackdrop(ImageCandidate Candidate,ObjectPlacement Position,BackgroundSize Size,BackgroundRepeat Repeat,
+    CssPictureLayer? Below = null)
+{
+    internal string ImageText()
+    {
+        static string Url(string source) => "url(\"" + source.Replace("\"", "\\\"") + "\")";
+        if (Candidate.Paint != null) return Candidate.Source;
+        if (Below == null) return Url(Candidate.Source);
+        var text = new System.Text.StringBuilder(Url(Candidate.Source));
+        for (var layer = Below; layer != null; layer = layer.Below)
+            text.Append(", ").Append(Url(layer.Candidate.Source));
+        return text.ToString();
+    }
+}
 internal sealed record CssPaintImage(string Name, string[] Arguments);
 
 internal sealed partial class CssCascade
@@ -12,6 +26,7 @@ internal sealed partial class CssCascade
     // of candidates so a DPR change can choose again without recompiling the CSS.
     private readonly List<ImageCandidate[]> _imageSets=[];
     private readonly Dictionary<string,int> _imageSetIds=new(StringComparer.Ordinal);
+    private List<int[]>? _pictureStacks;
     private int _imageSetBytes;
     internal bool InheritsBackground { get; private set; }
 
@@ -112,14 +127,62 @@ internal sealed partial class CssCascade
         return owner._imageSetIds[key]=-owner._imageSets.Count;
     }
 
+    // A top-level comma separates layers. Commas within a data URL or an
+    // image-set belong to a single layer and must survive until Picture().
+    private static void ParsePictureStack(ReadOnlySpan<char> value, bool shorthand, ulong rank,
+        Span<Declaration> block, CssCascade? owner)
+    {
+        Span<int> indices = stackalloc int[16];
+        int count = 0;
+        while (true)
+        {
+            int end = FindTopLevel(value, ",");
+            var item = value[..end].Trim();
+            if (count == indices.Length || !IsPicture(item) || item.StartsWith("paint(", StringComparison.OrdinalIgnoreCase))
+                return;
+            int index = Picture(item, owner);
+            if (index == 0) return;
+            indices[count++] = index;
+            if (end == value.Length) break;
+            value = value[(end + 1)..];
+        }
+
+        int stack = 0;
+        if (owner != null)
+        {
+            var stacks = owner._pictureStacks ??= [];
+            while (stack < stacks.Count && !indices[..count].SequenceEqual(stacks[stack])) stack++;
+            if (stack >= 256) return;
+            if (stack == stacks.Count) stacks.Add(indices[..count].ToArray());
+        }
+        if (shorthand)
+        {
+            ResetBackground(Unit.Initial, rank, block);
+            ParseDeclaration("background-color", "transparent", rank, block, owner);
+        }
+        Put(block, Property.Image, rank, new() { Number = indices[0] });
+        // As with Image, negative layer indices address pictures, positive gradients.
+        Put(block, Property.ImageLayers, rank, new() { Number = -stack - 1 });
+    }
+
     private static bool ParseBackground(ReadOnlySpan<char> key,ReadOnlySpan<char> value,ulong rank,Span<Declaration> block,CssCascade? owner)
     {
         if(owner != null && value.Equals("inherit",StringComparison.OrdinalIgnoreCase))owner.InheritsBackground=true;
+        if (key is "background" or "background-image" && value.Length <= 524288 &&
+            IsPicture(value) && value.Contains(',') && FindTopLevel(value, ",") < value.Length)
+        {
+            ParsePictureStack(value, key is "background", rank, block, owner);
+            return true;
+        }
         if(key is "background-image")
         {
             if(!IsPicture(value))return false;
             int index=Picture(value,owner);
-            if(index!=0)Put(block,Property.Image,rank,new(){Number=index});
+            if(index!=0)
+            {
+                Put(block,Property.Image,rank,new(){Number=index});
+                Put(block,Property.ImageLayers,rank,default);
+            }
             return true;
         }
         if(key is "background")
@@ -172,6 +235,7 @@ internal sealed partial class CssCascade
                 sizing&&!BackgroundDimensions(size,ref dimensions) ||
                 repeat!=""&&!BackgroundTiling(repeat,ref tile))return true;
             Put(block,Property.Image,rank,new(){Number=index});
+            Put(block,Property.ImageLayers,rank,default);
             Put(block,Property.BackgroundX,rank,pos);
             Put(block,Property.BackgroundY,rank,pos);
             Put(block,Property.BackgroundSize,rank,dimensions);
@@ -236,16 +300,35 @@ internal sealed partial class CssCascade
         }
     }
 
+    private ImageCandidate SelectPicture(int index)
+    {
+        ImageCandidate selected = default;
+        foreach (var option in _imageSets[-index - 1])
+            if (selected.Density == 0 || (selected.Density < _dpr ? option.Density > selected.Density :
+                option.Density >= _dpr && option.Density < selected.Density)) selected = option;
+        return selected;
+    }
+
     private CssBackdrop? ComputeBackdrop(ReadOnlySpan<Declaration> values,CssBackdrop? parent)
     {
         var image=values[(int)Property.Image];
-        ImageCandidate selected=default;
-        if(image.Unit==Unit.Inherit && parent!=null)selected=parent.Candidate;
+        ImageCandidate selected;
+        CssPictureLayer? below = null;
+        if(image.Unit==Unit.Inherit && parent!=null)
+        {
+            selected = parent.Candidate;
+            below = parent.Below;
+        }
         else if(image.Number<0 && -image.Number<=_imageSets.Count)
         {
-            foreach(var option in _imageSets[-(int)image.Number-1])
-                if(selected.Density==0 || (selected.Density<_dpr ? option.Density>selected.Density :
-                    option.Density>=_dpr && option.Density<selected.Density))selected=option;
+            selected = SelectPicture((int)image.Number);
+            int stack = -(int)values[(int)Property.ImageLayers].Number;
+            if (_pictureStacks != null && stack > 0 && stack <= _pictureStacks.Count)
+            {
+                int[] indices = _pictureStacks[stack - 1];
+                for (int i = indices.Length - 1; i > 0; i--)
+                    below = new(SelectPicture(indices[i]), below);
+            }
         }
         else return null;
         var x=values[(int)Property.BackgroundX];var y=values[(int)Property.BackgroundY];
@@ -260,6 +343,6 @@ internal sealed partial class CssCascade
         };
         return new(selected,new(x.Unit==Unit.Inherit?pos.Fx:x.FractionX,y.Unit==Unit.Inherit?pos.Fy:y.FractionY,
             x.Unit==Unit.Inherit?pos.X:x.Number,y.Unit==Unit.Inherit?pos.Y:y.Y),size,
-            r.Unit==Unit.Inherit?parent?.Repeat??default:(BackgroundRepeat)r.Number);
+            r.Unit==Unit.Inherit?parent?.Repeat??default:(BackgroundRepeat)r.Number, below);
     }
 }

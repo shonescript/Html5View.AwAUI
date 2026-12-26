@@ -235,7 +235,7 @@ public sealed partial class Html5View : Component
                 if (_scrollPointer != e.PointerId || _page is not { Initialized: true } page || _scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb) return;
                 var bounds = track.GetBoundingClientRect();
                 float travel = Math.Max(0, bounds.Height - thumb.GetBoundingClientRect().Height);
-                if (travel > 0) page.ScrollTo(Math.Clamp((e.Position.Y - bounds.Y - _scrollGrabOffset) / travel, 0, 1) * Math.Max(0, page.ContentHeight - _size.Height / _zoom));
+                if (travel > 0) MoveScrollbar(page, (e.Position.Y - bounds.Y - _scrollGrabOffset) / travel);
                 e.PreventDefault();
             },
             OnPointerUp = e =>
@@ -256,29 +256,57 @@ public sealed partial class Html5View : Component
             if (e.Button != PointerButtons.Left || _page is not { Initialized: true } page || _scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb || e.Target != track) return;
             var bounds = track.GetBoundingClientRect();
             float travel = Math.Max(0, bounds.Height - thumb.GetBoundingClientRect().Height);
-            if (travel > 0) page.ScrollTo(Math.Clamp((e.Position.Y - bounds.Y) / bounds.Height, 0, 1) * Math.Max(0, page.ContentHeight - _size.Height / _zoom));
+            if (travel > 0) MoveScrollbar(page, (e.Position.Y - bounds.Y) / bounds.Height);
             e.PreventDefault();
         }
     };
 
     private float _thumbHeight = -1, _thumbTop = -1;
+    private int _scrollElement;
+    private float _scrollRange, _trackTop = 2;
     private bool _trackVisible;
+
+    private void MoveScrollbar(HtmlDocument page, float fraction)
+    {
+        float offset = Math.Clamp(fraction, 0, 1) * _scrollRange;
+        if (_scrollElement == 0) page.ScrollTo(offset);
+        else page.Tree.ScrollElement(_scrollElement, offset);
+    }
 
     private void UpdateScrollbar(HtmlDocument page, Size viewport)
     {
         if (_scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb) return;
-        float content = page.Tree.ContentHeight;
-        float range = Math.Max(0, content - viewport.Height);
+        float range = Math.Max(0, page.Tree.ContentHeight - viewport.Height);
+        float offset = page.ScrollY, extent = viewport.Height, trackTop = 2;
+        int element = 0;
+        if (range == 0 && page.UsePrimaryScrollbar && !_nativeScroll)
+        {
+            (element, var port, range, offset) = page.Tree.PrimaryScrollbar();
+            extent = port.Height;
+            trackTop += Math.Max(0, port.Top * _zoom);
+        }
         bool visible = !_nativeScroll && range > 0 && viewport.Height > 0;
+        if ((!visible || _scrollElement != element) && _scrollPointer is { } pointer)
+        {
+            _scrollPointer = null;
+            thumb.ReleasePointerCapture(pointer);
+        }
+        _scrollElement = element;
+        _scrollRange = range;
         if (_trackVisible != visible)
         {
             track.SetStyleOverride("display", visible ? "block" : "none");
             _trackVisible = visible;
         }
         if (!visible) return;
-        float trackHeight = Math.Max(0, _size.Height - 4);
-        float thumbHeight = Math.Min(trackHeight, Math.Max(20, trackHeight * viewport.Height / content));
-        float top = (trackHeight - thumbHeight) * Math.Clamp(page.ScrollY / range, 0, 1);
+        if (_trackTop != trackTop)
+        {
+            track.SetStyleOverride("top", FormattableString.Invariant($"{trackTop}px"));
+            _trackTop = trackTop;
+        }
+        float trackHeight = Math.Max(0, _size.Height - trackTop - 2);
+        float thumbHeight = Math.Min(trackHeight, Math.Max(20, trackHeight * extent / (extent + range)));
+        float top = (trackHeight - thumbHeight) * Math.Clamp(offset / range, 0, 1);
         if (_thumbHeight != thumbHeight)
         {
             thumb.SetStyleOverride("height", FormattableString.Invariant($"{thumbHeight}px"));

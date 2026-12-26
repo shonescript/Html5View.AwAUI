@@ -83,12 +83,17 @@ internal readonly record struct BoxSize(float Value, SizeUnit Unit, float Offset
     private float Clamp(float value) => Math.Clamp(value, Min, Max);
 }
 
-internal sealed record ShadowEffect(float Blur, float Spread, bool Inset, Filter? TextFilter);
+internal sealed record ShadowEffect(float Blur, float Spread, bool Inset, Filter? TextFilter, BoxShadow? Behind = null);
 internal readonly record struct BoxShadow(float X, float Y, Color Color, bool Enabled, ShadowEffect? Effect = null)
 {
     internal float Outset => Effect == null ? 0 : Math.Max(0, Effect.Spread) + 1.5f * Effect.Blur + 2;
-    internal Rect Bounds(Rect rect) => !Enabled || Effect?.Inset == true ? rect :
-        rect.Union(rect.Inflate(Outset).Offset(X,Y));
+    internal float VerticalOverflow => Math.Max(Enabled && Effect?.Inset != true ? Math.Abs(Y) + Outset : 0,
+        Effect?.Behind?.VerticalOverflow ?? 0);
+    internal Rect Bounds(Rect rect)
+    {
+        var bounds = Effect?.Behind?.Bounds(rect) ?? rect;
+        return !Enabled || Effect?.Inset == true ? bounds : bounds.Union(rect.Inflate(Outset).Offset(X,Y));
+    }
 }
 
 internal enum OutlineStroke : byte { None, Solid, Dashed, Dotted, Double }

@@ -211,22 +211,31 @@ internal sealed record CssAnimation(string Name, CssFrame[] Frames, float Durati
 
 internal sealed partial class CssCascade
 {
-    private sealed class FrameSource(string? tokens, CssFrame[] frames)
+    private sealed class FrameSource(string? tokens, CssFrame[] frames, Guard? guard, FrameSource? previous)
     {
+        internal readonly Guard? Condition = guard;
+        internal readonly FrameSource? Previous = previous;
         internal readonly string? Tokens = tokens;
         internal CssFrame[] Frames = frames;
         internal CssVariableEnvironment? Environment;
     }
 
     private readonly Dictionary<string,FrameSource> _keyframes = new(StringComparer.Ordinal);
+    private int _frameSourceCount;
     private readonly List<string> _animationNames = [];
 
     private void ParseKeyframes(ReadOnlySpan<char> header, ReadOnlySpan<char> body)
     {
         var name = header[10..].Trim();
-        if (name.IsEmpty || name.Length > 128 || _keyframes.Count >= 256) return;
+        if (name.IsEmpty || name.Length > 128 || _frameSourceCount >= 256) return;
         var frames = ReadFrames(body, null);
-        if (frames != null) _keyframes[name.ToString()] = new(HasVariable(body) ? body.ToString() : null, frames);
+        if (frames == null) return;
+        // A conditional definition supersedes the previous one only while
+        // its enclosing @media rules match the current viewport.
+        string key = name.ToString();
+        var previous = _guard == null ? null : _keyframes.GetValueOrDefault(key);
+        _keyframes[key] = new(HasVariable(body) ? body.ToString() : null, frames, _guard, previous);
+        _frameSourceCount++;
     }
 
     private static CssFrame[]? ReadFrames(ReadOnlySpan<char> body, CssVariableEnvironment? variables)
@@ -439,6 +448,8 @@ internal sealed partial class CssCascade
             if (row[0] == 0) continue;
             string name = _animationNames[(int)row[0]-1];
             if (!_keyframes.TryGetValue(name,out var source)) continue;
+            while (source != null && !ConditionsMatch(source.Condition, _element)) source = source.Previous;
+            if (source == null) continue;
             if (source.Tokens != null && !ReferenceEquals(source.Environment, variables ??= EnvironmentAt(_element)))
             {
                 if (ReadFrames(source.Tokens, variables) is not { } resolved) continue;

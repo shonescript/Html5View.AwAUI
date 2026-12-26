@@ -229,9 +229,15 @@ internal sealed partial class PageScript
           Object.assign(globalThis,{HashChangeEvent,Location,History,history:new History(),
             open(url='',target='_blank'){
               url=semanticString(url);target=semanticString(target);
-              if(!['_self','_top','_parent'].includes(target.toLowerCase())&&(!target||target!==globalThis.name))return null;
-              if(url)currentLocation.assign(url);
-              return globalThis;
+              const context=target.toLowerCase();
+              if(['_self','_top','_parent'].includes(context)||(target&&context!=='_blank'&&target===globalThis.name)){
+                if(url)currentLocation.assign(url);
+                return globalThis;
+              }
+              // Host windows are isolated browsing contexts. Do not expose a
+              // window proxy or allow a script to open a chain of popups.
+              if(url&&trustedActivation&&host.openWindow(url))trustedActivation=false;
+              return null;
             }
           });
         """;

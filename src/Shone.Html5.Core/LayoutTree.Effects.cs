@@ -17,23 +17,29 @@ internal sealed partial class LayoutTree
     private static float EffectOverflow(in BoxStyle style)
     {
         float size = style.OutlineExtent;
-        if (style.Shadow.Enabled && style.Shadow.Effect?.Inset != true)
-            size = Math.Max(size, Math.Abs(style.Shadow.Y) + style.Shadow.Outset);
+        if (style.Shadow.Enabled) size = Math.Max(size, style.Shadow.VerticalOverflow);
         if (style.TextShadow.Enabled)
             size = Math.Max(size, Math.Abs(style.TextShadow.Y) + style.TextShadow.Outset);
         return size;
     }
 
-    private void PaintShadow(DrawingContext dc, Rect rect, in BoxStyle style)
+    private void PaintShadow(DrawingContext dc, Rect rect, in BoxStyle style, bool inset)
     {
-        var shadow = style.Shadow;
-        if (!shadow.Enabled || shadow.Color.IsTransparent || rect.IsEmpty ||
+        if (rect.IsEmpty ||
             style.Display is BoxDisplay.Row or BoxDisplay.RowGroup or BoxDisplay.HeaderGroup or BoxDisplay.FooterGroup) return;
-        _paintedBottom = Math.Max(_paintedBottom, shadow.Bounds(rect).Bottom);
-        Flush(dc);
-        var effect = shadow.Effect;
-        dc.DrawBoxShadow(CssMotion.RoundBox(rect, style.Radius), new AwAUI.Graphics.BoxShadow(
-            shadow.X, shadow.Y, effect?.Blur ?? 0, effect?.Spread ?? 0, shadow.Color, effect?.Inset == true));
+        var radius = style.Radius;
+        PaintLayer(style.Shadow);
+
+        void PaintLayer(BoxShadow shadow)
+        {
+            var effect = shadow.Effect;
+            if (effect?.Behind is { } behind) PaintLayer(behind);
+            if ((effect?.Inset == true) != inset || shadow.Color.IsTransparent) return;
+            _paintedBottom = Math.Max(_paintedBottom, rect.Bottom + (inset ? 0 : Math.Max(0, shadow.Y + shadow.Outset)));
+            Flush(dc);
+            dc.DrawBoxShadow(CssMotion.RoundBox(rect, radius), new AwAUI.Graphics.BoxShadow(
+                shadow.X, shadow.Y, effect?.Blur ?? 0, effect?.Spread ?? 0, shadow.Color, inset));
+        }
     }
 
     // Painting only reads geometry and never realizes deferred text.

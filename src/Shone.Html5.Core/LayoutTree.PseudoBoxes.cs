@@ -271,12 +271,12 @@ internal sealed partial class LayoutTree
                 s.Mask == null ? input : output, s.Mask == null ? s.Filter : null));
             if (s.Mask != null && s.Filter != null) dc.PushLayer(new LayerOptions(1, BlendMode.SrcOver, input, s.Filter));
             var rounded = CssMotion.RoundBox(rect, s.Radius);
-            if (s.Shadow.Enabled && s.Shadow.Effect?.Inset != true) PaintShadow(dc, rect, s);
+            if (s.Shadow.Enabled) PaintShadow(dc, rect, s, inset: false);
             if (!s.Background.IsTransparent) dc.FillRoundRect(rounded, s.Background);
             if (s.Image != null) dc.FillRoundRect(rounded, new Paint(s.Image.BrushFor(rect)));
             if (s.ImageStack is { } pseudoStack)
                 for (int i = pseudoStack.Layers.Length - 1; i >= 0; i--) dc.FillRoundRect(rounded, new Paint(pseudoStack.Layers[i].BrushFor(rect)));
-            if (s.Shadow.Effect?.Inset == true) PaintShadow(dc, rect, s);
+            if (s.Shadow.Effect != null) PaintShadow(dc, rect, s, inset: true);
             if (s.Flow?.Edges != null) PaintStyledBorder(dc, rect, s, s.Flow.Edges);
             if (pseudo.Layout is { } text)
             {

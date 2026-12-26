@@ -687,7 +687,7 @@ internal sealed partial class CssCascade
     private readonly record struct GridValue(GridKey Key, string Text, object? Data);
     private readonly record struct GridSlot(GridValue Value, ulong Rank);
 
-    private sealed class GridCascade
+    private sealed class GridCascade(CssCascade owner)
     {
         private readonly List<GridSlot[]> _rules = [];
         private readonly GridSlot[] _buffer = new GridSlot[(int)GridKey.Gap], _winners = new GridSlot[(int)GridKey.Gap];
@@ -702,7 +702,7 @@ internal sealed partial class CssCascade
             if (!cache.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(text, out var values))
             {
                 string token = text.ToString();
-                values = ParseGrid(key, token);
+                values = ParseGrid(key, token, owner);
                 if (_entries >= 256 || _characters + text.Length > 65_536)
                 {
                     Array.Clear(_cache);
@@ -749,7 +749,11 @@ internal sealed partial class CssCascade
         private readonly GridValue[] _last = new GridValue[(int)GridKey.Gap];
         private GridStyle? _lastParent, _lastResult;
         private float _parentEm;
-        internal GridStyle Resolve(GridStyle? inherited, float parentEm)
+        internal bool NeedsGapCap =>
+            _winners[(int)GridKey.RowGap].Value.Data is Declaration row && owner.NeedsCap(row) ||
+            _winners[(int)GridKey.ColumnGap].Value.Data is Declaration column && owner.NeedsCap(column);
+
+        internal GridStyle Resolve(GridStyle? inherited, float parentEm, float font, float line, float cap)
         {
             var parent = inherited ?? GridStyle.Default;
             bool same = ReferenceEquals(parent, _lastParent) && parentEm == _parentEm;
@@ -759,7 +763,11 @@ internal sealed partial class CssCascade
                 same &= ReferenceEquals(_last[i].Text, value.Text);
                 _last[i] = value;
             }
-            if (same) return _lastResult!;
+            // Equal declarations can use different font, viewport or container
+            // dimensions. Compare their resolved gaps before reusing the style.
+            var rowGap = ResolveGap(GridKey.RowGap, parent.RowGap.Pixels(parentEm), font, line, cap);
+            var columnGap = ResolveGap(GridKey.ColumnGap, parent.ColumnGap.Pixels(parentEm), font, line, cap);
+            if (same && _lastResult!.RowGap == rowGap && _lastResult.ColumnGap == columnGap) return _lastResult;
             _lastParent = parent;
             _parentEm = parentEm;
             var flow = Read(GridKey.Flow, (parent.ColumnFlow, parent.Dense), (false, false));
@@ -773,8 +781,8 @@ internal sealed partial class CssCascade
                 AutoRows = AutoTracks(GridKey.AutoRows, parent.AutoRows),
                 ColumnFlow = flow.Item1,
                 Dense = flow.Item2,
-                RowGap = Read(GridKey.RowGap, parent.RowGap.Pixels(parentEm)),
-                ColumnGap = Read(GridKey.ColumnGap, parent.ColumnGap.Pixels(parentEm)),
+                RowGap = rowGap,
+                ColumnGap = columnGap,
                 RowStart = Read(GridKey.RowStart, parent.RowStart),
                 RowEnd = Read(GridKey.RowEnd, parent.RowEnd),
                 ColumnStart = Read(GridKey.ColumnStart, parent.ColumnStart),
@@ -790,6 +798,13 @@ internal sealed partial class CssCascade
                 ZeroMinWidth = Read(GridKey.MinWidth, parent.ZeroMinWidth),
                 ZeroMinHeight = Read(GridKey.MinHeight, parent.ZeroMinHeight)
             };
+        }
+
+        private GridBreadth ResolveGap(GridKey key, GridBreadth parent, float font, float line, float cap)
+        {
+            if (_last[(int)key].Data is not Declaration value) return Read(key, parent);
+            owner.ResolveLength(ref value, font, owner._rootFont, line, owner._rootLine, cap);
+            return new(GridUnit.Px, Math.Max(0, value.Number));
         }
 
         private FlexStyle? ResolveFlex(FlexStyle parent)
@@ -826,7 +841,7 @@ internal sealed partial class CssCascade
         }
     }
 
-    private static GridValue[] ParseGrid(GridKey key, string text)
+    private static GridValue[] ParseGrid(GridKey key, string text, CssCascade? owner = null)
     {
         if (text.Length is 0 or > GridTemplate.MaxLength) return [];
         const StringComparison ignore = StringComparison.OrdinalIgnoreCase;
@@ -840,7 +855,7 @@ internal sealed partial class CssCascade
             for (int i = 0; i < reset.Length; i++) reset[i] = new(keys[i], wide, null);
             return reset;
         }
-        if (keys.IsEmpty) return GridLonghand(key, text, out var item) ? [item] : [];
+        if (keys.IsEmpty) return GridLonghand(key, text, out var item, owner) ? [item] : [];
         if (key is GridKey.Grid or GridKey.Template) return GridShorthand(key, text);
         if (key is GridKey.Flex or GridKey.FlexFlow) return FlexShorthand(key, text);
         var values = new GridValue[keys.Length];
@@ -868,7 +883,7 @@ internal sealed partial class CssCascade
             string first = split < 0 ? text : text[..split];
             string second = split < 0 ? text : input[split..].TrimStart().ToString();
             if (split < 0 && key == GridKey.PlaceContent && first.Equals("baseline", ignore)) second = "start";
-            if (!GridLonghand(keys[0], first, out values[0]) || !GridLonghand(keys[1], second, out values[1])) return [];
+            if (!GridLonghand(keys[0], first, out values[0], owner) || !GridLonghand(keys[1], second, out values[1], owner)) return [];
         }
         return values;
     }
@@ -990,7 +1005,7 @@ internal sealed partial class CssCascade
         return true;
     }
 
-    private static bool GridLonghand(GridKey key, string text, out GridValue value)
+    private static bool GridLonghand(GridKey key, string text, out GridValue value, CssCascade? owner = null)
     {
         value = default;
         if (text.Length == 0) return false;
@@ -1011,20 +1026,29 @@ internal sealed partial class CssCascade
                 break;
             case GridKey.RowGap or GridKey.ColumnGap:
                 if (text.Equals("normal", ignore)) data = default(GridBreadth);
-                else if (text.StartsWith("calc(", ignore) && text.EndsWith(')'))
+                else if (!text.EndsWith("rem", ignore) && GridBreadth.Parse(text, out var gap) && gap.Fixed)
+                    data = gap;
+                else if (text.Contains('%') && text.StartsWith("calc(", ignore) && text.EndsWith(')'))
                 {
-                    var expression = text.AsSpan(5, text.Length - 6);
+                    // Keep a pure percentage until its axis has a definite basis.
+                    var expression = text.ToLowerInvariant().AsSpan(5, text.Length - 6);
                     if (!Sum(ref expression, 0, out var term) || !expression.IsEmpty || term.Scalar ||
-                        term.View != default || term.Container != 0 || term.Lines != default || !term.Valid) return false;
-                    var lengths = term.Lengths;
-                    float px = lengths.X + 16 * lengths.Z;
-                    if (lengths.W != 0 && (px != 0 || lengths.Y != 0) || lengths.Y != 0 && px != 0) return false;
-                    data = lengths.W != 0 ? new GridBreadth(GridUnit.Fraction, Math.Max(0, lengths.W)) :
-                        lengths.Y != 0 ? new GridBreadth(GridUnit.Em, Math.Max(0, lengths.Y)) :
-                        new GridBreadth(GridUnit.Px, Math.Max(0, px));
+                        !term.PurePercent || !term.Valid) return false;
+                    data = new GridBreadth(GridUnit.Fraction, Math.Max(0, term.Lengths.W));
                 }
-                else if (!GridBreadth.Parse(text, out var gap) || !gap.Fixed) return false;
-                else data = gap;
+                else
+                {
+                    // Use the shared non-negative length parser for math and
+                    // relative units, retaining the compiled formula until style resolution.
+                    if (!Length(text.ToLowerInvariant(), Property.ColumnWidth, out var length, owner) ||
+                        length.Unit == Unit.Auto) return false;
+                    if (owner != null)
+                    {
+                        if (length.Unit == Unit.Cqi) owner.UsesContainers = owner._usesViewport = true;
+                        if (length.Unit is >= Unit.Vw and <= Unit.Vmax) owner._usesViewport = true;
+                    }
+                    data = length.Unit == Unit.Em ? new GridBreadth(GridUnit.Em, length.Number) : length;
+                }
                 break;
             case GridKey.Flow:
                 bool axis = false, column = false, dense = false;
@@ -1124,15 +1148,62 @@ internal sealed partial class CssCascade
         int.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
 
     private List<ShadowEffect>? _shadowEffects;
+    private List<(string Text, Declaration[] Layers)>? _boxShadowLists;
 
-    private BoxShadow ComputedShadow(Declaration value, Color foreground) =>
-        new(value.Number, value.Y, Ink(value, foreground), true,
-            value.FractionY == 0 ? null : _shadowEffects![(int)value.FractionY - 1]);
+    private BoxShadow ComputedShadow(Declaration value, Color foreground)
+    {
+        // FractionX belongs to color expressions. FractionY stores a positive
+        // effect index for one layer, or a negative index for a shadow list.
+        if (value.FractionY >= 0) return Resolve(value, null);
+        var layers = _boxShadowLists![-(int)value.FractionY - 1].Layers;
+        BoxShadow result = Resolve(layers[^1], null);
+        for (int i = layers.Length - 2; i >= 0; i--) result = Resolve(layers[i], result);
+        return result;
+
+        BoxShadow Resolve(Declaration layer, BoxShadow? behind)
+        {
+            var effect = layer.FractionY == 0 ? null : _shadowEffects![(int)layer.FractionY - 1];
+            if (behind != null) effect = new(effect?.Blur ?? 0, effect?.Spread ?? 0, effect?.Inset == true, null, behind);
+            return new(layer.Number, layer.Y, Ink(layer, foreground), true, effect);
+        }
+    }
 
     private static bool Shadow(ReadOnlySpan<char> s, CssCascade? owner, bool box, out Declaration result)
     {
         result = new() { Unit = Unit.CurrentColor };
         if (s is "none") { result.Unit = Unit.Initial; return true; }
+        if (box && FindTopLevel(s, ",") < s.Length)
+        {
+            var lists = owner?._boxShadowLists;
+            if (lists != null)
+            {
+                for (int i = 0; i < lists.Count; i++)
+                    if (s.SequenceEqual(lists[i].Text)) { result.FractionY = -i - 1; return true; }
+                if (lists.Count >= 512) return false;
+            }
+            Span<Declaration> layers = stackalloc Declaration[16];
+            var rest = s;
+            int length = 0;
+            while (true)
+            {
+                int split = FindTopLevel(rest, ",");
+                if (length == layers.Length || !ShadowLayer(rest[..split].Trim(), owner, true, out layers[length++])) return false;
+                if (split == rest.Length) break;
+                rest = rest[(split + 1)..];
+            }
+            if (owner != null)
+            {
+                (owner._boxShadowLists ??= []).Add((s.ToString(), layers[..length].ToArray()));
+                result.FractionY = -owner._boxShadowLists.Count;
+            }
+            return true;
+        }
+        return ShadowLayer(s, owner, box, out result);
+    }
+
+    private static bool ShadowLayer(ReadOnlySpan<char> s, CssCascade? owner, bool box, out Declaration result)
+    {
+        result = new() { Unit = Unit.CurrentColor };
         Span<float> offsets = stackalloc float[4];
         offsets.Clear();
         bool colored = false, inset = false;

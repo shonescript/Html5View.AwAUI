@@ -96,7 +96,7 @@ internal sealed partial class CssCascade
                 finally { _readingStart = false; }
                 return;
             case "@keyframes":
-                if (scope.IsEmpty && depth == 0 && !value.IsEmpty) ParseKeyframes(header, body);
+                if (scope.IsEmpty && !_readingStart && !value.IsEmpty) ParseKeyframes(header, body);
                 return;
             case "@media":
                 Require((_conditions?.Count ?? 0) < 1024);

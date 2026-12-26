@@ -11,21 +11,25 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
 {
     private readonly HttpClient _http;
     private AwAUI.Render.SoftwareRenderBackend? _readback;
-    private readonly CookieContainer _cookies = new();
+    private readonly CookieContainer _cookies;
     private CancellationTokenSource? _loading;
 
-    public ShoneBrowser(bool legacyPage = false) : this(new HttpClient(new HttpClientHandler
+    private static HttpClient CreatePageClient() => new(new HttpClientHandler
     {
         AllowAutoRedirect = false,
         UseCookies = false,
         UseDefaultCredentials = false,
         AutomaticDecompression = DecompressionMethods.All
-    }), legacyPage)
-    { }
+    });
 
-    internal ShoneBrowser(HttpClient http, bool legacyPage = false) : base(hasToolBars: true)
+    public ShoneBrowser(bool legacyPage = false) : this(CreatePageClient(), legacyPage) { }
+
+    internal ShoneBrowser(HttpClient http, bool legacyPage = false) : this(http, legacyPage, null) { }
+
+    private ShoneBrowser(HttpClient http, bool legacyPage, CookieContainer? sharedCookies) : base(hasToolBars: true)
     {
         _http = http;
+        _cookies = sharedCookies ?? new();
         var allSites = SiteCatalog.AllSites;
         Sites = allSites.Select(site => site.Url).ToArray();
         SiteLabels = allSites.Select(site => $"{site.Category} · {site.Name}").ToArray();
@@ -35,8 +39,12 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
             if (request.Method == "GET") Navigate(request.Address.AbsoluteUri);
             else SetNavigationStatus("Only GET navigation is enabled in this demo.");
         };
-        ShowDemo(legacyPage);
+        ConfigurePopups();
+        if (sharedCookies == null) ShowDemo(legacyPage);
+        else Navigate("about:blank");
     }
+
+    partial void ConfigurePopups();
 
     private void ShowDemo(bool legacy) =>
         ShowPage(legacy ? DemoPage.Content1 : G3DemoPage.Content, legacy ? "demo:DemoPage" : "demo:G3DemoPage");
@@ -133,6 +141,8 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     {
         if (ReferenceEquals(document, Document))
         {
+            // Bundlers can pass a complete SVG symbol sheet to DOMParser.
+            document.SetDomParserLimits(maximumBytes: 4 * 1024 * 1024);
             ConfigureScreen(document);
             ConfigureMedia(document);
         }

@@ -11,7 +11,7 @@ public sealed partial class HtmlDocument
     {
         internal readonly int Id=id;
         internal readonly string Source=source;
-        internal readonly HashSet<int> Owners=[];
+        internal readonly HashSet<(int Id, int Layer)> Owners=[];
         internal Bitmap? Picture;
         internal PageSvg? Vector;
         internal HtmlHostRequestToken? Request;
@@ -42,49 +42,62 @@ public sealed partial class HtmlDocument
     {
         foreach(var resource in _backgrounds.Values)resource.Owners.Clear();
         Tree.BackgroundOwners.RemoveWhere(id=>!_dom.ComposedConnected(id));
-        foreach(int id in Tree.BackgroundImages.Keys)
-            if(!Tree.BackgroundOwners.Contains(id))Tree.BackgroundImages.Remove(id);
-        Dictionary<int,string>? deferred=null;
+        foreach (var key in Tree.BackgroundImages.Keys)
+            if (!Tree.HasBackgroundLayer(key.Id, key.Layer)) Tree.BackgroundImages.Remove(key);
+        Dictionary<(int Id, int Layer),string>? deferred=null;
         foreach(int id in Tree.BackgroundOwners)
         {
-            if(Tree.BackgroundSource(id) is not { Paint: null } candidate){Clear(id);continue;}
-            string source=candidate.Source;
+            var style = Tree.VisibleBackdrop(id);
+            if (style == null || style.Candidate.Paint != null)
+            {
+                Clear((id, 0));
+                // A hidden owner may still have multiple decoded layers.
+                for (int n = 1; Tree.HasBackgroundLayer(id, n); n++) Clear((id, n));
+                continue;
+            }
+            Bind((id, 0), style.Candidate.Source);
+            int index = 1;
+            for (var layer = style.Below; layer != null; layer = layer.Below)
+                Bind((id, index++), layer.Candidate.Source);
+        }
+        void Bind((int Id, int Layer) key, string source)
+        {
             if(!LocalImageSource(source))
             {
-                if(!_allowStyleResources || !StyleAddress(source,out string url)){Clear(id);continue;}
+                if(!_allowStyleResources || !StyleAddress(source,out string url)){Clear(key);return;}
                 source=url;
             }
             if(!_backgrounds.TryGetValue(source,out var resource))
             {
-                Clear(id);
+                Clear(key);
                 if(_backgrounds.Count>=256)
                 {
-                    (deferred??=[])[id]=source;
-                    continue;
+                    (deferred??=[])[key]=source;
+                    return;
                 }
                 resource=new(checked(--_backgroundSerial),source);
                 _backgrounds.Add(source,resource);
                 _backgroundIds.Add(resource.Id,resource);
             }
-            resource.Owners.Add(id);
+            resource.Owners.Add(key);
             if(resource.Picture!=null||resource.Vector!=null)
             {
                 var current=(resource.Picture,resource.Vector);
-                if(Tree.BackgroundImages.GetValueOrDefault(id)==current)continue;
-                Tree.BackgroundImages[id]=current;
-                Tree.ChangedPixels(id);
+                if(Tree.BackgroundImages.GetValueOrDefault(key)==current)return;
+                Tree.BackgroundImages[key]=current;
+                Tree.ChangedPixels(key.Id);
             }
-            else Clear(id);
+            else Clear(key);
         }
-        void Clear(int id)
+        void Clear((int Id, int Layer) key)
         {
-            if(Tree.BackgroundImages.Remove(id))Tree.ChangedPixels(id);
+            if(Tree.BackgroundImages.Remove(key))Tree.ChangedPixels(key.Id);
         }
         foreach(var asset in _backgrounds.Values)
             if(asset.Owners.Count==0)ReleaseBackground(asset);
         // A single DPR change may replace every previously active source.
         if(deferred!=null)
-            foreach(var (id,source) in deferred)
+            foreach(var (key,source) in deferred)
             {
                 if(!_backgrounds.TryGetValue(source,out var resource))
                 {
@@ -93,7 +106,7 @@ public sealed partial class HtmlDocument
                     _backgrounds.Add(source,resource);
                     _backgroundIds.Add(resource.Id,resource);
                 }
-                resource.Owners.Add(id);
+                resource.Owners.Add(key);
             }
     }
 
@@ -179,10 +192,10 @@ public sealed partial class HtmlDocument
     private void PublishBackground(BackgroundAsset asset)
     {
         if(asset.Picture==null && asset.Vector==null)return;
-        foreach(int id in asset.Owners)
+        foreach(var key in asset.Owners)
         {
-            Tree.BackgroundImages[id]=(asset.Picture,asset.Vector);
-            Tree.ChangedPixels(id);
+            Tree.BackgroundImages[key]=(asset.Picture,asset.Vector);
+            Tree.ChangedPixels(key.Id);
         }
     }
 

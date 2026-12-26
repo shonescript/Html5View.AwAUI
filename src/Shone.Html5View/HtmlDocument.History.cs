@@ -4,6 +4,8 @@ namespace Shone.Html5;
 public sealed partial class HtmlDocument
 {
     private const int MaxHistoryEntries = 128, MaxFragmentChars = 4096;
+    // Keep the serialized fragment in history. Hash routers distinguish '/'
+    // from '%2F' and parse their own '?' and '&'. Only DOM targeting decodes it.
     private readonly record struct HistoryEntry(string Fragment, float X = 0, float Y = 0, Uri? Address = null, long Key = 0);
     private long _nextHistoryKey;
     private readonly List<HistoryEntry> _fragmentHistory = [new("")];
@@ -24,24 +26,23 @@ public sealed partial class HtmlDocument
         ArgumentNullException.ThrowIfNull(fragment);
         if (!Initialized || fragment.Length > MaxFragmentChars || fragment.Any(char.IsControl)) return false;
         if (fragment.StartsWith('#')) fragment = fragment[1..];
-        string decoded;
-        try { decoded = Uri.UnescapeDataString(fragment); }
-        catch (UriFormatException) { return false; }
-        if (decoded.Length > MaxFragmentChars || decoded.Any(char.IsControl)) return false;
+        fragment = SerializeFragment(fragment);
+        string decoded = Uri.UnescapeDataString(fragment);
+        if (fragment.Length > MaxFragmentChars || decoded.Any(char.IsControl)) return false;
         _navigation = null;
         _nextHtml = null;
         string old = _fragmentHistory[_historyIndex].Fragment;
-        if (decoded == old) { RevealFragment(decoded); return true; }
+        if (fragment == old) { RevealFragment(decoded); return true; }
         if (replace)
         {
-            _fragmentHistory[_historyIndex] = _fragmentHistory[_historyIndex] with { Fragment = decoded };
+            _fragmentHistory[_historyIndex] = _fragmentHistory[_historyIndex] with { Fragment = fragment };
             RevealFragment(decoded);
-            _script?.QueueHashChange(Hash(old), Hash(decoded));
+            _script?.QueueHashChange(Hash(old), Hash(fragment));
             return true;
         }
-        CommitHistory(new(decoded, Address: _address, Key: ++_nextHistoryKey));
+        CommitHistory(new(fragment, Address: _address, Key: ++_nextHistoryKey));
         RevealFragment(decoded);
-        _script?.QueueHashChange(Hash(old), Hash(decoded));
+        _script?.QueueHashChange(Hash(old), Hash(fragment));
         return true;
     }
 
@@ -66,17 +67,17 @@ public sealed partial class HtmlDocument
         var fragment = _fragmentHistory[_historyIndex].Fragment;
         if (url.Length > 0)
         {
-            if (url.StartsWith('#')) fragment = Uri.UnescapeDataString(url[1..]);
+            if (url.StartsWith('#')) fragment = SerializeFragment(url[1..]);
             else
             {
                 if (_address == null || !Uri.TryCreate(StyleBase() ?? _address, url, out var address) ||
                     address.UserInfo.Length != 0 || address.AbsoluteUri.Length > 8192 ||
                     address.GetLeftPart(UriPartial.Authority) != _address.GetLeftPart(UriPartial.Authority)) return false;
                 target = new Uri(address.GetLeftPart(UriPartial.Query));
-                fragment = address.Fragment.Length == 0 ? "" : Uri.UnescapeDataString(address.Fragment[1..]);
+                fragment = address.Fragment.Length == 0 ? "" : address.Fragment[1..];
             }
         }
-        if (fragment.Length > MaxFragmentChars || fragment.Any(char.IsControl)) return false;
+        if (fragment.Length > MaxFragmentChars || Uri.UnescapeDataString(fragment).Any(char.IsControl)) return false;
         var entry = new HistoryEntry(fragment, ScrollX, ScrollY, target, replace ? _fragmentHistory[_historyIndex].Key : ++_nextHistoryKey);
         if (replace) _fragmentHistory[_historyIndex] = entry;
         else CommitHistory(entry);
@@ -100,16 +101,20 @@ public sealed partial class HtmlDocument
         _historyIndex = next;
         var entry = _fragmentHistory[next];
         _address = entry.Address;
-        _dom.SetTargetFragment(entry.Fragment);
+        string decoded = Uri.UnescapeDataString(entry.Fragment);
+        _dom.SetTargetFragment(decoded);
         _styleBaseRevision = -1;
         Tree.Scroll(entry.X, entry.Y);
-        Tree.TextFragment(entry.Fragment);
+        Tree.TextFragment(decoded);
         _script?.QueueHashChange(old, Hash(entry.Fragment), traverse: true);
         return true;
     }
 
+    private static string SerializeFragment(string fragment) =>
+        fragment.Length == 0 ? "" : new Uri("https://localhost/#" + fragment).Fragment[1..];
+
     private string Hash(string fragment) => (_address?.AbsoluteUri ?? "about:blank") +
-        (fragment.Length == 0 ? "" : "#" + Uri.EscapeDataString(fragment));
+        (fragment.Length == 0 ? "" : "#" + fragment);
 
     private void RevealFragment(string fragment)
     {

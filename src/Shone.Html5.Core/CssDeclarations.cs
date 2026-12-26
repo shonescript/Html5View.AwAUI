@@ -414,14 +414,14 @@ internal sealed partial class CssCascade
                 }
                 // A substitution failure computes to unset, not to an earlier declaration.
                 if (gridKey is GridKey.None or GridKey.MinWidth or GridKey.MinHeight) ParseDeclaration(key, "unset", rank, buffer);
-                if (gridKey != GridKey.None) hasGrid |= (_grid ??= new()).Compile(gridKey, "unset", rank, !hasGrid);
+                if (gridKey != GridKey.None) hasGrid |= (_grid ??= new(this)).Compile(gridKey, "unset", rank, !hasGrid);
                 value = Expand(value, environment).AsSpan().Trim();
                 if (value.IsEmpty) continue;
             }
             if (gridKey != GridKey.None)
             {
                 if (value.Length <= GridTemplate.MaxLength)
-                    hasGrid |= (_grid ??= new()).Compile(gridKey, value, rank, !hasGrid);
+                    hasGrid |= (_grid ??= new(this)).Compile(gridKey, value, rank, !hasGrid);
                 if (gridKey is not (GridKey.MinWidth or GridKey.MinHeight)) continue;
             }
             if (key.StartsWith("background") && ParseBackground(key,value,rank,buffer,this)) continue;
@@ -503,6 +503,24 @@ internal sealed partial class CssCascade
             if (nv > 0 && key is "background" or "background-image")
             {
                 var text = valueBuffer[..nv];
+                // A color-only final layer belongs to the shorthand, not to
+                // background-image. Keep function arguments (e.g. rgb) intact.
+                if (key is "background" && text.Contains("gradient(", StringComparison.Ordinal))
+                {
+                    int last = 0;
+                    while (last < text.Length)
+                    {
+                        int comma = last + FindTopLevel(text[last..], ",");
+                        if (comma >= text.Length) break;
+                        last = comma + 1;
+                    }
+                    if (last > 0 && TryColor(text[last..].Trim(), out _, current: AwAUI.Color.Black) &&
+                        ParseImage(text[..(last - 1)].TrimEnd(), rank, buffer, this))
+                    {
+                        ParseDeclaration("background-color", text[last..].Trim(), rank, buffer, this);
+                        continue;
+                    }
+                }
                 if (ParseImage(text, rank, buffer, this))
                 {
                     if (key is "background") ParseDeclaration(key, text is "inherit" ? text : "transparent", rank, buffer);

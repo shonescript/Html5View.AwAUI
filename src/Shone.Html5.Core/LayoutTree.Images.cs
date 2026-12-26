@@ -179,14 +179,15 @@ internal sealed partial class LayoutTree
     private Size NaturalRatio(int id) => _imageVectors.TryGetValue(id, out var vector)
         ? vector.AspectRatioSize : Natural(id);
 
-    private float ReplacedWidth(int id)
+    // Intrinsic sizing runs before the containing track or column has a size.
+    // A percentage must not depend on the last layout's available dimensions.
+    private float ReplacedIntrinsicWidth(int id)
     {
         var style = _boxes[id].Style;
-        if (style.WidthSize.Resolve(_boxes[id].Available) is { } cssWidth) return cssWidth;
         if (Alt(id) is { } fallback) return MissingIcon + fallback.Width;
         if (!style.WidthSpecified && Dimension(id, "width") is { } attrWidth) return attrWidth;
         var size = Natural(id);
-        float? height = style.HeightSize.Resolve(_boxes[id].AvailableHeight) ?? (style.HeightSpecified ? null : Dimension(id, "height"));
+        float? height = style.Height ?? (style.HeightSpecified ? null : Dimension(id, "height"));
         if (height.HasValue && style.AspectRatio > 0) return Math.Min(16_777_216, height.Value * style.AspectRatio);
         var ratio = NaturalRatio(id);
         if (height is > 0 && ratio is { Width: > 0, Height: > 0 }) return height.Value * ratio.Width / ratio.Height;

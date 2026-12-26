@@ -51,6 +51,8 @@ public sealed partial class HtmlDocument
                 }
                 if (best == null) continue;
                 var face = document.FontFor(best);
+                if (face is RangeFace local && query.Weight.Value >= 600 && best.Weight < 600 && best.LocalFamily != null)
+                    face = local.BoldVariant(fallback);
                 if (face != null && (codePoint < 0 || face.TryGetGlyph(codePoint, out _))) return face;
                 if (face == null && document._fontBlocks.TryGetValue(best, out var block))
                 {
@@ -74,6 +76,19 @@ public sealed partial class HtmlDocument
 
     private sealed class RangeFace(FontFace original, CssWebFont rule, bool hidden = false) : FontFace
     {
+        private FontFace? _bold;
+
+        // A local() fallback family can have a real bold face even when the
+        // alias declares only a regular face. Prefer that to offsetting ink.
+        internal FontFace BoldVariant(FontManager fonts)
+        {
+            if (_bold != null) return _bold;
+            var bold = fonts.Match(new FontQuery(rule.LocalFamily!, new FontWeight(700), rule.Style));
+            return _bold = bold != null && bold.Descriptor.Weight.Value >= 600 &&
+                bold.Descriptor.FamilyName.Equals(original.Descriptor.FamilyName, StringComparison.OrdinalIgnoreCase)
+                ? new RangeFace(bold, rule with { Weight = bold.Descriptor.Weight.Value }) : this;
+        }
+
         public override FontDescriptor Descriptor => new(rule.Family, new FontWeight(rule.Weight), rule.Style);
         public override FontMetrics Metrics => original.Metrics;
         public override int GlyphCount => original.GlyphCount;

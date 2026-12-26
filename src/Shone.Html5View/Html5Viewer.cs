@@ -68,6 +68,7 @@ public class Html5Viewer : Component
         if (View != null) View = null;
         _document?.Dispose();
         _document = document;
+        document.PopupRequested += RequestPopup;
         OnDocumentReplaced(document);
         if (IsMounted) Invalidate();
     }

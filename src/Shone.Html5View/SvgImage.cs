@@ -32,8 +32,11 @@ internal sealed partial class SvgImage : PageSvg
         // Isolated vector resource, with no DOM, image resolver or script entry point.
         if (xml.Length is 0 or > MaxChars || Encoding.UTF8.GetByteCount(xml)>MaxChars ||
             xml.Contains("<!DOCTYPE",StringComparison.OrdinalIgnoreCase) ||
-            xml.Contains("<!ENTITY",StringComparison.OrdinalIgnoreCase) ||
-            !SvgDocument.TryParse(xml,out var art,out _,Options(text)) || art==null ||
+            xml.Contains("<!ENTITY",StringComparison.OrdinalIgnoreCase)) return null;
+        // UTF8Encoding.GetString preserves the byte order mark. XmlReader over
+        // a StringReader treats it as text before the root and loses SVG sizing.
+        if (xml[0] == '\uFEFF') xml = xml[1..];
+        if (!SvgDocument.TryParse(xml,out var art,out _,Options(text)) || art==null ||
             art.IntrinsicSize.Width is not (>0 and <=1_000_000) ||
             art.IntrinsicSize.Height is not (>0 and <=1_000_000) ||
             art.Diagnostics.Any(d=>d.Code!=SvgDiagnosticCode.UnsupportedFeature)) return null;

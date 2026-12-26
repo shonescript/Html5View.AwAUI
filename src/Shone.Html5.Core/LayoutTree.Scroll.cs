@@ -11,6 +11,44 @@ internal sealed partial class LayoutTree
     private float ScrollLeft(int id) => _scrolled?.GetValueOrDefault(id).X ?? 0;
     internal event Action<int>? Scrolled;
 
+    // Optional browser chrome for a viewport-sized app shell that hides its
+    // own scrollbar. Keep CSS layout, hit testing and DOM scroll metrics intact.
+    private bool _hasHiddenWheelPort;
+    private (int Node, Rect Port, float Range)? _primaryScrollPort;
+
+    internal (int Node, Rect Port, float Range, float Offset) PrimaryScrollbar()
+    {
+        if (!_hasHiddenWheelPort || ActiveModal > 0 || _viewport.Width <= 8 || _viewport.Height <= 0) return default;
+        var (id, port, range) = _primaryScrollPort ??= FindPrimaryScrollPort();
+        return (id, port, range, ScrollOffset(id));
+    }
+
+    private (int Node, Rect Port, float Range) FindPrimaryScrollPort()
+    {
+        // Probe the track position only after a style/layout change. A modal
+        // mask may be a DOM descendant of the scroller but fixed to the screen.
+        int hit = HitTest(new Point(_viewport.Width - 6, _viewport.Height * .5f));
+        for (int id = hit; id > 0 && id != _html; id = _dom.FlatParent(id))
+        {
+            ref readonly var box = ref _boxes[id];
+            ref readonly var style = ref box.Style;
+            if (style.OverflowY >= OverflowMode.Auto && ScrollBarWidth(style) == 0 &&
+                style.Opacity > 0 && AcceptsPointer(id) && !_visibleOptions.ContainsKey(id))
+            {
+                var port = ScrollPort(id);
+                if (port.Height >= _viewport.Height * .75f && port.Top >= -1 &&
+                    Math.Abs(port.Left) <= 1 && Math.Abs(port.Right - _viewport.Width) <= 1 &&
+                    Math.Abs(port.Bottom - _viewport.Height) <= 1 && VisualMatrix(id).IsIdentity)
+                {
+                    float range = MeasuredScrollExtent(box) - box.Local.Height;
+                    if (range > 0 && float.IsFinite(range)) return (id, port, range);
+                }
+            }
+            if (style.Fixed) break;
+        }
+        return default;
+    }
+
     private Rect ScrollPort(int id)
     {
         var bounds = Bounds(id);
@@ -26,11 +64,34 @@ internal sealed partial class LayoutTree
         return MeasuredScrollExtent(b);
     }
 
-    private static float MeasuredScrollExtent(in Box b)
+    private float MeasuredScrollExtent(in Box b)
     {
         float content = b.Flow?.Total ?? 0;
         if (b.Flow is FragmentFlow f) content = Math.Max(content, f.ScrollBottom);
+        else if (b.Flow is IndexedFlow items)
+            content = Math.Max(content, items.ItemScrollBottom ??= ItemScrollBottom(items));
         return Math.Max(b.Local.Height, content + b.Style.PaddingTop + b.Style.PaddingBottom);
+    }
+
+    private float ItemScrollBottom(IndexedFlow flow)
+    {
+        // A constrained flex container's Total is the used main/cross size,
+        // even when an item's minimum size makes it extend past the last line.
+        // Grid tracks can likewise be smaller than their contents.
+        float bottom = 0;
+        foreach (var item in flow.Rows)
+        {
+            ref readonly var child = ref _boxes[item.Node];
+            ref readonly var style = ref child.Style;
+            if (style.Fixed || style.Display == BoxDisplay.None) continue;
+            float height = child.Local.Height;
+            float extent = style.OverflowY == OverflowMode.Visible ? MeasuredScrollExtent(child) : height;
+            if (Position(style) != BoxPosition.Absolute)
+                extent = Math.Max(extent, height + style.MarginBottom);
+            float translate = style.TranslateY + style.TranslateYFraction * height;
+            bottom = Math.Max(bottom, child.Local.Top + extent + Math.Max(0, translate));
+        }
+        return bottom;
     }
 
     internal float ScrollMetric(int id, int metric)
@@ -132,6 +193,7 @@ internal sealed partial class LayoutTree
         _scrolled ??= [];
         if (current == default && _scrolled.Count >= 4096) throw new InvalidOperationException("Active scroll container limit exceeded.");
         if (next != default) _scrolled[id] = next; else _scrolled.Remove(id);
+        if (_primaryScrollPort?.Node != id) _primaryScrollPort = null;
         ChangedPixels(id);
         RevealViewport();
         RefreshScrollQueries();

@@ -55,7 +55,7 @@ internal sealed class CssGradient
             if (_kind == CssGradientKind.Circle)
             {
                 if (_extent.Kind == RadialExtentKind.Circle)
-                    radius = _extent.RxPercent ? _extent.Rx * rect.Width : _extent.Rx;
+                    radius = _extent.RxPercent ? _extent.Rx * .01f * rect.Width : _extent.Rx;
                 else
                 {
                     // The default farthest-corner circle passes through the farthest corner.
@@ -69,8 +69,8 @@ internal sealed class CssGradient
             bool stretch;
             if (_extent.Kind == RadialExtentKind.Ellipse)
             {
-                radiusX = _extent.RxPercent ? _extent.Rx * rect.Width : _extent.Rx;
-                radiusY = _extent.RyPercent ? _extent.Ry * rect.Height : _extent.Ry;
+                radiusX = _extent.RxPercent ? _extent.Rx * .01f * rect.Width : _extent.Rx;
+                radiusY = _extent.RyPercent ? _extent.Ry * .01f * rect.Height : _extent.Ry;
                 stretch = false;
             }
             else

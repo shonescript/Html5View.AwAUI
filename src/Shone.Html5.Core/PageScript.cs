@@ -61,7 +61,7 @@ internal sealed partial class PageScript : IDisposable
         Func<string, string>? environment = null, int timerLimit = PageTasks.Capacity, Func<int, bool>? picker = null,
         bool inlineModules = false, Action? webGlRequested = null, IReadOnlyList<string>? importMaps = null,
         Func<string, bool, bool>? writeHistory = null, Func<int, bool>? traverseHistory = null,
-        Func<int,int,int,bool>? documentWindow = null)
+        Func<int,int,int,bool>? documentWindow = null, Func<string, bool>? openWindow = null)
     {
         _tasks = new(timerLimit);
         _modules = new();
@@ -181,6 +181,7 @@ internal sealed partial class PageScript : IDisposable
                 navigate?.Invoke(c.GetString(0)!, c.GetString(1)!, c.GetString(2)!, c[3].AsBoolean());
                 return default;
             });
+            engine.SetFunction<string, bool>("__page_openWindow", url => openWindow?.Invoke(url) == true);
             BindImages(engine, dom);
             BindTables(engine, dom);
             engine.SetFunction<string, bool>("__page_navigateFragment", fragment => navigateFragment?.Invoke(fragment) == true);
@@ -800,6 +801,7 @@ internal sealed partial class PageScript : IDisposable
             get isTrusted() { return trustedEvents.has(this); }
             get target() { return eventStates.get(this).target; }
             get currentTarget() { return eventStates.get(this).current; }
+            get timeStamp() { return eventStates.get(this).timeStamp; }
             get eventPhase() { return eventStates.get(this).phase; }
             get defaultPrevented() { return eventStates.get(this).prevented; }
             get cancelBubble() { return eventStates.get(this).stop; }
@@ -808,7 +810,9 @@ internal sealed partial class PageScript : IDisposable
             constructor(type, options = {}) {
               this.type = String(type); this.bubbles = !!options.bubbles; this.cancelable = !!options.cancelable;
               this.composed=!!options.composed;
-              eventStates.set(this,{target:null,current:null,phase:0,path:null,prevented:false,stop:false,immediate:false,passive:false});
+              // Delegated event handlers compare this with performance.now()
+              // at listener registration to reject clicks already in flight.
+              eventStates.set(this,{timeStamp:host.elapsed(),target:null,current:null,phase:0,path:null,prevented:false,stop:false,immediate:false,passive:false});
             }
             initEvent(type,bubbles=false,cancelable=false){
               if(this._path)return;

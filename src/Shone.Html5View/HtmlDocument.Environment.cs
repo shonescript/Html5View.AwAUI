@@ -74,7 +74,7 @@ public sealed partial class HtmlDocument
         {
             Check();
             return _address == null || LocationHash.Length == 0 ? _address :
-                new Uri(_address.AbsoluteUri + "#" + Uri.EscapeDataString(LocationHash[1..]));
+                new Uri(_address.AbsoluteUri + LocationHash);
         }
         set
         {
@@ -82,8 +82,8 @@ public sealed partial class HtmlDocument
             if (value != null && (!value.IsAbsoluteUri || value.Scheme is not ("https" or "http") ||
                 value.UserInfo.Length != 0 || value.AbsoluteUri.Length > 8192))
                 throw new ArgumentException("Expected an absolute HTTP(S) address without credentials.", nameof(value));
-            string fragment = Uri.UnescapeDataString(value?.Fragment is { Length: > 0 } hash ? hash[1..] : "");
-            if (fragment.Any(char.IsControl) || fragment.Length > MaxFragmentChars)
+            string fragment = value?.Fragment is { Length: > 0 } hash ? hash[1..] : "";
+            if (fragment.Length > MaxFragmentChars || Uri.UnescapeDataString(fragment).Any(char.IsControl))
                 throw new ArgumentException("Invalid address fragment.", nameof(value));
             _address = value == null ? null : new Uri(value.GetLeftPart(UriPartial.Query));
             _styleBaseRevision=-1;
@@ -95,7 +95,7 @@ public sealed partial class HtmlDocument
             _fragmentHistory.Clear();
             _fragmentHistory.Add(new(fragment, Address: _address, Key: ++_nextHistoryKey));
             _historyIndex = 0;
-            _dom.SetTargetFragment(fragment);
+            _dom.SetTargetFragment(Uri.UnescapeDataString(fragment));
         }
     }
 
@@ -167,7 +167,8 @@ public sealed partial class HtmlDocument
         }
     }
 
-    /// <summary>Lower the per-call DOMParser limits before layout. Input is counted in UTF-8
+    /// <summary>Configure per-call DOMParser limits before layout. Input defaults to 1 MiB,
+    /// configurable up to 4 MiB for large SVG documents. Input is counted in UTF-8
     /// bytes, the node count includes the document and depth starts at its children.
     /// Independent parses still share the document arena's cumulative limits.</summary>
     public void SetDomParserLimits(int maximumBytes = 1_048_576, int maximumNodes = 1_000_000, int maximumDepth = 256)
@@ -311,7 +312,7 @@ public sealed partial class HtmlDocument
         {
             var entry = _fragmentHistory[index];
             return entry.Key.ToString(CultureInfo.InvariantCulture) + " " + (entry.Address?.AbsoluteUri ?? "about:blank") +
-                (entry.Fragment.Length == 0 ? "" : "#" + Uri.EscapeDataString(entry.Fragment));
+                (entry.Fragment.Length == 0 ? "" : "#" + entry.Fragment);
         }
         return key switch
         {

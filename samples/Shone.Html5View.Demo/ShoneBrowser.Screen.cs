@@ -6,6 +6,69 @@ namespace Shone.Html5;
 
 public sealed partial class ShoneBrowser
 {
+    // All descendants of a browser share one window limit. Each window keeps
+    // its own request lifetime, document and script engine.
+    private sealed class PopupGroup
+    {
+        internal int Count;
+    }
+
+    private PopupGroup _popupGroup = new();
+
+    partial void ConfigurePopups() => PopupRequested += OpenPopup;
+
+    private void OpenPopup(Uri address)
+    {
+        if (!IsMounted || HostWindow is not { IsClosed: false } owner ||
+            Root?.Host?.Dispatcher is not { } dispatcher || Document is not { } source) return;
+        if (!address.IsAbsoluteUri || address.Scheme is not ("http" or "https") || address.UserInfo.Length != 0) return;
+        var group = _popupGroup;
+        if (group.Count >= 8)
+        {
+            SetNavigationStatus("Close a browser window before opening another one.");
+            return;
+        }
+        group.Count++;
+        // Leave the click dispatch and the source page's script stack before
+        // mounting another viewport. Recheck the source after the dispatch.
+        dispatcher.Post(() =>
+        {
+            if (!IsMounted || owner.IsClosed || UsesWebView || !ReferenceEquals(source, Document))
+            {
+                group.Count--;
+                return;
+            }
+            var client = CreatePageClient();
+            Window? popup = null;
+            bool released = false;
+            void Release()
+            {
+                if (released) return;
+                released = true;
+                group.Count--;
+            }
+            try
+            {
+                var browser = new ShoneBrowser(client, false, _cookies) { _popupGroup = group };
+                popup = new Window(new WindowOptions
+                {
+                    Title = "Shone.Html5View  /  " + address.Host,
+                    Size = new Size(1180, 800)
+                }) { Content = browser };
+                popup.Opened += _ => browser.Navigate(address.AbsoluteUri);
+                popup.Closed += _ => Release();
+                popup.Show(owner);
+            }
+            catch (Exception error)
+            {
+                Release();
+                if (popup is { IsClosed: false }) popup.Close();
+                client.Dispose();
+                SetNavigationStatus("Could not open browser window " + error.Message);
+            }
+        });
+    }
+
     protected override void OnMount()
     {
         base.OnMount();
@@ -28,7 +91,12 @@ public sealed partial class ShoneBrowser
 
     partial void ConfigureScreen(HtmlDocument document)
     {
+        document.UsePrimaryScrollbar = true;
         if (HostWindow is not { } window || Root?.Host?.Dispatcher is not { } dispatcher) return;
+        var platformWindow = Root.Host.Window;
+        document.SetMediaPreferences(
+            platformWindow.GetFeature<IReducedMotionPreference>()?.PrefersReducedMotion ?? false,
+            platformWindow.GetFeature<IAppearancePreference>()?.PrefersDark ?? false);
         ConfigureDisplayDevices(document, window, dispatcher);
         document.SetDocumentWindowHandler((child, size, closed) =>
         {

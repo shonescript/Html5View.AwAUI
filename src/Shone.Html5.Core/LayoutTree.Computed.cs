@@ -82,6 +82,12 @@ internal sealed partial class LayoutTree
     };
 
     private static string CssColor(Color color) => CssCascade.ColorText(color);
+    private static string CssBoxShadow(BoxShadow shadow)
+    {
+        if (!shadow.Enabled) return "none";
+        string text = $"{CssColor(shadow.Color)} {Pixels(shadow.X)} {Pixels(shadow.Y)} {Pixels(shadow.Effect?.Blur ?? 0)} {Pixels(shadow.Effect?.Spread ?? 0)}{(shadow.Effect?.Inset == true ? " inset" : "")}";
+        return shadow.Effect?.Behind is { } behind ? text + ", " + CssBoxShadow(behind) : text;
+    }
 
     private static string DisplayName(BoxDisplay display) => display switch
     {
@@ -224,11 +230,10 @@ internal sealed partial class LayoutTree
             "text-decoration-style" => s.DecorationStyle.ToString().ToLowerInvariant(),
             "letter-spacing" => s.LetterSpacing == 0 ? "normal" : Pixels(s.LetterSpacing),
             "word-spacing" => s.WordSpacing == 0 ? "normal" : Pixels(s.WordSpacing),
-            "box-shadow" => s.Shadow.Enabled ? $"{CssColor(s.Shadow.Color)} {Pixels(s.Shadow.X)} {Pixels(s.Shadow.Y)} {Pixels(s.Shadow.Effect?.Blur ?? 0)} {Pixels(s.Shadow.Effect?.Spread ?? 0)}{(s.Shadow.Effect?.Inset == true ? " inset" : "")}" : "none",
+            "box-shadow" => CssBoxShadow(s.Shadow),
             "text-shadow" => s.TextShadow.Enabled ? $"{CssColor(s.TextShadow.Color)} {Pixels(s.TextShadow.X)} {Pixels(s.TextShadow.Y)} {Pixels(s.TextShadow.Effect?.Blur ?? 0)}" : "none",
             "color" => CssColor(s.Foreground), "background-color" => CssColor(s.Background),
-            "background-image" when s.Backdrop is { Candidate.Paint: not null } painted => painted.Candidate.Source,
-            "background-image" when s.Backdrop is {} picture => "url(\""+picture.Candidate.Source.Replace("\"","\\\"")+"\")",
+            "background-image" when s.Backdrop is {} picture => picture.ImageText(),
             "background-image" => s.ImageStack?.ComputedText ?? s.Image?.ComputedText ?? "none",
             "background-position-x"=>BackgroundOffset(s.Backdrop,true),
             "background-position-y"=>BackgroundOffset(s.Backdrop,false),

@@ -651,6 +651,8 @@ internal sealed partial class LayoutTree
         // because overscroll-behavior can still stop the chain there.
         if (!_hasNestedWheelPort && id != _html && id != _documentRoot)
             _hasNestedWheelPort = after.Overflow >= OverflowMode.Auto || _dom.Tag(id) == "select" && IsListBox(id, SelectRows(id));
+        if (!_hasHiddenWheelPort && after.OverflowY >= OverflowMode.Auto && id != _html && id != _documentRoot)
+            _hasHiddenWheelPort = ScrollBarWidth(after) == 0;
         bool floating = !gridChild && Floating(after);
         if ((gridChild || floating || position is BoxPosition.Absolute or BoxPosition.Fixed) &&
             after.Display is BoxDisplay.Inline or BoxDisplay.InlineBlock or BoxDisplay.InlineGrid or BoxDisplay.InlineFlex && _dom.IsElement(id))
@@ -808,6 +810,7 @@ internal sealed partial class LayoutTree
     {
         if (_documentRoot == 0) _dom.FlushLinkedStyles();
         if (_contextChanges.Count != 0) FlushHostContexts();
+        if (_refreshVisible || _all || _style.Count != 0 || _layout.Count != 0) _primaryScrollPort = null;
         if (!_all && _style.Count == 0 && _layout.Count == 0)
         {
             // A paint-only animation can bring deferred text into view.
@@ -846,6 +849,7 @@ internal sealed partial class LayoutTree
             _fixedOrigins.Clear();
             _hasSticky = false;
             _hasNestedWheelPort = false;
+            _hasHiddenWheelPort = false;
             _anchorCandidates.Clear();
             _usesFilters = false;
             UsesBackdrop = false;
@@ -974,6 +978,7 @@ internal sealed partial class LayoutTree
         ScrollX = left;
         ScrollY = next;
         _viewportMoved = true;
+        _primaryScrollPort = null;
         RevealViewport();
         RefreshScrollQueries();
         Scrolled?.Invoke(0);
@@ -1057,7 +1062,7 @@ internal sealed partial class LayoutTree
         if (!_standardsMode || constraint != GridConstraint.None || box.Owner == _documentRoot || (uint)box.Owner >= _boxes.Length ||
             s.Display is not (BoxDisplay.Block or BoxDisplay.FlowRoot or BoxDisplay.InlineBlock or BoxDisplay.Inline or BoxDisplay.Flex or BoxDisplay.Grid) ||
             s.HeightSize.Unit != SizeUnit.Fraction && s.MinHeightSize.Unit != SizeUnit.Fraction && s.MaxHeightSize.Unit != SizeUnit.Fraction ||
-            Position(s) is BoxPosition.Absolute or BoxPosition.Fixed || Floating(s) || s.Flow?.Columns == true ||
+            Position(s) is BoxPosition.Absolute or BoxPosition.Fixed || s.Flow?.Columns == true ||
             _dom.Tag(id) is "input" or "textarea" or "select" or "progress" or "meter")
             return false;
         ref readonly var parent = ref _boxes[box.Owner];
@@ -1083,8 +1088,18 @@ internal sealed partial class LayoutTree
             BlockLimit(style.MaxHeightSize, true), style.BorderBox ? padding : 0);
     }
 
-    private float? Dimension(int id, string key) => int.TryParse(_dom.Attribute(id, key), NumberStyles.None,
-        CultureInfo.InvariantCulture, out int n) && n <= 1_000_000 ? n : null;
+    private float? Dimension(int id, string key)
+    {
+        var token = _dom.Attribute(id, key).AsSpan().Trim();
+        if (token.IsEmpty) return null;
+        if (key is "width" or "height")
+        {
+            if (token.EndsWith("px", StringComparison.OrdinalIgnoreCase)) token = token[..^2];
+            return float.TryParse(token, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out float size)
+                && size is >= 0 and <= 1_000_000 ? size : null;
+        }
+        return int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n <= 1_000_000 ? n : null;
+    }
 
     private float? SvgPercentage(int id, string key, float basis)
     {
@@ -1399,10 +1414,10 @@ internal sealed partial class LayoutTree
         bool ordered = _dom.Tag(id) == "ol";
         bool reversed = ordered && _dom.Attribute(id, "reversed") != null;
         int ordinal = ordered ? FirstOrdinal(id, reversed) : 1;
-        for (int child = NextFormattingItem(id, -1, false); child >= 0;)
+        for (int child = NextFormattingItem(id, -1); child >= 0;)
         {
             ref var b = ref _boxes[child];
-            var next = NextFormattingItem(id, child, false);
+            var next = NextFormattingItem(id, child);
             if (b.Style.Display == BoxDisplay.None) { child = next; continue; }
             if ((generated & 1) != 0 && b.Style.Display >= BoxDisplay.Block &&
                 Position(b.Style) is not (BoxPosition.Absolute or BoxPosition.Fixed))
@@ -1436,7 +1451,7 @@ internal sealed partial class LayoutTree
                 // Comments, scripts and display:none do not interrupt an inline formatting context.
                 while (end >= 0 && (_boxes[end].Style.Display == BoxDisplay.None ||
                     (!_boxes[end].Style.Fixed && _boxes[end].Style.Display < BoxDisplay.Block)))
-                    end = NextFormattingItem(id, end, false);
+                    end = NextFormattingItem(id, end);
                 AddInline(child, end, end < 0 ? generated : (byte)(generated & 1));
                 generated = end < 0 ? (byte)0 : (byte)(generated & 2);
                 next = end;
@@ -1594,7 +1609,7 @@ internal sealed partial class LayoutTree
     private Paragraph? BuildInline(int owner, int first, int end, float width, float height, int slot, byte ownerText)
     {
         ref readonly var root = ref _boxes[owner].Style;
-        if (ownerText == 0 && _dom.FlatParent(first) == owner && NextFormattingItem(owner, first, false) == end && _dom.Tag(first) == "#text" &&
+        if (ownerText == 0 && _dom.FlatParent(first) == owner && NextFormattingItem(owner, first) == end && _dom.Tag(first) == "#text" &&
             root.Visual is not { InitialLetter: > 1 } && (slot != 0 || !CascadeAt(owner).HasPseudo(CssCascade.PseudoTarget.FirstLetter)))
         {
             string text = _dom.TextContent(first);
@@ -1693,7 +1708,7 @@ internal sealed partial class LayoutTree
         CssWordBreak? wordBreak = null;
         OverflowWrap? overflowWrap = null;
         bool mixed = false, afterSpace = true;
-        for (int i = first; i >= 0 && i != end && !mixed; i = NextFormattingItem(owner, i, false)) CollectMode(i);
+        for (int i = first; i >= 0 && i != end && !mixed; i = NextFormattingItem(owner, i)) CollectMode(i);
         // AwAUI has a paragraph-wide white-space setting. Hand it the original, unmodified runs
         // for uniform paragraphs; only mixed paragraphs need local collapse before shaping.
         var space = !mixed ? mode ?? root.WhiteSpace :
@@ -1723,7 +1738,7 @@ internal sealed partial class LayoutTree
         int edgeDepth = 0;
         bool content = false;
         if ((ownerText & 1) != 0) AppendGenerated(owner, true, 0);
-        for (int i = first; i >= 0 && i != end; i = NextFormattingItem(owner, i, false)) AppendInline(i, owner, 0);
+        for (int i = first; i >= 0 && i != end; i = NextFormattingItem(owner, i)) AppendInline(i, owner, 0);
         if ((ownerText & 2) != 0) AppendGenerated(owner, false, 0);
         if (!content && objects.Count == 0)
         {

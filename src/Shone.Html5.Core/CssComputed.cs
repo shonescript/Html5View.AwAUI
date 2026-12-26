@@ -23,6 +23,9 @@ internal sealed partial class CssCascade
             "canvas" or "img" or "svg" or "iframe" or "video" or "input" or "textarea" or "button" or "select" or "progress" => BoxDisplay.InlineBlock,
             "audio" when _dom.Attribute(_element,"controls")!=null => BoxDisplay.InlineBlock,
             "audio" or "source" or "datalist" or "rp" => BoxDisplay.None,
+            // Assigned children participate in the surrounding formatting
+            // context unless the author gives the slot its own box.
+            "slot" => BoxDisplay.Contents,
             "ruby" => BoxDisplay.Ruby, "rt" => BoxDisplay.RubyText, "meter" => BoxDisplay.InlineBlock,
             "dialog" => BoxDisplay.Block,
             "table" => BoxDisplay.Table, "caption" => BoxDisplay.Caption,
@@ -301,6 +304,8 @@ internal sealed partial class CssCascade
                 Unit.Keyword => (CellAlign)va.Number, Unit.Inherit => parent.Vertical,
                 Unit.Initial => CellAlign.Baseline, _ => CellAlign.Length
             };
+        if (cap < 0 && values[(int)Property.Grid].Rank != 0 && _grid!.NeedsGapCap)
+            cap = font * (CapRatio?.Invoke(list, family, weight, style) ?? .7f);
         ref readonly var indent = ref values[(int)Property.TextIndent];
         return new()
         {
@@ -313,7 +318,7 @@ internal sealed partial class CssCascade
             {
                 BoxDisplay.Ruby => BoxDisplay.InlineBlock, BoxDisplay.RubyText => BoxDisplay.Inline, _ => display
             },
-            Grid = values[(int)Property.Grid].Rank != 0 ? _grid!.Resolve(parent.Grid, parent.FontSize) :
+            Grid = values[(int)Property.Grid].Rank != 0 ? _grid!.Resolve(parent.Grid, parent.FontSize, font, line, cap) :
                 display is BoxDisplay.Grid or BoxDisplay.InlineGrid ? GridStyle.Default : null,
             WidthSpecified = values[(int)Property.Width].Rank != 0,
             HeightSpecified = values[(int)Property.Height].Rank != 0,

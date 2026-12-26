@@ -53,6 +53,9 @@ public sealed partial class HtmlDocument
     /// completion keeps the response inert. Use CompleteTrustedNavigation only after the host
     /// has applied its trusted-network policy.</summary>
     public event Action<HtmlNavigationRequest>? NavigationRequested;
+    /// <summary>Raised for a user-activated HTTP(S) window.open request. The
+    /// host owns the new window and the original document remains active.</summary>
+    public event Action<Uri>? PopupRequested;
     private HtmlNavigationRequest? _navigation;
     private (string Source, Uri Address, bool Trusted)? _nextHtml;
     private bool _allowNavigation = true;
@@ -119,6 +122,14 @@ public sealed partial class HtmlDocument
         next.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
         next.Zoom = Zoom;
         return next;
+    }
+
+    private bool RequestPopup(string target)
+    {
+        if (!_allowNavigation || PopupRequested is not { } popup || target.Length is 0 or > 8192 ||
+            ContainsControl(target) || !TryLinkAddress(target.Trim(), out var address)) return false;
+        popup(address);
+        return true;
     }
 
     private void RequestNavigation(string target, string method, string data, bool replace)

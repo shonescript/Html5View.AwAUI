@@ -7,7 +7,7 @@ internal sealed partial class LayoutTree
 {
     internal readonly HashSet<int> BackgroundOwners=[];
     internal bool BackgroundsChanged;
-    internal readonly Dictionary<int,(Bitmap? Image,PageSvg? Art)> BackgroundImages=[];
+    internal readonly Dictionary<(int Id, int Layer),(Bitmap? Image,PageSvg? Art)> BackgroundImages=[];
     internal readonly Dictionary<int,(int Slot, CssPaintImage Image)> PaintTiles = [];
 
     internal Size PaintTileSize(int id)
@@ -21,26 +21,51 @@ internal sealed partial class LayoutTree
     }
 
     internal void ResizePaintTile(int slot, int width, int height) => _canvas.Resize(slot, width, height);
-    internal ImageCandidate? BackgroundSource(int id)
+    internal ImageCandidate? BackgroundSource(int id) => VisibleBackdrop(id)?.Candidate;
+    internal CssBackdrop? VisibleBackdrop(int id)
     {
         if(!_dom.InComposition(id))return null;
         for(int i=id;i>0;i=_dom.FlatParent(i))
             if(_boxes[i].Style.Display==BoxDisplay.None)return null;
-        return _boxes[id].Style.Backdrop?.Candidate;
+        return _boxes[id].Style.Backdrop;
+    }
+
+    internal bool HasBackgroundLayer(int id, int index)
+    {
+        if (!BackgroundOwners.Contains(id)) return false;
+        if (index == 0) return true;
+        var layer = _boxes[id].Style.Backdrop?.Below;
+        while (--index > 0 && layer != null) layer = layer.Below;
+        return layer != null;
     }
 
     private void PaintBackdrop(DrawingContext dc,int id,Rect bounds,Rect clip)
     {
         if(bounds.IsEmpty || (uint)id >= _boxes.Length || _boxes[id].Style.Backdrop is not { } style)return;
+        // CSS specifies the front layer first. Draw loaded lower layers even
+        // while a higher layer is pending or its request failed.
+        if (style.Below != null) PaintBelow(style.Below, 1);
+        PaintPicture(dc, id, bounds, clip, style, style.Candidate, 0);
+
+        void PaintBelow(CssPictureLayer layer, int index)
+        {
+            if (layer.Below != null) PaintBelow(layer.Below, index + 1);
+            PaintPicture(dc, id, bounds, clip, style, layer.Candidate, index);
+        }
+    }
+
+    private void PaintPicture(DrawingContext dc, int id, Rect bounds, Rect clip,
+        CssBackdrop style, ImageCandidate candidate, int layer)
+    {
         int paintSlot = 0;
         (Bitmap? Image, PageSvg? Art) source = default;
-        if (style.Candidate.Paint is { } paint)
+        if (candidate.Paint is { } paint)
         {
             if (!PaintTiles.TryGetValue(id, out var worklet) || worklet.Image != paint) return;
             paintSlot = worklet.Slot;
         }
-        else if (!BackgroundImages.TryGetValue(id, out source)) return;
-        float density=style.Candidate.Density;
+        else if (!BackgroundImages.TryGetValue((id, layer), out source)) return;
+        float density=candidate.Density;
         Size intrinsic=paintSlot != 0 ? PaintTileSize(id) : source.Image is {} bmp ? new(bmp.Width/density,bmp.Height/density) :
             new(source.Art!.IntrinsicSize.Width/density,source.Art.IntrinsicSize.Height/density);
         var size=style.Size;

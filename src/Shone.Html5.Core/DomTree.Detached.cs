@@ -15,7 +15,7 @@ internal sealed partial class DomTree
 
     internal void SetDomParserLimits(int maximumBytes, int maximumNodes, int maximumDepth)
     {
-        if (maximumBytes is < 1 or > 1_048_576) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
+        if (maximumBytes is < 1 or > 4_194_304) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         if (maximumNodes is < 1 or > MaxNodes) throw new ArgumentOutOfRangeException(nameof(maximumNodes));
         if (maximumDepth is < 1 or > MaxDepth) throw new ArgumentOutOfRangeException(nameof(maximumDepth));
         (_parserBytes, _parserNodes, _parserDepth) = (maximumBytes, maximumNodes, maximumDepth);
@@ -154,7 +154,7 @@ internal sealed partial class DomTree
         try
         {
             int root = NewDocument(contentType);
-            ReadDetached(input, contentType, root);
+            ReadDetached(input, contentType, root, maxBytes);
             return root;
         }
         catch (Exception error) when (error is XmlException or InvalidOperationException or ArgumentException)
@@ -178,7 +178,7 @@ internal sealed partial class DomTree
         finally { _provisionalNames = null; }
     }
 
-    private void ReadDetached(string input, string contentType, int root)
+    private void ReadDetached(string input, string contentType, int root, int maxBytes)
     {
         if (contentType == "text/html")
         {
@@ -188,7 +188,7 @@ internal sealed partial class DomTree
         var settings = new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
-            MaxCharactersInDocument = 1048576, MaxCharactersFromEntities = 4096
+            MaxCharactersInDocument = maxBytes, MaxCharactersFromEntities = 4096
         };
         using var reader = XmlReader.Create(new StringReader(input),settings);
         int parent = root;

@@ -66,18 +66,36 @@ internal sealed partial class LayoutTree
         foreach (var row in flow.Rows)
         {
             if (row.Inline != null || Position(_boxes[row.Node].Style) != BoxPosition.Absolute) continue;
-            if (CompareLayers(row.Node, _fixedPaint[0]) > 0)
-            {
-                _layeredAbsolute.Add(row.Node);
-                _mixedLayers.Add(row.Node);
-            }
+            CollectLayers(row.Node);
         }
         if (_mixedLayers.Count == 0) return;
         _mixedLayers.AddRange(_fixedPaint);
         _mixedLayers.Sort(CompareLayers);
+
+        void CollectLayers(int id)
+        {
+            ref readonly var box = ref _boxes[id];
+            ref readonly var style = ref box.Style;
+            if (CompareLayers(id, _fixedPaint[0]) > 0)
+            {
+                if (_layeredAbsolute.Add(id)) _mixedLayers.Add(id);
+            }
+            // An absolute wrapper with z-index:auto is a containing block
+            // but does not isolate its positioned children. A popup attached
+            // under it can stack above an unrelated fixed header. Never pull
+            // content through an ancestor's clipping or compositing effects.
+            if (style.Grid?.ZIndex != null || style.Clip || style.Opacity < 1 || FixedContainer(style) ||
+                style.ClipPath != null || style.Mask != null || style.MaskStack != null ||
+                style.Visual?.Isolated == true || box.Flow is not FragmentFlow children) return;
+            foreach (var child in children.Rows)
+            {
+                if (child.Inline != null || Position(_boxes[child.Node].Style) != BoxPosition.Absolute) continue;
+                CollectLayers(child.Node);
+            }
+        }
     }
 
-    private bool InViewportLayers(int owner, int child) => owner == _documentRoot && _layeredAbsolute.Contains(child);
+    private bool InViewportLayers(int child) => _layeredAbsolute.Count != 0 && _layeredAbsolute.Contains(child);
     private int CanvasBackground => _html >= 0 && (!_boxes[_html].Style.Background.IsTransparent || _boxes[_html].Style.Image != null || _boxes[_html].Style.ImageStack != null || _boxes[_html].Style.Backdrop!=null) ? _html : _body;
 
     private bool FixedVisible(int id)
@@ -475,7 +493,7 @@ internal sealed partial class LayoutTree
             }
             else
             {
-                if (InViewportLayers(id, row.Node)) continue;
+                if (InViewportLayers(row.Node)) continue;
                 int h = HitBox(row.Node, p, hits);
                 // A cell extending from an earlier row is above this row's background.
                 if (h >= 0 && !(h == row.Node && _boxes[h].Style.Display == BoxDisplay.Row && result != id && result >= 0)) result = h;
@@ -760,7 +778,7 @@ internal sealed partial class LayoutTree
         }
         if (!s.Invisible)
         {
-            if (s.Shadow.Enabled && s.Shadow.Effect?.Inset != true) PaintShadow(dc, rect, s);
+            if (s.Shadow.Enabled) PaintShadow(dc, rect, s, inset: false);
             bool background = id != CanvasBackground && s.Visual?.ClipText != true;
             var mode = s.Visual?.Background ?? BlendMode.SrcOver;
             bool isolateBackground = background && mode != BlendMode.SrcOver && rect.Intersects(clip) && dc.Depth < 64;
@@ -796,7 +814,7 @@ internal sealed partial class LayoutTree
             }
             if (s.Backdrop != null && background) PaintBackdrop(dc, id, rect, clip);
             if (isolateBackground) { Flush(dc); dc.PopLayer(); }
-            if (s.Shadow.Effect?.Inset == true) PaintShadow(dc, rect, s);
+            if (s.Shadow.Effect != null) PaintShadow(dc, rect, s, inset: true);
             if (s.Flow?.Edges is { } edges && !CollapsedPart(id))
             {
                 if (_dom.Tag(id) != "fieldset" || !PaintFieldsetBorder(dc, id, rect, s, edges))
@@ -833,7 +851,7 @@ internal sealed partial class LayoutTree
                 if (row.Inline is { } paragraph) PaintInline(dc, paragraph, s, left, top, clip);
                 else
                 {
-                    if (InViewportLayers(id, row.Node)) continue;
+                    if (InViewportLayers(row.Node)) continue;
                     var shift = StickyShift(row.Node, flow, x, y);
                     PaintBox(dc, row.Node, left + shift.X, top + shift.Y, clip);
                 }
@@ -982,7 +1000,7 @@ internal sealed partial class LayoutTree
                 ref readonly var span = ref _boxes[part.Node].Style;
                 if (span.Invisible) continue;
                 var bounds = part.Bounds.Offset(x, y);
-                if (span.Shadow.Enabled && span.Shadow.Effect?.Inset != true) PaintShadow(dc, bounds, span);
+                if (span.Shadow.Enabled) PaintShadow(dc, bounds, span, inset: false);
                 bool clipText = span.Visual?.ClipText == true;
                 if (!clipText) Fill(dc, bounds, span.Background);
                 if (!clipText && span.Backdrop != null) PaintBackdrop(dc,part.Node,bounds,bounds);
@@ -996,7 +1014,7 @@ internal sealed partial class LayoutTree
                     Flush(dc);
                     for (int i = inlineStack.Layers.Length - 1; i >= 0; i--) dc.FillRect(bounds, new Paint(inlineStack.Layers[i].BrushFor(bounds)));
                 }
-                if (span.Shadow.Effect?.Inset == true) PaintShadow(dc, bounds, span);
+                if (span.Shadow.Effect != null) PaintShadow(dc, bounds, span, inset: true);
                 outlines |= span.OutlineWidth > 0;
                 decorations |= span.Decoration;
             }

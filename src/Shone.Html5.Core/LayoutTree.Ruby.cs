@@ -13,13 +13,13 @@ internal sealed partial class LayoutTree
         var flow = StartFragments(id);
         var style = _boxes[id].Style with { Align = TextAlign.Start, WhiteSpace = WhiteSpace.NoWrap };
         float x = 0, under = 0;
-        for (int first = NextFormattingItem(id, -1, false); first >= 0;)
+        for (int first = NextFormattingItem(id, -1); first >= 0;)
         {
             ChargeFlow();
             int annotation = first;
             while (annotation >= 0 && !_boxes[annotation].Style.RubyText)
-                annotation = NextFormattingItem(id, annotation, false);
-            int next = annotation < 0 ? -1 : NextFormattingItem(id, annotation, false);
+                annotation = NextFormattingItem(id, annotation);
+            int next = annotation < 0 ? -1 : NextFormattingItem(id, annotation);
             var text = first == annotation ? null :
                 BuildRuns(id, first, annotation, 1_000_000, availableHeight, flow.Rows.Count, style);
             var note = annotation < 0 ? null : BuildRuns(id, annotation, next, 1_000_000, availableHeight,
