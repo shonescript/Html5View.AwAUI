@@ -9,39 +9,25 @@ namespace Shone.Html5;
 /// <summary>Local fixtures and explicitly requested trusted network documents.</summary>
 public sealed partial class ShoneBrowser : Shone.WebViewer
 {
-    private readonly HttpClient _http;
-    private AwAUI.Render.SoftwareRenderBackend? _readback;
-    private readonly CookieContainer _cookies;
-    private CancellationTokenSource? _loading;
+    private readonly BrowserPageHost _pages;
 
-    private static HttpClient CreatePageClient() => new(new HttpClientHandler
+    public ShoneBrowser(bool legacyPage = false) : this(BrowserPageHost.CreatePageClient(), legacyPage) { }
+
+    internal ShoneBrowser(HttpClient http, bool legacyPage = false) : base(hasToolBars: true)
     {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        UseDefaultCredentials = false,
-        AutomaticDecompression = DecompressionMethods.All
-    });
-
-    public ShoneBrowser(bool legacyPage = false) : this(CreatePageClient(), legacyPage) { }
-
-    internal ShoneBrowser(HttpClient http, bool legacyPage = false) : this(http, legacyPage, null) { }
-
-    private ShoneBrowser(HttpClient http, bool legacyPage, CookieContainer? sharedCookies) : base(hasToolBars: true)
-    {
-        _http = http;
-        _cookies = sharedCookies ?? new();
+        _pages = new BrowserPageHost(this, http, new CookieContainer(),
+            (html, address) => ShowExternalPage(html, address, trusted: true), SetNavigationStatus, () => !UsesWebView);
         var allSites = SiteCatalog.AllSites;
         Sites = allSites.Select(site => site.Url).ToArray();
         SiteLabels = allSites.Select(site => $"{site.Category} · {site.Name}").ToArray();
-        AddressSubmitted += LoadAddress;
+        AddressSubmitted += _pages.LoadAddress;
         NavigationRequested += request =>
         {
             if (request.Method == "GET") Navigate(request.Address.AbsoluteUri);
             else SetNavigationStatus("Only GET navigation is enabled in this demo.");
         };
         ConfigurePopups();
-        if (sharedCookies == null) ShowDemo(legacyPage);
-        else Navigate("about:blank");
+        ShowDemo(legacyPage);
     }
 
     partial void ConfigurePopups();
@@ -57,16 +43,68 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
         new Button("docnode") { Id = "docnode-page", OnClick = _ => ShowPage(DocNodeSource, "demo:DocNode") }
     ];
 
-    protected override void OnNavigationStarting()
+    protected override void OnNavigationStarting() => _pages.CancelNavigation();
+
+    protected override void OnUnmount()
+    {
+        _pages.CancelNavigation();
+        base.OnUnmount();
+        _pages.Dispose();
+    }
+
+    internal static Task<string> FetchPageAsync(HttpClient http, Uri address, CancellationToken cancellation) =>
+        BrowserPageHost.FetchPageAsync(http, address, cancellation);
+}
+
+/// <summary>Owns network and platform services for one trusted HTML viewport.</summary>
+internal sealed partial class BrowserPageHost : IDisposable
+{
+    private readonly Shone.Html5Viewer _viewer;
+    private readonly Action<string, string> _showPage;
+    private readonly Action<string>? _status;
+    private readonly Func<bool>? _isCurrent;
+    private bool IsMounted => _viewer.IsMounted;
+    private UIRoot? Root => _viewer.Root;
+    private HtmlDocument? Document => _viewer.Document;
+    private bool IsCurrent => IsMounted && (_isCurrent?.Invoke() ?? true);
+
+    internal BrowserPageHost(Shone.Html5Viewer viewer, HttpClient http, CookieContainer cookies,
+        Action<string, string> showPage, Action<string>? status = null, Func<bool>? isCurrent = null)
+    {
+        _viewer = viewer;
+        _http = http;
+        _cookies = cookies;
+        _showPage = showPage;
+        _status = status;
+        _isCurrent = isCurrent;
+    }
+
+    private void SetNavigationStatus(string message) => _status?.Invoke(message);
+
+    private readonly HttpClient _http;
+    private AwAUI.Render.SoftwareRenderBackend? _readback;
+    private readonly CookieContainer _cookies;
+    private CancellationTokenSource? _loading;
+
+    internal static HttpClient CreatePageClient() => new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        UseDefaultCredentials = false,
+        AutomaticDecompression = DecompressionMethods.All
+    });
+
+    internal void CancelNavigation()
     {
         _loading?.Cancel();
         _loading = null;
     }
 
-    private async void LoadAddress(string address)
+    internal async void LoadAddress(string address)
     {
         var dispatcher = Root?.Host?.Dispatcher;
         if (dispatcher == null || !IsMounted) return;
+        CancelNavigation();
         string referrer = Document?.Address is { } previousAddress
             ? previousAddress.GetLeftPart(UriPartial.Query) : "";
         var loading = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -80,7 +118,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
                 if (!IsMounted || !ReferenceEquals(_loading, loading)) { loading.Dispose(); return; }
                 _loading = null;
                 loading.Dispose();
-                ShowExternalPage(page.Html, page.Address.AbsoluteUri, true);
+                _showPage(page.Html, page.Address.AbsoluteUri);
                 if (Document is { } document) ConfigureExternalDocument(document, page.Address, referrer);
                 SetNavigationStatus("External HTML loaded in InProcessTrusted mode. Scripts and subresources are enabled.");
             });
@@ -99,7 +137,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     }
 
     // The demo host permits only explicit top-level GET requests. Redirects,
-    // total duration and response size are bounded. External HTML stays inert.
+    // total duration and response size are bounded.
     internal static async Task<string> FetchPageAsync(HttpClient http, Uri address, CancellationToken cancellation)
     {
         var page = await FetchPageWithAddressAsync(http, new CookieContainer(), address, cancellation).ConfigureAwait(false);
@@ -162,6 +200,13 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
             catch (CookieException) { }
         };
         document.SetRequestHandler(token => DispatchDocumentRequest(document, token));
+        document.SetSynchronousRequestHandler(token =>
+        {
+            // All transport continuations run independently of the UI dispatcher.
+            var response = FetchHostResponseAsync(document, token, token.Cancellation).GetAwaiter().GetResult();
+            RefreshCookies(document, token);
+            return response;
+        });
         document.FrameRequested += request => DispatchFrameRequest(document, request);
     }
 
@@ -203,7 +248,7 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
     private string VisibleCookies(Uri address) => string.Join("; ",
         _cookies.GetCookies(address).Cast<Cookie>().Where(cookie => !cookie.HttpOnly).Select(cookie => cookie.Name + "=" + cookie.Value));
 
-    private void DispatchDocumentRequest(HtmlDocument document, HtmlHostRequestToken token)
+    internal void DispatchDocumentRequest(HtmlDocument document, HtmlHostRequestToken token)
     {
         var dispatcher = Root?.Host?.Dispatcher;
         if (dispatcher == null || !IsMounted)
@@ -234,12 +279,18 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
             if (!IsMounted) return;
             if (response is not null)
             {
-                if (ShouldSendCookies(token.Request.FetchPolicy, new Uri(token.Request.Target)))
-                    document.Cookie = VisibleCookies(document.Address ?? new Uri(token.Request.Target));
+                RefreshCookies(document, token);
                 document.CompleteHostRequest(token, response);
             }
             else document.FailHostRequest(token, failure?.Message ?? "The host request failed.");
         });
+    }
+
+    private void RefreshCookies(HtmlDocument document, HtmlHostRequestToken token)
+    {
+        var target = new Uri(token.Request.Target);
+        if (ShouldSendCookies(token.Request.FetchPolicy, target))
+            document.Cookie = VisibleCookies(document.Address ?? target);
     }
 
     private async Task<HtmlHostResponse> FetchHostResponseAsync(HtmlDocument document, HtmlHostRequestToken token,
@@ -440,11 +491,10 @@ public sealed partial class ShoneBrowser : Shone.WebViewer
         catch (ArgumentException) { return Encoding.UTF8.GetString(bytes); }
     }
 
-    protected override void OnUnmount()
+    public void Dispose()
     {
-        OnNavigationStarting();
+        CancelNavigation();
         _http.Dispose();
-        base.OnUnmount();
         _readback?.Dispose();
         _readback = null;
     }

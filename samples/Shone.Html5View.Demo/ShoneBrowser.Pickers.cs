@@ -6,7 +6,7 @@ using System.Globalization;
 
 namespace Shone.Html5;
 
-public sealed partial class ShoneBrowser
+internal sealed partial class BrowserPageHost
 {
     private void ConfigureInputPickers(HtmlDocument document, Window owner, IDispatcher dispatcher)
     {
@@ -17,7 +17,7 @@ public sealed partial class ShoneBrowser
         });
 
         bool Current(HtmlInputPickerRequest request) =>
-            !owner.IsClosed && IsMounted && !UsesWebView && ReferenceEquals(Document, document) &&
+            !owner.IsClosed && IsCurrent && ReferenceEquals(Document, document) &&
             document.IsInputPickerCurrent(request);
 
         async Task PickAsync(HtmlInputPickerRequest request)

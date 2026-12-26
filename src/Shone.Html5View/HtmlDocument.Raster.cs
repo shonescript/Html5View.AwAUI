@@ -24,6 +24,13 @@ public sealed partial class HtmlDocument
     private readonly Dictionary<int, Playback> _animatedSources = [];
     private int _animationFrames, _playingImages;
 
+    // Some servers label every resource as HTML or generic binary data.
+    // Only trusted network image consumers may fall back to the bounded
+    // raster decoder's signature checks. SVG still requires its own MIME.
+    private bool AcceptNetworkRaster(ReadOnlySpan<byte> bytes, string? media) =>
+        media == null || _trusted && media is ("" or "text/html" or "text/plain" or "application/octet-stream") ||
+        MatchesMedia(bytes, media);
+
     private static bool MatchesMedia(ReadOnlySpan<byte> bytes,string media) => ImageDecoder.DetectFormat(bytes) switch
     {
         ImageFormat.Png => media=="image/png",

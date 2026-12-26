@@ -303,7 +303,8 @@ public sealed partial class HtmlDocument : IDisposable
                     Activate, StartScriptFetch, NavigateFragment, Back, Forward, () => LocationHash, () => HistoryLength,
                     CancelHostRequest, RequestNavigation, Channels, BrowserEnvironment, MaximumTimers, RequestPicker, _inlineModules,
                     () => _webGlRequested = true, _dom.InlineImportMaps, writeHistory: WriteHistory, traverseHistory: TraverseHistory,
-                    documentWindow: OpenPictureDocument, openWindow: RequestPopup);
+                    documentWindow: OpenPictureDocument, openWindow: RequestPopup, closeWindow: () => CloseRequested?.Invoke());
+                _script.SynchronousRequestsEnabled = _requestHandler != null && _synchronousRequestHandler != null;
                 BindScriptFonts(_script);
                 _script.OnError = (source, error) =>
                 {
@@ -386,6 +387,8 @@ public sealed partial class HtmlDocument : IDisposable
         if (ResourceHintRequested != null)
             QueueHint(change == DomChange.Text ? _dom.Parent(id) : id);
         int owner = change == DomChange.Text ? _dom.Parent(id) : id;
+        if (TitleChanged != null && change != DomChange.Attribute && _dom.Tag(owner) is "title" or "head" or "html")
+            TitleChanged(Title);
         if (_dom.Tag(owner) == "script")
         {
             if (change == DomChange.Attribute && name == "src") ParserScriptSourceChanged(owner);
@@ -732,9 +735,13 @@ public sealed partial class HtmlDocument : IDisposable
         ScriptError = null;
         NavigationRequested = null;
         PopupRequested = null;
+        NamedPopupRequested = null;
+        CloseRequested = null;
+        TitleChanged = null;
         HostRequestCompleted = null;
         HostRequestFailed = null;
         _requestHandler = null;
+        _synchronousRequestHandler = null;
         if (_script != null) _dom.DisclosureChanged -= _script.QueueToggle;
         _script?.Dispose();
         _canvas?.Dispose();

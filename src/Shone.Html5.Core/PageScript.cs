@@ -61,7 +61,8 @@ internal sealed partial class PageScript : IDisposable
         Func<string, string>? environment = null, int timerLimit = PageTasks.Capacity, Func<int, bool>? picker = null,
         bool inlineModules = false, Action? webGlRequested = null, IReadOnlyList<string>? importMaps = null,
         Func<string, bool, bool>? writeHistory = null, Func<int, bool>? traverseHistory = null,
-        Func<int,int,int,bool>? documentWindow = null, Func<string, bool>? openWindow = null)
+        Func<int,int,int,bool>? documentWindow = null, Func<string, string, bool>? openWindow = null,
+        Action? closeWindow = null)
     {
         _tasks = new(timerLimit);
         _modules = new();
@@ -181,7 +182,8 @@ internal sealed partial class PageScript : IDisposable
                 navigate?.Invoke(c.GetString(0)!, c.GetString(1)!, c.GetString(2)!, c[3].AsBoolean());
                 return default;
             });
-            engine.SetFunction<string, bool>("__page_openWindow", url => openWindow?.Invoke(url) == true);
+            engine.SetFunction<string, string, bool>("__page_openWindow", (url, name) => openWindow?.Invoke(url, name) == true);
+            engine.SetFunction("__page_closeWindow", (ref JsCallContext c) => { closeWindow?.Invoke(); return default; });
             BindImages(engine, dom);
             BindTables(engine, dom);
             engine.SetFunction<string, bool>("__page_navigateFragment", fragment => navigateFragment?.Invoke(fragment) == true);
@@ -197,30 +199,15 @@ internal sealed partial class PageScript : IDisposable
             {
                 if (_fetches.Remove((long)generation, out var state)) cancelFetch?.Invoke(state.Token);
             });
-            engine.SetFunction("__page_responseHeaders", (ref JsCallContext c) =>
-            {
-                var pairs = new JsValue[_responseHeaders.Length];
-                for (int i = 0; i < pairs.Length; i++) pairs[i] = c.CreateArray([_responseHeaders[i].Name, _responseHeaders[i].Value]);
-                return c.CreateArray(pairs);
-            });
+            engine.SetFunction("__page_responseHeaders", (ref JsCallContext c) => HeaderPairs(ref c, _responseHeaders));
             engine.SetFunction("__page_beacon", SendBeacon);
+            engine.SetFunction<bool>("__page_syncXhrEnabled", () => SynchronousRequestsEnabled);
+            engine.SetFunction("__page_syncXhr", SendSynchronousXhr);
             engine.SetFunction("__page_fetch", (ref JsCallContext c) =>
             {
                 if (c.ArgumentCount != 10 || !c[4].IsFunction || !c[5].IsFunction)
                     throw c.TypeError("Invalid fetch request.");
-                var pairs = c[3];
-                var countValue = c.GetOwnDataProperty(pairs, "length");
-                if (!countValue.IsNumber || countValue.AsNumber() is < 0 or > 32) throw c.TypeError("Invalid request headers.");
-                var headers = new HtmlHostHeader[(int)countValue.AsNumber()];
-                for (int i = 0; i < headers.Length; i++)
-                {
-                    var pair = c.GetOwnDataProperty(pairs, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    var name = c.GetOwnDataProperty(pair, "0");
-                    var value = c.GetOwnDataProperty(pair, "1");
-                    if (!name.IsString || !value.IsString) throw c.TypeError("Invalid request header pair.");
-                    headers[i] = new HtmlHostHeader(name.AsString(), value.AsString());
-                }
-                return (double)QueueFetchRequest(c.GetString(0)!, c.GetString(1)!, ReadRequestBytes(ref c), headers,
+                return (double)QueueFetchRequest(c.GetString(0)!, c.GetString(1)!, ReadRequestBytes(ref c), ReadRequestHeaders(ref c),
                     new HtmlFetchOptions(c.GetString(6) == "same-origin", c.GetString(7) == "error", c.GetString(8)!, c.GetString(9)!, true),
                     JsFunction.FromValue(engine, c[4]), JsFunction.FromValue(engine, c[5]));
             });

@@ -10,7 +10,16 @@ public sealed partial class ShoneBrowser
     /// <summary>Opt in only for trusted media endpoints whose complete redirect and
     /// streaming policy can be delegated to Media Foundation. Other HTTP assets
     /// use this browser's bounded download and its own redirect policy.</summary>
-    public Func<Uri, bool>? UseNativeMediaStreaming { get; init; }
+    public Func<Uri, bool>? UseNativeMediaStreaming
+    {
+        get => _pages.UseNativeMediaStreaming;
+        init => _pages.UseNativeMediaStreaming = value;
+    }
+}
+
+internal sealed partial class BrowserPageHost
+{
+    internal Func<Uri, bool>? UseNativeMediaStreaming { get; set; }
 
     partial void ConfigureMedia(HtmlDocument document)
     {
@@ -21,7 +30,7 @@ public sealed partial class ShoneBrowser
                 url.Scheme is not ("http" or "https") || url.UserInfo.Length != 0) return null;
             return new BrowserPlayer(session, _http, url, UseNativeMediaStreaming?.Invoke(url) == true,
                 host.Window, action => dispatcher.Post(action),
-                () => (View?.ViewportBounds ?? default, document.Zoom)) { WindowOwner = host.TopLevel };
+                () => (_viewer.View?.ViewportBounds ?? default, document.Zoom)) { WindowOwner = host.TopLevel };
         }, BrowserPlayer.Supports);
     }
 

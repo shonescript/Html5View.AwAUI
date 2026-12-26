@@ -166,7 +166,7 @@ public sealed partial class HtmlDocument
             catch(DecoderFallbackException) { }
             return;
         }
-        if (mime == null || MatchesMedia(response.Body.Span, mime)) FinishBackground(asset.Id, response.BodyBytes, null);
+        if (AcceptNetworkRaster(response.Body.Span, mime)) FinishBackground(asset.Id, response.BodyBytes, null);
     }
 
     private void FinishBackground(int id,byte[]? bytes,string? svg)

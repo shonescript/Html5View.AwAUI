@@ -123,6 +123,18 @@ internal sealed partial class LayoutTree
                 ChargeFlow();
                 int child = n;
                 n = _dom.FlatNext(n);
+                // A float inside a plain inline link participates in the
+                // surrounding float context. Treating it as a placeholder
+                // instead creates a full line before the next sibling float.
+                if (_boxes[child].FloatPath && SingleInlineFloat(child) is > 0 and var nested)
+                {
+                    ref var wrapper = ref _boxes[child];
+                    wrapper.Owner = id;
+                    wrapper.Slot = flow.Rows.Count;
+                    wrapper.Local = Rect.Empty;
+                    wrapper.Inline = true;
+                    child = nested;
+                }
                 ref var b = ref _boxes[child];
                 ref readonly var s = ref b.Style;
                 if (s.Display == BoxDisplay.None) continue;
@@ -156,7 +168,8 @@ internal sealed partial class LayoutTree
                 }
                 if (s.Display < BoxDisplay.Block)
                 {
-                    while (n >= 0 && (_boxes[n].Style.Display == BoxDisplay.None || _boxes[n].Style.Display < BoxDisplay.Block))
+                    while (n >= 0 && _boxes[n].Style.Display < BoxDisplay.Block &&
+                        (!_boxes[n].FloatPath || SingleInlineFloat(n) < 0))
                         n = _dom.FlatNext(n);
                     int before = flow.Rows.Count;
                     InlineAroundFloats(id, child, n, flow, floats, ref y, height, columns, n < 0 ? generated : (byte)(generated & 1));
@@ -243,6 +256,31 @@ internal sealed partial class LayoutTree
             if (inherited == null && floats.Reusable) _floatScratch = floats;
         }
         finally { _flowDepth--; }
+    }
+
+    private int SingleInlineFloat(int id)
+    {
+        ref readonly var wrapper = ref _boxes[id];
+        ref readonly var s = ref wrapper.Style;
+        if (s.Display != BoxDisplay.Inline || wrapper.GeneratedText != 0 || PositionedContainer(s) ||
+            s.Clip || s.ClipPath != null || s.Mask != null || s.MaskStack != null || s.Invisible ||
+            s.Visual?.Isolated == true || s.Visual?.Mix is not (null or AwAUI.Graphics.BlendMode.SrcOver) ||
+            s.Opacity < 1 || !s.Background.IsTransparent || s.Backdrop != null || s.Image != null ||
+            s.ImageStack != null || s.PaddingLeft != 0 || s.PaddingRight != 0 || s.PaddingTop != 0 ||
+            s.PaddingBottom != 0 || s.MarginLeft != 0 || s.MarginRight != 0 || s.OutlineWidth > 0 ||
+            s.Shadow.Enabled || _generatedBoxes.Count != 0 &&
+                (_generatedBoxes.ContainsKey((id, true)) || _generatedBoxes.ContainsKey((id, false)))) return -1;
+        int found = -1;
+        for (int child = _dom.FlatFirst(id); child >= 0; child = _dom.FlatNext(child))
+        {
+            ChargeFlow();
+            ref readonly var style = ref _boxes[child].Style;
+            if (style.Display == BoxDisplay.None ||
+                _dom.Tag(child) == "#text" && OnlyCollapsible(_dom.TextContent(child), s.WhiteSpace)) continue;
+            if (found >= 0 || !Floating(style)) return -1;
+            found = child;
+        }
+        return found;
     }
 
     private int LastInFlowBlock(FragmentFlow flow)

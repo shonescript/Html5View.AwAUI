@@ -1,7 +1,7 @@
 namespace Shone.Html5;
 
 internal readonly record struct HtmlFetchOptions(bool SameOrigin, bool RejectRedirects, string ReferrerPolicy,
-    string Credentials = "omit", bool CorsMode = false, Uri? ReferrerSource = null);
+    string Credentials = "omit", bool CorsMode = false, Uri? ReferrerSource = null, bool Synchronous = false);
 
 /// <summary>Requested policy for a script fetch. The host authorizes every hop, applies CORS,
 /// owns transport, and decides how an explicitly requested credentials mode is fulfilled.</summary>
@@ -103,6 +103,7 @@ public sealed class HtmlHostRequestToken
 
     public HtmlHostRequest Request { get; }
     public CancellationToken Cancellation { get; }
+    internal void CancelAfter(TimeSpan delay) => _cancellation.CancelAfter(delay);
     internal Action<HtmlHostResponse?, Exception?>? Completion { get; private set; }
     internal void DiscardCompletion() => Completion = null;
     internal void Deliver(HtmlHostResponse? response, Exception? error)

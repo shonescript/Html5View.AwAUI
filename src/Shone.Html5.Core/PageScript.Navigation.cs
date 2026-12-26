@@ -236,9 +236,10 @@ internal sealed partial class PageScript
               }
               // Host windows are isolated browsing contexts. Do not expose a
               // window proxy or allow a script to open a chain of popups.
-              if(url&&trustedActivation&&host.openWindow(url))trustedActivation=false;
+              if(url&&trustedActivation&&host.openWindow(url,context==='_blank'?'':target))trustedActivation=false;
               return null;
-            }
+            },
+            close(){host.closeWindow()}
           });
         """;
 }

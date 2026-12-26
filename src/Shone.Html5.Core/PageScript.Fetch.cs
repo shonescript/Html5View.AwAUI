@@ -12,6 +12,55 @@ internal sealed partial class PageScript
     private readonly Func<HtmlHostRequestToken, bool>? _cancelFetch;
     private HtmlHostHeader[] _responseHeaders = [];
     private int _pendingBeaconBytes;
+    internal bool SynchronousRequestsEnabled { get; set; }
+
+    private static JsValue HeaderPairs(ref JsCallContext c, HtmlHostHeader[] headers)
+    {
+        var pairs = new JsValue[headers.Length];
+        for (int i = 0; i < pairs.Length; i++) pairs[i] = c.CreateArray([headers[i].Name, headers[i].Value]);
+        return c.CreateArray(pairs);
+    }
+
+    private static HtmlHostHeader[] ReadRequestHeaders(ref JsCallContext c)
+    {
+        var pairs = c[3];
+        var countValue = c.GetOwnDataProperty(pairs, "length");
+        if (!countValue.IsNumber || countValue.AsNumber() is < 0 or > 32) throw c.TypeError("Invalid request headers.");
+        var headers = new HtmlHostHeader[(int)countValue.AsNumber()];
+        for (int i = 0; i < headers.Length; i++)
+        {
+            var pair = c.GetOwnDataProperty(pairs, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var name = c.GetOwnDataProperty(pair, "0");
+            var value = c.GetOwnDataProperty(pair, "1");
+            if (!name.IsString || !value.IsString) throw c.TypeError("Invalid request header pair.");
+            headers[i] = new HtmlHostHeader(name.AsString(), value.AsString());
+        }
+        return headers;
+    }
+
+    private static bool IsCorsResponse(HtmlHostRequest request, HtmlHostResponse response) =>
+        request.FetchPolicy is { } policy &&
+        (new Uri(request.Target).GetLeftPart(UriPartial.Authority) != policy.Origin ||
+         response.FinalUrl is { } final && final.GetLeftPart(UriPartial.Authority) != policy.Origin);
+
+    // Return the reply to the active JavaScript call. Invoking the engine or
+    // draining pending tasks here would allow unrelated scripts to run inside send().
+    private JsValue SendSynchronousXhr(ref JsCallContext c)
+    {
+        if (!SynchronousRequestsEnabled || _startFetch == null || c.ArgumentCount != 5)
+            throw c.TypeError("Synchronous XHR is disabled.");
+        var options = new HtmlFetchOptions(false, false, "", c.GetString(4)!, CorsMode: true, Synchronous: true);
+        HtmlHostResponse? reply = null;
+        var token = _startFetch(c.GetString(0)!, c.GetString(1)!, ReadRequestBytes(ref c), ReadRequestHeaders(ref c),
+            options, (response, _) => reply = response);
+        if (reply == null || token == null) throw c.TypeError("Synchronous XHR failed.");
+        var request = token.Request;
+        var body = request.Method == "HEAD" || reply.StatusCode is 204 or 205 or 304 ? default : reply.Body;
+        if (body.Length > 2_000_000) throw c.TypeError("Body limit exceeded.");
+        var headers = ExposedHeaders(reply.Headers, IsCorsResponse(request, reply));
+        return c.CreateArray([reply.StatusCode, reply.StatusText, reply.FinalUrl?.AbsoluteUri ?? request.Target,
+            HeaderPairs(ref c, headers), body.Length, Convert.ToBase64String(body.Span)]);
+    }
 
     // Beacons share the host's request queue, permission checks and cancellation
     // on detach. The caller only learns whether the request was queued.
@@ -134,9 +183,7 @@ internal sealed partial class PageScript
                         _responseBytes = response!.Body;
                         var request = state.Token.Request;
                         var address = response.FinalUrl?.AbsoluteUri ?? request.Target;
-                        bool cors = request.FetchPolicy is { } policy &&
-                            (new Uri(request.Target).GetLeftPart(UriPartial.Authority) != policy.Origin ||
-                             response.FinalUrl is { } final && final.GetLeftPart(UriPartial.Authority) != policy.Origin);
+                        bool cors = IsCorsResponse(request, response);
                         _responseHeaders = ExposedHeaders(response.Headers, cors);
                         engine.Invoke(state.Resolve, [response.StatusCode, _responseBytes.Length, address, address != request.Target,
                             response.StatusText, cors]);
@@ -566,11 +613,13 @@ internal sealed partial class PageScript
             get responseType(){return this._responseType}
             set responseType(value){
               if(this.readyState>=3)throw new DOMException('Response already loading','InvalidStateError');
+              if(this._sync)throw new DOMException('Synchronous XHR requires text','InvalidAccessError');
               value=semanticString(value);
               if(['','text','json','arraybuffer','blob'].includes(value))this._responseType=value;
             }
             get timeout(){return this._timeout??0}
             set timeout(value){
+              if(this._sync)throw new DOMException('Synchronous XHR cannot set timeout','InvalidAccessError');
               // XHR uses Web IDL unsigned long (including modulo conversion and NaN → 0).
               this._timeout=(+value)>>>0;
               if(this._sent)this._armTimeout();
@@ -603,14 +652,15 @@ internal sealed partial class PageScript
             }
             _active(c){return this._controller===c&&this._sent}
             open(method,url,async=true){
-              if(!async)throw new TypeError('Synchronous XHR is unsupported');
+              if(!async&&!host.syncXhrEnabled())throw new TypeError('Synchronous XHR is unsupported');
+              if(!async&&(this.timeout||this.responseType))throw new DOMException('Invalid synchronous XHR options','InvalidAccessError');
               if(arguments.length<2)throw new TypeError('Expected method and URL');
               method=requestMethod(method);
               const target=requestUrl(semanticString(url));
               host.clearInternalTask(this._timer|0);
               if(this._sent)this._controller.abort();
               this._controller=null;this._sent=false;this._clearResponse();
-              this._headers=new Headers();this._method=method;this._url=target;
+              this._headers=new Headers();this._method=method;this._url=target;this._sync=!async;
               if(this.readyState!==1)this._change(1);
             }
             _unsent(){
@@ -628,6 +678,25 @@ internal sealed partial class PageScript
               this._unsent();
               const c=this._controller=new AbortController();
               if(this._method==='GET'||this._method==='HEAD')body=null;
+              if(this._sync){
+                const request=new Request(this._url,{method:this._method,body,headers:this._headers,
+                  credentials:this._withCredentials?'include':'same-origin'});
+                const data=bodyContent(request,true);
+                this._sent=true;
+                let response;
+                try{
+                  const [status,statusText,url,headers,size,base64]=host.syncXhr(request.method,request.url.split('#')[0],
+                    data?binaryChunks(data):[],requestHeaders(request.headers),request.credentials);
+                  response=new Response(size?{size,base64}:null,{status,statusText,headers},networkResponse);
+                  responseStates.get(response).url=url;
+                  frozenHeaders.add(response.headers);
+                }catch{
+                  this._sent=false;this._state=4;this._clearResponse();
+                  throw new DOMException('Synchronous request failed','NetworkError');
+                }
+                this._receive(c,response);
+                return;
+              }
               this._started=host.now();this._armTimeout();this._sent=true;
               this.dispatchEvent(new ProgressEvent('loadstart'));
               if(!this._active(c))return;
@@ -640,7 +709,7 @@ internal sealed partial class PageScript
               if(!this._active(c))return;
               this._status=response.status;this._statusText=response.statusText;this._responseURL=response.url;
               this._responseHeaders=response.headers;
-              this._change(2);
+              if(!this._sync)this._change(2);
               if(!this._active(c))return;
               const size=bodyState(response).size;
               const progress={lengthComputable:true,loaded:size,total:size};
@@ -653,7 +722,7 @@ internal sealed partial class PageScript
                   try{this._value=JSON.parse(text)}catch{this._value=null}
                 }else this._text=text;
               }
-              if(size){
+              if(size&&!this._sync){
                 this._change(3);
                 if(!this._active(c))return;
                 this.dispatchEvent(new ProgressEvent('progress',progress));

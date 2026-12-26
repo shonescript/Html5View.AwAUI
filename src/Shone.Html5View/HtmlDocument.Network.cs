@@ -35,6 +35,7 @@ public sealed partial class HtmlDocument
     }
     private readonly Queue<(HtmlHostRequestToken Token, HtmlHostResponse? Response, Exception? Error)> _hostCompletions = [];
     private Action<HtmlHostRequestToken>? _requestHandler;
+    private Func<HtmlHostRequestToken, HtmlHostResponse>? _synchronousRequestHandler;
     // Trusted pages permit cross-origin fetch/XHR by default.  The transport
     // host still enforces CORS and may opt this document into a same-origin-only
     // mode before layout.
@@ -53,6 +54,15 @@ public sealed partial class HtmlDocument
         Check();
         if (Initialized) throw new InvalidOperationException("Configure request handling before first layout.");
         _requestHandler = handler ?? throw new ArgumentNullException(nameof(handler));
+    }
+
+    // Legacy XHR blocks its caller. Opt in only when the host transport honors
+    // cancellation and can finish without dispatching work to the owner thread.
+    internal void SetSynchronousRequestHandler(Func<HtmlHostRequestToken, HtmlHostResponse> handler)
+    {
+        Check();
+        if (Initialized) throw new InvalidOperationException("Configure request handling before first layout.");
+        _synchronousRequestHandler = handler ?? throw new ArgumentNullException(nameof(handler));
     }
 
     /// <summary>Restricts script fetch and XHR targets to the document origin.
@@ -82,7 +92,7 @@ public sealed partial class HtmlDocument
 
     private HtmlHostRequestToken StartHostRequest(string method, string target,
         IEnumerable<HtmlHostHeader>? headers, ReadOnlyMemory<byte> body,
-        Action<HtmlHostResponse?, Exception?>? completion, HtmlFetchPolicy? fetchPolicy = null)
+        Action<HtmlHostResponse?, Exception?>? completion, HtmlFetchPolicy? fetchPolicy = null, bool synchronous = false)
     {
         Check();
         var handler = _requestHandler ?? throw new InvalidOperationException("No request handler was explicitly configured.");
@@ -106,7 +116,23 @@ public sealed partial class HtmlDocument
             target, copiedHeaders, body.ToArray(), fetchPolicy);
         var token = new HtmlHostRequestToken(request, completion);
         _hostRequests.Add(request.Generation, token);
-        try { handler(token); }
+        try
+        {
+            if (synchronous)
+            {
+                var send = _synchronousRequestHandler ?? throw new InvalidOperationException("Synchronous XHR is disabled.");
+                token.CancelAfter(TimeSpan.FromSeconds(2));
+                var response = send(token);
+                token.Cancellation.ThrowIfCancellationRequested();
+                if (_hostRequests.GetValueOrDefault(request.Generation) != token)
+                    throw new OperationCanceledException("Retired synchronous request.");
+                if (ResponsePolicyError(token, response) is { } reason) throw new IOException(reason);
+                _hostRequests.Remove(request.Generation);
+                token.Finish(cancel: false);
+                token.Deliver(response, null);
+            }
+            else handler(token);
+        }
         catch
         {
             if (_hostRequests.Remove(request.Generation)) token.Finish(cancel: true);
@@ -132,6 +158,22 @@ public sealed partial class HtmlDocument
         return true;
     }
 
+    private string? ResponsePolicyError(HtmlHostRequestToken token, HtmlHostResponse response)
+    {
+        if (token.Request.FetchPolicy is { } policy)
+        {
+            if (response.Body.Length > HtmlHostResponse.MaxResourceBytes - _receivedResourceBytes)
+                return "Page resource byte budget exceeded.";
+            _receivedResourceBytes += response.Body.Length;
+            if (policy.RejectRedirects && (response.StatusCode is 301 or 302 or 303 or 307 or 308 ||
+                response.FinalUrl != null && response.FinalUrl.AbsoluteUri != token.Request.Target))
+                return "Redirect denied by fetch policy.";
+            if (policy.SameOrigin && response.FinalUrl is { } final && final.GetLeftPart(UriPartial.Authority) != policy.Origin)
+                return "Cross-origin redirect denied by fetch policy.";
+        }
+        return null;
+    }
+
     /// <summary>Completes a live request once, on the document owner thread. False means stale or consumed.</summary>
     public bool CompleteHostRequest(HtmlHostRequestToken token, HtmlHostResponse response)
     {
@@ -141,17 +183,7 @@ public sealed partial class HtmlDocument
         ArgumentNullException.ThrowIfNull(response);
         long generation = token.Request.Generation;
         if (_hostRequests.GetValueOrDefault(generation) != token) return false;
-        if (token.Request.FetchPolicy is { } policy)
-        {
-            if (response.Body.Length > HtmlHostResponse.MaxResourceBytes - _receivedResourceBytes)
-                return FailHostRequest(token, "Page resource byte budget exceeded.");
-            _receivedResourceBytes += response.Body.Length;
-            if (policy.RejectRedirects && (response.StatusCode is 301 or 302 or 303 or 307 or 308 ||
-                response.FinalUrl != null && response.FinalUrl.AbsoluteUri != token.Request.Target))
-                return FailHostRequest(token, "Redirect denied by fetch policy.");
-            if (policy.SameOrigin && response.FinalUrl is { } final && final.GetLeftPart(UriPartial.Authority) != policy.Origin)
-                return FailHostRequest(token, "Cross-origin redirect denied by fetch policy.");
-        }
+        if (ResponsePolicyError(token, response) is { } reason) return FailHostRequest(token, reason);
         if (token.Completion != null && _hostCompletions.Count >= NetworkMaxPending)
             throw new InvalidOperationException("Host completion queue budget exceeded.");
         _hostRequests.Remove(generation);
@@ -215,7 +247,7 @@ public sealed partial class HtmlDocument
             options.ReferrerPolicy.Length == 0 ? DocumentReferrerPolicy() : options.ReferrerPolicy);
         var policy = new HtmlFetchPolicy(origin, referrer, options.SameOrigin, options.RejectRedirects,
             options.Credentials, options.CorsMode);
-        return StartHostRequest(method, address.AbsoluteUri, headers, body, completion, policy);
+        return StartHostRequest(method, address.AbsoluteUri, headers, body, completion, policy, options.Synchronous);
     }
 
     private string DocumentReferrerPolicy()

@@ -6,11 +6,11 @@ using AwAUI.UI;
 
 namespace Shone.Html5;
 
-public sealed partial class ShoneBrowser
+internal sealed partial class BrowserPageHost
 {
     private void ConfigureDisplayDevices(HtmlDocument document, Window owner, IDispatcher dispatcher)
     {
-        bool Current() => !owner.IsClosed && IsMounted && !UsesWebView && ReferenceEquals(document, Document);
+        bool Current() => !owner.IsClosed && IsCurrent && ReferenceEquals(document, Document);
         bool monitors = owner.Screens != null;
         document.SetDisplayDeviceHandlers(
             pickColor: OperatingSystem.IsWindows() ? token => Show<string>(true, token) : null,

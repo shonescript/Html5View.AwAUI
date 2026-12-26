@@ -24,6 +24,7 @@ public class Html5Viewer : Component
     public Html5View? View { get; private set; }
     public event Action<HtmlNavigationRequest>? NavigationRequested;
     public event Action<Uri>? PopupRequested;
+    internal event Action<Uri, string>? NamedPopupRequested;
 
     /// <summary>Loads application-supplied trusted HTML and enables its Jaunt scripts.</summary>
     public void LoadHtml(string html, bool trusted = true)
@@ -44,9 +45,13 @@ public class Html5Viewer : Component
     }
 
     /// <summary>Raises a popup request for a trusted host policy to handle.</summary>
-    public void RequestPopup(Uri address)
+    public void RequestPopup(Uri address) => RequestPopup(address, "");
+
+    /// <summary>Requests a custom-engine popup with an initial window caption.</summary>
+    public void RequestPopup(Uri address, string title)
     {
         ArgumentNullException.ThrowIfNull(address);
+        NamedPopupRequested?.Invoke(address, title);
         PopupRequested?.Invoke(address);
     }
 
@@ -68,7 +73,7 @@ public class Html5Viewer : Component
         if (View != null) View = null;
         _document?.Dispose();
         _document = document;
-        document.PopupRequested += RequestPopup;
+        document.NamedPopupRequested += RequestPopup;
         OnDocumentReplaced(document);
         if (IsMounted) Invalidate();
     }

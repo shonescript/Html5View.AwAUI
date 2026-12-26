@@ -362,7 +362,7 @@ public sealed partial class HtmlDocument
                     try { svg = new System.Text.UTF8Encoding(false, true).GetString(response.Body.Span); }
                     catch (System.Text.DecoderFallbackException) { }
             }
-            else if (mime == null || MatchesMedia(response.Body.Span, mime)) bytes = response.BodyBytes;
+            else if (AcceptNetworkRaster(response.Body.Span, mime)) bytes = response.BodyBytes;
         }
         FinishImage(id, bytes, svg);
         SendQueuedImageRequests();
