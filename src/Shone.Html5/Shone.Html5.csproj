@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <JauntProject>$(MSBuildThisFileDirectory)../../external/Jaunt.X/src/Jaunt/Jaunt.csproj</JauntProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(JauntProject)" />
+    <PackageReference Include="AwAUI.Text" Version="$(AwAUIVersion)" />
+    <InternalsVisibleTo Include="Shone.Html5View" />
+    <InternalsVisibleTo Include="Shone.Html5.Checks" />
+    <InternalsVisibleTo Include="Shone.Html5View.Tests" />
+    <InternalsVisibleTo Include="Shone.Html5View.AwAUI.Tests" />
+    <InternalsVisibleTo Include="Shone.DemoBrowser" />
+    <InternalsVisibleTo Include="Shone.Html5View.SiteCompare" />
+    <InternalsVisibleTo Include="Shone.Html5.GpuProbe" />
+  </ItemGroup>
+  <Target Name="RequireJauntSubmodule" BeforeTargets="PrepareForBuild;CollectPackageReferences">
+    <Error Condition="!Exists('$(JauntProject)')" Text="Jaunt.X is required. From the repository root run: git submodule update --init --recursive" />
+  </Target>
+</Project>

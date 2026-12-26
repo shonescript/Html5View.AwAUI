@@ -4,12 +4,12 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../tests/Shared/G2Fixture.cs" Link="G2Fixture.cs" />
-    <Compile Include="../../samples/Shone.Html5View.Demo/G3DemoPage.cs" Link="G3DemoPage.cs" />
+    <Compile Include="../../samples/Shone.DemoBrowser/G3DemoPage.cs" Link="G3DemoPage.cs" />
     <Compile Include="../../tests/Shared/G3*.cs" />
     <Compile Include="../../tests/Shared/G4*.cs" />
     <Compile Include="../Shared/StaticPageRenderer.cs" Link="StaticPageRenderer.cs" />
     <Compile Include="../Shone.Html5View.SiteCompare/LiveHost.cs" Link="LiveHost.cs" />
-    <Compile Include="../../samples/Shone.Html5View.Demo/PackageAssetRetry.cs" Link="PackageAssetRetry.cs" />
+    <Compile Include="../../src/Shone.WebBrowser/PackageAssetRetry.cs" Link="PackageAssetRetry.cs" />
     <Compile Include="../Shone.Html5View.SiteCompare/PageProfile.cs" Link="PageProfile.cs" />
     <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
     <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />

@@ -1,5 +1,3 @@
-using AwAUI;
-using AwAUI.Platform;
 using AwAUI.UI;
 using Shone.Html5;
 
@@ -24,7 +22,7 @@ public class Html5Viewer : Component
     public Html5View? View { get; private set; }
     public event Action<HtmlNavigationRequest>? NavigationRequested;
     public event Action<Uri>? PopupRequested;
-    internal event Action<Uri, string>? NamedPopupRequested;
+    public event Action<Uri, string>? NamedPopupRequested;
 
     /// <summary>Loads application-supplied trusted HTML and enables its Jaunt scripts.</summary>
     public void LoadHtml(string html, bool trusted = true)

@@ -24,7 +24,7 @@ internal static class BrowserShellChecks
         using var backend = new SoftwareRenderBackend();
         using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher);
         using var handler = new DelayedHandler();
-        var viewer = new ShoneBrowser(new HttpClient(handler));
+        var viewer = new WebBrowser(new HttpClient(handler));
         window.Show();
         host.Mount(viewer);
         platform.RunFrame();
@@ -157,7 +157,7 @@ internal static class BrowserShellChecks
         using var backend = new SoftwareRenderBackend();
         using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher);
         using var handler = new DelayedHandler();
-        var viewer = new ShoneBrowser(new HttpClient(handler));
+        var viewer = new WebBrowser(new HttpClient(handler));
         window.Show();
         host.Mount(viewer);
         platform.RunFrame();
@@ -228,7 +228,7 @@ internal static class BrowserShellChecks
             }
             using var handler = new DelayedHandler();
             using var latestHandler = new DelayedHandler();
-            var viewer = new ShoneBrowser(new HttpClient(handler));
+            var viewer = new WebBrowser(new HttpClient(handler));
             window.Show();
             host.Mount(viewer);
             platform.RunFrame();
@@ -277,7 +277,7 @@ internal static class BrowserShellChecks
             backend = new HeadlessWebViewBackend { DeferInitialization = true };
             WebViewRegistry.RegisterDefault(backend);
             host.Root.Unmount();
-            viewer = new ShoneBrowser(new HttpClient(latestHandler));
+            viewer = new WebBrowser(new HttpClient(latestHandler));
             host.Mount(viewer);
             platform.RunFrame();
             viewer.SwitchRenderingEngine();
@@ -351,7 +351,7 @@ internal static class BrowserShellChecks
             using var failedRenderBackend = new SoftwareRenderBackend();
             using var failedHost = new UIHost(failedWindow, failedRenderBackend, new TestTextEngine(), failedPlatform.Dispatcher);
             using var failedHandler = new DelayedHandler();
-            var failedViewer = new ShoneBrowser(new HttpClient(failedHandler));
+            var failedViewer = new WebBrowser(new HttpClient(failedHandler));
             failedWindow.Show();
             failedHost.Mount(failedViewer);
             failedPlatform.RunFrame();
@@ -403,24 +403,24 @@ internal static class BrowserShellChecks
         using var handler = new FixtureHandler();
         using var http = new HttpClient(handler);
         var address = new Uri("https://example.invalid/");
-        Check(ShoneBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult() == "<p>fixture</p>", "bounded HTTP response");
+        Check(WebBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult() == "<p>fixture</p>", "bounded HTTP response");
         handler.Mode = "redirect";
-        Check(ShoneBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult() == "<p>fixture</p>", "relative redirect");
+        Check(WebBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult() == "<p>fixture</p>", "relative redirect");
         handler.Mode = "forbidden";
-        Check(ShoneBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult() == "<p>403</p>",
+        Check(WebBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult() == "<p>403</p>",
             "HTTP error pages keep their document body");
         foreach (string mode in new[] { "unsafe", "loop", "large", "failure" })
         {
             handler.Mode = mode;
             bool rejected = false;
-            try { ShoneBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult(); }
+            try { WebBrowser.FetchPageAsync(http, address, CancellationToken.None).GetAwaiter().GetResult(); }
             catch (Exception error) when (error is InvalidOperationException or HttpRequestException) { rejected = true; }
             Check(rejected, "reject response " + mode);
         }
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         bool cancelled = false;
-        try { ShoneBrowser.FetchPageAsync(http, address, cancellation.Token).GetAwaiter().GetResult(); }
+        try { WebBrowser.FetchPageAsync(http, address, cancellation.Token).GetAwaiter().GetResult(); }
         catch (OperationCanceledException) { cancelled = true; }
         Check(cancelled, "cancelled request");
     }

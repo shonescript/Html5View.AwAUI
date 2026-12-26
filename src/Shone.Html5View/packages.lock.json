@@ -27,6 +27,15 @@
         "resolved": "11.0.0",
         "contentHash": "gK2aq4XvChj5kvozpPHrkfKkr7zc5Z4xoTrJb4GPZzDEPMlCk0TX632bwY3LsWcX2UVcVRQBBGzsBGC2lq6YhA=="
       },
+      "SharpH26X": {
+        "type": "Direct",
+        "requested": "[0.5.0, )",
+        "resolved": "0.5.0",
+        "contentHash": "A+XBMyQlgM84r2tpWsHpYJ08V+egZ1ftbEtmQUxQ3j98K+cNcVH1LnB2uwc8rOOGbqW/hyyNZFrQs5wBRUeanw==",
+        "dependencies": {
+          "SharpMP4Common": "0.5.0"
+        }
+      },
       "Acornima": {
         "type": "Transitive",
         "resolved": "1.9.1",
@@ -117,13 +126,18 @@
         "resolved": "0.3.24",
         "contentHash": "1o9XDhMkjlGk+lNFZ19oCxZkmDW0KKtiEu4/WYL+8+1EEHsmcDYWq72e42VF12cJUVaCs1fGE8Cx5zrQ454J+w=="
       },
+      "SharpMP4Common": {
+        "type": "Transitive",
+        "resolved": "0.5.0",
+        "contentHash": "XOHu5sgv/JvJ6UYiE8NuKImIDjo8xw51dsVCWCcnFYyTnVSIJSIES37HRHRzESFI+TMzah7HdUhfZuO1rDTV4A=="
+      },
       "jaunt": {
         "type": "Project",
         "dependencies": {
           "Acornima": "[1.9.1, )"
         }
       },
-      "shone.html5.core": {
+      "shone.html5": {
         "type": "Project",
         "dependencies": {
           "AwAUI.Text": "[0.3.24, )",

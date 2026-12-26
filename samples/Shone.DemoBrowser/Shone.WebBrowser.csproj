@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Shone.Html5View/Shone.Html5View.csproj" />
+    <ProjectReference Include="..\..\src\Shone.Html5View.Win\Shone.WebViewer.csproj" />
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="$(AwAUIVersion)" />
+    <PackageReference Include="AwAUI.Media.Win32" Version="$(AwAUIVersion)" />
+    <PackageReference Include="SharpH26X" Version="0.5.0" />
+    <None Update="SharpH26X.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

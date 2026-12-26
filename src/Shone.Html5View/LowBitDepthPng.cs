@@ -2,21 +2,20 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using AwAUI;
 using AwAUI.Graphics;
-using AwAUI.Imaging;
 
 namespace Shone.Html5;
 
 // AwAUI's PNG decoder accepts 8/16-bit samples only. Indexed and grayscale PNGs may use
 // 1, 2 or 4 bits per sample; expand those bounded inputs here before still decoding with
 // the shared codec for every other PNG.
-internal static class LowBitDepthPng
+public static class LowBitDepthPng
 {
     private const int MaxRawBytes = 64 * 1024 * 1024;
 
-    internal static bool IsLowBit(ReadOnlySpan<byte> png) =>
+    public static bool IsLowBit(ReadOnlySpan<byte> png) =>
         png.Length >= 33 && png[24] is 1 or 2 or 4 && png[25] is 0 or 3;
 
-    internal static Bitmap? Decode(byte[] png, int width, int height, long maxPixels)
+    public static Bitmap? Decode(byte[] png, int width, int height, long maxPixels)
     {
         int bitDepth = png[24], colorType = png[25];
         if (colorType is not (0 or 3) || png[28] != 0 || (long)width * height > maxPixels) return null;

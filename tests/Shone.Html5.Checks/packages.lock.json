@@ -129,6 +129,29 @@
           "AwAUI.Platform": "0.3.24"
         }
       },
+      "AwAUI.Media": {
+        "type": "Transitive",
+        "resolved": "0.3.24",
+        "contentHash": "Hi+EUbnHAtWj6sNKx3N0zmTjRgAJ0yAjmnuj44RGPgdJbYZR1x2GDxq/dXVXQLJHT7mkvXQTxSrGaNvZurUkPA==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.3.24",
+          "AwAUI.Graphics": "0.3.24",
+          "AwAUI.Platform": "0.3.24",
+          "AwAUI.UI": "0.3.24"
+        }
+      },
+      "AwAUI.Media.Win32": {
+        "type": "Transitive",
+        "resolved": "0.3.24",
+        "contentHash": "lFkrBcQ7+O34fmzOky6ROK5u51+Bdjg8QTAr/oWLnGirEPC28nVgQPliuLksjrJyXgodCh+NAvNc9E76gDhBkA==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.3.24",
+          "AwAUI.Graphics": "0.3.24",
+          "AwAUI.Media": "0.3.24",
+          "AwAUI.Platform": "0.3.24",
+          "AwAUI.Win32": "0.3.24"
+        }
+      },
       "AwAUI.Platform": {
         "type": "Transitive",
         "resolved": "0.3.24",
@@ -296,69 +319,18 @@
           "AwAUI.Unicode": "0.3.24"
         }
       },
-      "Sdcb.SimdCodecs.Abstractions": {
+      "SharpH26X": {
         "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "rktFNCAQOIbuPgVG4uPMYu8GUwqpTedW16/4R5+JAyeAomiGi3Z29lNGE5gIcHahpZmQPrcMfFEapIZDAEIuJg=="
-      },
-      "Sdcb.SimdCodecs.Color.Icc": {
-        "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "lkPLsZb+V0/yAM/FT4YVSID1U7YDHvIhPU0Z30XoTrXoTMtoteokiTLbjhLkohro+RjYMMqYjcEKnON79r6dpA==",
+        "resolved": "0.5.0",
+        "contentHash": "A+XBMyQlgM84r2tpWsHpYJ08V+egZ1ftbEtmQUxQ3j98K+cNcVH1LnB2uwc8rOOGbqW/hyyNZFrQs5wBRUeanw==",
         "dependencies": {
-          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
+          "SharpMP4Common": "0.5.0"
         }
       },
-      "Sdcb.SimdCodecs.Jpeg": {
+      "SharpMP4Common": {
         "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "UH+sRtcSQpOvWBRpLtfp/+YjWoD9dPVWTPTZagCXbQcd2mPaJKH2g9xGhgRiy4ppOhMo+JaEtA2QnqP4fJcLrw==",
-        "dependencies": {
-          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
-        }
-      },
-      "Sdcb.SimdCodecs.Jpeg2000": {
-        "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "OonSYNAulmWefjhbaSSP3o8QXQLEojY2DftxhiqjpatQGZ4Wojga9f9qGzLtEz23sFnf32tSXAJi4fqVkZmetg==",
-        "dependencies": {
-          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
-        }
-      },
-      "Sdcb.SimdCodecs.Png": {
-        "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "6oBzap56CNhEIPYBTolpwHNGyL5MH4Q5TZSJEv4UA/B7zTZynfUJV14cj7efVzHYouMRe4+mw92ucU6pCeKnHg==",
-        "dependencies": {
-          "Sdcb.SimdCodecs.Abstractions": "2.1.0",
-          "Sdcb.SimdCodecs.Color.Icc": "2.1.0"
-        }
-      },
-      "Sdcb.SimdCodecs.Pnm": {
-        "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "Wxc2WXEKxNV0F+XR+etpAnFB5mKmljBdzs2uSpUF4SCQ4NK2NyvfKv1ndXDMBUQaAzNTmjxkuBgpyTY/JdXRvQ==",
-        "dependencies": {
-          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
-        }
-      },
-      "Sdcb.SimdCodecs.Qoi": {
-        "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "wZ/jZo5/1LaiXSSpiGevFK/1bTUxIEg+fyyPTcVvApu4AGP7eFItabkORGljG64sMhYeQrWH5aHfaHNOQfDMWg==",
-        "dependencies": {
-          "Sdcb.SimdCodecs.Abstractions": "2.1.0"
-        }
-      },
-      "Sdcb.SimdCodecs.Tiff": {
-        "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "/XDx5R0TloGXhcDtrBUAql476EjjRKON2IV+Qz/xhqR6GddPGFIUZ7lbB24TofkoLc9wafpCAiPRnfp04kGLIA==",
-        "dependencies": {
-          "Sdcb.SimdCodecs.Abstractions": "2.1.0",
-          "Sdcb.SimdCodecs.Jpeg": "2.1.0",
-          "Sdcb.SimdCodecs.Png": "2.1.0"
-        }
+        "resolved": "0.5.0",
+        "contentHash": "XOHu5sgv/JvJ6UYiE8NuKImIDjo8xw51dsVCWCcnFYyTnVSIJSIES37HRHRzESFI+TMzah7HdUhfZuO1rDTV4A=="
       },
       "jaunt": {
         "type": "Project",
@@ -366,7 +338,7 @@
           "Acornima": "[1.9.1, )"
         }
       },
-      "shone.html5.core": {
+      "shone.html5": {
         "type": "Project",
         "dependencies": {
           "AwAUI.Text": "[0.3.24, )",
@@ -377,17 +349,15 @@
         "type": "Project",
         "dependencies": {
           "AwAUI.UI": "[0.3.24, )",
-          "Sdcb.SimdCodecs.Jpeg2000": "[2.1.0, )",
-          "Sdcb.SimdCodecs.Pnm": "[2.1.0, )",
-          "Sdcb.SimdCodecs.Qoi": "[2.1.0, )",
-          "Sdcb.SimdCodecs.Tiff": "[2.1.0, )",
-          "Shone.Html5.Core": "[1.0.0, )"
+          "SharpH26X": "[0.5.0, )",
+          "Shone.Html5": "[1.0.0, )"
         }
       },
-      "shone.html5view.win": {
+      "shone.webbrowser": {
         "type": "Project",
         "dependencies": {
           "AwAUI.Desktop.Windows": "[0.3.24, )",
+          "AwAUI.Media.Win32": "[0.3.24, )",
           "AwAUI.WebView.Desktop": "[0.3.24, )",
           "AwAUI.WebView.Win32": "[0.3.24, )",
           "Shone.Html5View": "[1.0.0, )"

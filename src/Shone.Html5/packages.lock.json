@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net11.0": {
+      "AwAUI.Text": {
+        "type": "Direct",
+        "requested": "[0.3.24, )",
+        "resolved": "0.3.24",
+        "contentHash": "y7cmkgsmnIBCimHnt+0HeUI5gZSKwxupVRsxebTa6CY4b7EIArD00Jg3u49nSqJ6USXpTmDhVMgmKuNUzlC4OA==",
+        "dependencies": {
+          "AwAUI.Graphics": "0.3.24",
+          "AwAUI.Unicode": "0.3.24"
+        }
+      },
+      "Microsoft.NET.ILLink.Tasks": {
+        "type": "Direct",
+        "requested": "[11.0.0, )",
+        "resolved": "11.0.0",
+        "contentHash": "gK2aq4XvChj5kvozpPHrkfKkr7zc5Z4xoTrJb4GPZzDEPMlCk0TX632bwY3LsWcX2UVcVRQBBGzsBGC2lq6YhA=="
+      },
+      "Acornima": {
+        "type": "Transitive",
+        "resolved": "1.9.1",
+        "contentHash": "8dzVWz1AMyCaHq1DRU+qjNGd6jZyc4BgUBhl0qqdG0y+C02f2JASQaobF+O6A9vrW2QZL5Kx2q6V/KP3Q2LU+A=="
+      },
+      "AwAUI.Foundation": {
+        "type": "Transitive",
+        "resolved": "0.3.24",
+        "contentHash": "qllSwYPueUEhnNlqqGyAOty34sX9iqubHYuy5l6omigXayk7XStwUMWTn5L9j8qdGZSQuO9EP/sDpj2myzsIpA=="
+      },
+      "AwAUI.Graphics": {
+        "type": "Transitive",
+        "resolved": "0.3.24",
+        "contentHash": "Ufe9TLrCwC8VyRMzqBBMOLc6kbx5PmMwHWACk+EVk8tUrAWCavyhlSSUC5+XbVtTATXQblm4uoC1cyGGsmVVAA==",
+        "dependencies": {
+          "AwAUI.Foundation": "0.3.24"
+        }
+      },
+      "AwAUI.Unicode": {
+        "type": "Transitive",
+        "resolved": "0.3.24",
+        "contentHash": "1o9XDhMkjlGk+lNFZ19oCxZkmDW0KKtiEu4/WYL+8+1EEHsmcDYWq72e42VF12cJUVaCs1fGE8Cx5zrQ454J+w=="
+      },
+      "jaunt": {
+        "type": "Project",
+        "dependencies": {
+          "Acornima": "[1.9.1, )"
+        }
+      }
+    }
+  }
+}

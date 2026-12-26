@@ -16,7 +16,7 @@ internal static class BuildAudit
             throw new InvalidDataException("A clean, pinned Jaunt.X checkout is required for the baseline.");
 
         string demo = Path.Combine(output, "demo");
-        foreach (string file in new[] { "Shone.Html5View.Demo.exe", "Shone.Html5View.dll", "Shone.Html5.Core.dll",
+        foreach (string file in new[] { "Shone.DemoBrowser.exe", "Shone.Html5View.dll", "Shone.Html5.Core.dll",
                      "Acornima.dll", "Jaunt.dll", "Jaunt.LICENSE.txt", "Jaunt.THIRD_PARTY_NOTICES.md", "AwAUI.Canvas2D.LICENSE.txt",
                      "SimdCodecs.LICENSE.txt", "Sdcb.SimdCodecs.Tiff.dll", "Sdcb.SimdCodecs.Pnm.dll",
                      "Sdcb.SimdCodecs.Jpeg2000.dll", "Sdcb.SimdCodecs.Qoi.dll",
@@ -38,7 +38,7 @@ internal static class BuildAudit
             }
         }
 
-        string[] projects = ["src/Shone.Html5.Core", "src/Shone.Html5View", "samples/Shone.Html5View.Demo",
+        string[] projects = ["src/Shone.Html5.Core", "src/Shone.Html5View", "samples/Shone.DemoBrowser",
             "tools/Shone.Html5.GpuProbe", "tools/Shone.Html5.WebViewProbe", "tests/Shone.Html5.Checks",
             "external/Jaunt.X/src/Jaunt", "external/Jaunt.X/src/Jaunt.Generators"];
         using var evidence = File.CreateText(Path.Combine(output, "packages.tsv"));
@@ -63,19 +63,19 @@ internal static class BuildAudit
     private static bool Allowed(string id, string package) => package switch
     {
         "Microsoft.NET.ILLink.Tasks/11.0.0" or "Acornima/1.9.1" => true,
-        "SharpH26X/0.5.0" or "SharpMP4Common/0.5.0" => id == "Shone.Html5View.Demo",
+        "SharpH26X/0.5.0" or "SharpMP4Common/0.5.0" => id == "Shone.DemoBrowser",
         "Sdcb.SimdCodecs.Tiff/2.1.0" or "Sdcb.SimdCodecs.Jpeg2000/2.1.0" or
         "Sdcb.SimdCodecs.Qoi/2.1.0" or "Sdcb.SimdCodecs.Pnm/2.1.0" or
         "Sdcb.SimdCodecs.Abstractions/2.1.0" or "Sdcb.SimdCodecs.Color.Icc/2.1.0" or
         "Sdcb.SimdCodecs.Png/2.1.0" or "Sdcb.SimdCodecs.Jpeg/2.1.0" =>
-            id is "Shone.Html5View" or "Shone.Html5View.Demo" or "Shone.Html5.Checks" or "Shone.Html5.GpuProbe",
+            id is "Shone.Html5View" or "Shone.DemoBrowser" or "Shone.Html5.Checks" or "Shone.Html5.GpuProbe",
         "Microsoft.CodeAnalysis.CSharp/4.8.0" or "Microsoft.CodeAnalysis.Common/4.8.0" or
         "Microsoft.CodeAnalysis.Analyzers/3.3.4" or "System.Collections.Immutable/7.0.0" or
         "System.Reflection.Metadata/7.0.0" or "System.Runtime.CompilerServices.Unsafe/6.0.0" => id == "Jaunt.Generators",
         _ => package.StartsWith("AwAUI.", StringComparison.Ordinal) && package.EndsWith("/0.3.24", StringComparison.Ordinal) &&
              !package.StartsWith("AwAUI.Canvas2D/", StringComparison.Ordinal) &&
              (!package.StartsWith("AwAUI.WebView", StringComparison.Ordinal) ||
-              id is "Shone.Html5.WebViewProbe" or "Shone.Html5View.Demo" or "Shone.Html5.Checks")
+              id is "Shone.Html5.WebViewProbe" or "Shone.DemoBrowser" or "Shone.Html5.Checks")
     };
 
     private static void CheckTypes(string project, string id)
@@ -91,7 +91,7 @@ internal static class BuildAudit
             if (type.IsNested || name.StartsWith('<')) continue;
             string ns = metadata.GetString(type.Namespace);
             // AwAUI.Desktop.Windows injects this exact class through buildTransitive.
-            if (id is "Shone.Html5View.Demo" or "Shone.Html5.WebViewProbe" or "Shone.Html5.GpuProbe" or "Shone.Html5.Checks" &&
+            if (id is "Shone.DemoBrowser" or "Shone.Html5.WebViewProbe" or "Shone.Html5.GpuProbe" or "Shone.Html5.Checks" &&
                 ns == "AwAUI.Desktop.Windows" && name == "WindowsDesktopBootstrap") continue;
             if (id == "Shone.Html5View" && ns == "Shone" && name == "Html5View") foundView = true;
             else if (id == "Shone.Html5View" && ns == "Shone" && name is "Html5Viewer" or "Html5View") { }

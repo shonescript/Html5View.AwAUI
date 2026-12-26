@@ -4,12 +4,12 @@
     <Project Path="external/Jaunt.X/src/Jaunt/Jaunt.csproj" />
   </Folder>
   <Folder Name="/src/">
-    <Project Path="src/Shone.Html5.Core/Shone.Html5.Core.csproj" />
+    <Project Path="src/Shone.WebBrowser/Shone.WebBrowser.csproj" />
     <Project Path="src/Shone.Html5View/Shone.Html5View.csproj" />
-    <Project Path="src/Shone.Html5View.Win/Shone.Html5View.Win.csproj" />
+    <Project Path="src/Shone.Html5/Shone.Html5.csproj" />
   </Folder>
   <Folder Name="/samples/">
-    <Project Path="samples/Shone.Html5View.Demo/Shone.Html5View.Demo.csproj" />
+    <Project Path="samples/Shone.DemoBrowser/Shone.DemoBrowser.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Shone.Html5.Checks/Shone.Html5.Checks.csproj" />

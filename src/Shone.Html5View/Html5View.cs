@@ -12,7 +12,7 @@ namespace Shone;
 public sealed partial class Html5View : Component
 {
     private readonly Ref<Element> _surface = new();
-    internal Rect ViewportBounds => _surface.Current?.GetBoundingClientRect() ?? Rect.Empty;
+    public Rect ViewportBounds => _surface.Current?.GetBoundingClientRect() ?? Rect.Empty;
     private readonly Ref<Element> _scrollTrack = new();
     private readonly Ref<Element> _scrollThumb = new();
     private readonly Action _commit;
@@ -43,8 +43,8 @@ public sealed partial class Html5View : Component
     public HtmlDocument? CurrentDocument => _page;
 
     // G1 fixture only. Never call the script engine from a paint callback.
-    internal Action<Canvas2DCommandBuffer, Size>? RecordScene { get; init; }
-    internal Action? AdvanceScene { get; init; }
+    public Action<Canvas2DCommandBuffer, Size>? RecordScene { get; init; }
+    public Action? AdvanceScene { get; init; }
 
     protected override bool PropsEqual(Component other) => other is Html5View view &&
         view.Html == Html && view.Document == Document && view.RecordScene == RecordScene && view.AdvanceScene == AdvanceScene;

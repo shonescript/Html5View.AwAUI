@@ -8,17 +8,22 @@
 	  <None Remove="SimdCodecs\**" />
 	</ItemGroup>
 	<ItemGroup>
-		<ProjectReference Include="../Shone.Html5.Core/Shone.Html5.Core.csproj" />
+		<ProjectReference Include="..\Shone.Html5\Shone.Html5.csproj" />
 		<PackageReference Include="AwAUI.UI" Version="$(AwAUIVersion)" />
+		<PackageReference Include="SharpH26X" Version="0.5.0" />
 		<InternalsVisibleTo Include="Shone.Html5.Checks" />
 		<InternalsVisibleTo Include="Shone.Html5.GpuProbe" />
-		<InternalsVisibleTo Include="Shone.Html5View.Demo" />
+		<InternalsVisibleTo Include="Shone.DemoBrowser" />
 		<InternalsVisibleTo Include="Shone.Html5View.Win" />
 		<InternalsVisibleTo Include="Shone.Html5View.AwAUI.Tests" />
 		<InternalsVisibleTo Include="Shone.Html5View.Tests" />
 		<InternalsVisibleTo Include="Shone.Html5View.HtmlDiff" />
 		<InternalsVisibleTo Include="Shone.Html5View.SiteCompare" />
-		<None Update="Canvas2D/LICENSE" TargetPath="AwAUI.Canvas2D.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+		<None Update="Canvas\LICENSE" TargetPath="AwAUI.Canvas2D.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+		<None Update="Movie\SharpH26X.LICENSE.txt">
+		  <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		  <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+		</None>
 		<None Include="../../external/Jaunt.X/LICENSE" TargetPath="Jaunt.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 		
 		<!--<PackageReference Include="Sdcb.SimdCodecs.Jpeg2000" Version="2.1.0" />
