@@ -46,9 +46,10 @@ public sealed partial class Html5View : Component
     public Action<Canvas2DCommandBuffer, Size>? RecordScene { get; init; }
     public Action? AdvanceScene { get; init; }
 
-    protected override bool PropsEqual(Component other) => other is Html5View view &&
+    protected override bool CanAdoptProps(Component other) => other is Html5View view &&
         view.Html == Html && view.Document == Document && view.RecordScene == RecordScene && view.AdvanceScene == AdvanceScene;
-    protected override bool CanAdoptProps(Component other) => PropsEqual(other);
+    protected override bool PropsEqual(Component other) => CanAdoptProps(other) && ThemeStyle == ((Html5View)other).ThemeStyle;
+    protected override void AdoptProps(Component other) => _themeStyle = ((Html5View)other).ThemeStyle;
 
     private bool LocalPoint(Point position, out Point point)
     {
@@ -81,7 +82,7 @@ public sealed partial class Html5View : Component
 
     protected override Node Build() => new Div
     {
-        Style = "position:relative;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;",
+        Style = "position:relative;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;" + ThemeStyle,
         Children = [BuildSurface(), BuildScrollbar()]
     };
 
@@ -96,7 +97,7 @@ public sealed partial class Html5View : Component
     {
         Id = "html5-viewport",
         Ref = _surface,
-        Style = "position:relative;display:block;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;",
+        Style = "position:relative;display:block;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;" + CanvasStyle,
         Children = [BuildScrollPort(), new Div
         {
             // Route touch and wheel gestures through the DOM. Only the native
@@ -216,12 +217,14 @@ public sealed partial class Html5View : Component
     {
         Id = "html5-scroll-track",
         Ref = _scrollTrack,
-        Style = "position:absolute;right:2px;top:2px;bottom:2px;width:10px;display:none;background:rgba(0,0,0,.08);border-radius:5px;",
+        Style = "position:absolute;right:2px;top:2px;bottom:2px;width:10px;display:none;border-radius:5px;" +
+            "background:var(--html5-scroll-track,light-dark(#00000014,#ffffff20));",
         Children = [new Div
         {
             Id = "html5-scroll-thumb",
             Ref = _scrollThumb,
-            Style = "position:absolute;left:1px;top:0;width:8px;height:20px;background:rgba(80,80,80,.55);border-radius:4px;",
+            Style = "position:absolute;left:1px;top:0;width:8px;height:20px;border-radius:4px;" +
+                "background:var(--html5-scroll-thumb,light-dark(#505050a6,#d0d0d0a6));",
             OnPointerDown = e =>
             {
                 if (e.Button != PointerButtons.Left || _page is not { Initialized: true } page || _scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb) return;
@@ -387,6 +390,7 @@ public sealed partial class Html5View : Component
             bool zoomChanged = replaced || _zoom != _page.Zoom;
             _zoom = _page.Zoom;
             var viewport = new Size(_size.Width / _zoom, _size.Height / _zoom);
+            SyncTheme(Root);
             _page.PrepareFrame(text, viewport, (Root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1) * _zoom);
             _page.AdvanceFrame(PageNow());
             if (_surface.Current is { } element) element.CustomTextInputClient = _page.ActiveTextInputClient;

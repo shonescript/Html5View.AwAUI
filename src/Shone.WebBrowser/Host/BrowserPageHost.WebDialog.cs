@@ -41,7 +41,7 @@ public sealed partial class BrowserPageHost
             }
             try
             {
-                var dialog = new WebDialog(owner, address, title, _cookies, group, TrackOpener(source));
+                var dialog = new WebDialog(owner, address, title, _cookies, group, TrackOpener(source), _viewer.ThemeStyle);
                 dialog.Show(Release);
             }
             catch (Exception error)

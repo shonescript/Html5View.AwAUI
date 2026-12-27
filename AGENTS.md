@@ -4,9 +4,9 @@
 
 ## 修改范围
 
-- 只修改本仓库。AwAUI、SimdCodecs 源码只读。唯一源码例外是已导入 `src/Shone.Html5View/Canvas2D/` 的 AwAUI 文件，在仓库内维护并保留 MIT 声明。
+- 只修改本仓库。AwAUI、SimdCodecs 源码只读。唯一源码例外是已导入 `src/Shone.Html5View/Canvas/` 的 AwAUI 文件，在仓库内维护并保留 MIT 声明。
 - `ShoneScript`、`ShoneHtml` 仅作兼容性参考，禁止复制、移植、链接或引用其代码、二进制、测试资产及生成物。
-- 仅使用 .NET SDK/BCL、平台工具、AwAUI、`Sdcb.SimdCodecs.*`、`external/Jaunt.X` 及锁定的必要依赖。桌面 Demo 另允许 `SharpH26X` 及其必要依赖 `SharpMP4Common`。禁用本地 DLL 和额外测试框架。核对还原图、发布物和许可。
+- 仅使用 .NET SDK/BCL、平台工具、AwAUI、`Sdcb.SimdCodecs.*`、`external/Jaunt.X` 及锁定的必要依赖。仅 `Shone.Html5View` 可直接引用 `SharpH26X` 0.5.0，其必要依赖 `SharpMP4Common` 0.5.0 及下游传递引用范围见开发方案。禁用本地 DLL 和额外测试框架。核对还原图、发布物和许可。
 
 ## 构建与回归
 

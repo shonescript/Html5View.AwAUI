@@ -54,6 +54,7 @@ public sealed partial class Html5View
     private void OnViewportLayout(UIRoot root)
     {
         if (_surface.Current is not { } input || _drawing.Current is not DrawingSurfaceElement drawing) return;
+        SyncTheme(root);
         var size = input.BoundingRect.Size;
         float scale = root.Pipeline is RenderPipeline pipeline ? pipeline.Scale : 1;
         if (size.Width > 0 && size.Height > 0 && (_size != size || _scale != scale))

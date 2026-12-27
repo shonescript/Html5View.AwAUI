@@ -13,7 +13,7 @@ git -C external/Jaunt.X status --porcelain > "%out%\changes.txt" || goto fail
 dotnet --info > "%out%\environment.log" || goto fail
 dotnet restore Html5View.slnx --locked-mode || goto fail
 dotnet build Html5View.slnx -c Release --no-restore || goto fail
-dotnet publish samples/Shone.Html5View.Demo -c Release --no-restore -o "%out%\demo" || goto fail
+dotnet publish samples/Shone.DemoBrowser/Shone.DemoBrowser.csproj -c Release --no-restore -o "%out%\demo" || goto fail
 set "checks=tests\Shone.Html5.Checks\bin\Release\net11.0\Shone.Html5.Checks.dll"
 set "web=tools\Shone.Html5.WebViewProbe\bin\Release\net11.0\Shone.Html5.WebViewProbe.dll"
 dotnet "%checks%" --audit "%out%" || goto fail

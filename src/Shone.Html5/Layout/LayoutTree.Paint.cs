@@ -574,6 +574,18 @@ public sealed partial class LayoutTree
         if (background >= 0 && _boxes[background].Style.Visual?.ClipText == true) background = -1;
         _backdrop = background >= 0 && _boxes[background].Style.Display != BoxDisplay.None
             ? _boxes[background].Style.Background : Color.Transparent;
+        // Keep the viewport behind a transparent document in the same scheme as
+        // its initial text. The canvas color is not an inherited CSS background.
+        if (_backdrop.IsTransparent && _preferences.Colors is { } colors)
+        {
+            string? scheme = _html >= 0 ? _boxes[_html].Style.Options?.Get("color-scheme") : null;
+            _backdrop = scheme switch
+            {
+                "light" or "only light" => _css.ColorsFor(false).Canvas,
+                "dark" or "only dark" => _css.ColorsFor(true).Canvas,
+                _ => colors.Canvas
+            };
+        }
         Fill(dc, band ? clip : Screen, _backdrop);
         _paintedBottom = float.NegativeInfinity;
         if (background >= 0 && _boxes[background].Style.Display != BoxDisplay.None && !Screen.IsEmpty)

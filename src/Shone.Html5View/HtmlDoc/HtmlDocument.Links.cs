@@ -131,7 +131,8 @@ public sealed partial class HtmlDocument
         next.IsOnline = IsOnline;
         next.UserAgent = UserAgent;
         next.AvailableScreen = AvailableScreen;
-        next.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
+        next._preferences = _preferences;
+        next._explicitPreferences = _explicitPreferences;
         next.Zoom = Zoom;
         return next;
     }

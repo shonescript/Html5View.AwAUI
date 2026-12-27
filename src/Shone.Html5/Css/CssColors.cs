@@ -3,6 +3,16 @@ using AwAUI;
 
 namespace Shone.Html5;
 
+internal sealed record DocumentColors(bool Dark, Color Canvas, Color CanvasText, Color GrayText, Color ButtonBorder, Color LinkText)
+{
+    private static readonly DocumentColors Light = new(false, Color.White, Color.Black,
+        Color.FromRgb(109, 109, 109), Color.FromRgb(118, 118, 118), Color.FromRgb(0, 0, 238));
+    private static readonly DocumentColors Night = new(true, Color.FromRgb(18, 18, 18), Color.White,
+        Color.FromRgb(160, 160, 160), Color.FromRgb(107, 107, 107), Color.FromRgb(158, 158, 255));
+
+    internal static DocumentColors Default(bool dark) => dark ? Night : Light;
+}
+
 public sealed partial class CssCascade
 {
     // CSS Color 4, D65. Retain floating point channels throughout a nested mix.
@@ -229,14 +239,18 @@ public sealed partial class CssCascade
 
     private List<string>? _currentColors;
     private bool _usesColorScheme, _darkInk;
+    internal DocumentColors ColorsFor(bool dark) =>
+        _viewport.Colors is { } colors && colors.Dark == dark ? colors : DocumentColors.Default(dark);
+
     private static bool ParseInk(ReadOnlySpan<char> text, CssCascade? owner, out Declaration result)
     {
         result = default;
         if (text is "currentcolor") { result.Unit = Unit.CurrentColor; return true; }
-        if (!TryColor(text, out result.Color, current: Color.Black)) return false;
-        if (owner != null && (text.Contains("currentcolor", StringComparison.Ordinal) || text.Contains("light-dark(", StringComparison.Ordinal)))
+        bool usesScheme = false;
+        if (!TryColor(text, out result.Color, Color.Black, DocumentColors.Default(false), 0, ref usesScheme)) return false;
+        if (owner != null && (usesScheme || text.Contains("currentcolor", StringComparison.Ordinal)))
         {
-            owner._usesColorScheme |= text.Contains("light-dark(", StringComparison.Ordinal);
+            owner._usesColorScheme |= usesScheme;
             var expressions = owner._currentColors ??= [];
             string key = text.ToString();
             int slot = expressions.IndexOf(key);
@@ -254,11 +268,11 @@ public sealed partial class CssCascade
     private Color Ink(Declaration value, Color foreground)
     {
         if (value.Unit == Unit.CurrentColor) return foreground;
-        return value.FractionX > 0 && TryColor(_currentColors![(int)value.FractionX - 1], out var color, current: foreground, dark: _darkInk)
+        return value.FractionX > 0 && TryColor(_currentColors![(int)value.FractionX - 1], out var color, foreground, ColorsFor(_darkInk))
             ? color : value.Color;
     }
 
-    private static bool MixColors(ReadOnlySpan<char> text, int depth, out Color result, Color? current, bool dark)
+    private static bool MixColors(ReadOnlySpan<char> text, int depth, out Color result, Color? current, DocumentColors colors, ref bool usesScheme)
     {
         result = default;
         if (text[^1] != ')') return false;
@@ -269,8 +283,8 @@ public sealed partial class CssCascade
         if (mode is not ("in srgb" or "in srgb-linear" or "in oklab" or "in oklch" or "in lab" or "in lch")) return false;
         args = args[(comma + 1)..].Trim();
         comma = FindTopLevel(args, ",");
-        if (comma == args.Length || !Stop(args[..comma].Trim(), depth, out var a, out float x) ||
-            !Stop(args[(comma + 1)..].Trim(), depth, out var b, out float y)) return false;
+        if (comma == args.Length || !Stop(args[..comma].Trim(), out var a, out float x, ref usesScheme) ||
+            !Stop(args[(comma + 1)..].Trim(), out var b, out float y, ref usesScheme)) return false;
         if (x < 0) x = y < 0 ? .5f : 1 - y;
         if (y < 0) y = 1 - x;
         float total = x + y;
@@ -281,7 +295,7 @@ public sealed partial class CssCascade
         result = InterpolateColor(mode[3..], a, b, y / (x + y), (x + y) / Math.Max(1, total));
         return true;
 
-        bool Stop(ReadOnlySpan<char> text, int depth, out Color color, out float weight)
+        bool Stop(ReadOnlySpan<char> text, out Color color, out float weight, ref bool dependsOnScheme)
         {
             color = default;
             weight = -1;
@@ -294,7 +308,7 @@ public sealed partial class CssCascade
                 weight /= 100;
                 text = text[..at];
             }
-            return TryColor(text, out color, depth + 1, current, dark);
+            return TryColor(text, out color, current, colors, depth + 1, ref dependsOnScheme);
         }
     }
 
@@ -335,14 +349,14 @@ public sealed partial class CssCascade
             Vector3.Lerp(left, right, t), alpha);
     }
 
-    private static bool RelativeColor(ReadOnlySpan<char> s, int depth, Color? current, bool dark, out Color color)
+    private static bool RelativeColor(ReadOnlySpan<char> s, int depth, Color? current, DocumentColors colors, out Color color, ref bool usesScheme)
     {
         color = default;
         if (!s.EndsWith(")")) return false;
         bool polar = s.StartsWith("oklch("), rgb = s.StartsWith("rgb(");
         var rest = s[(rgb ? 9 : 11)..^1].Trim();
         int split = FindTopLevel(rest, Whitespace);
-        if (split == rest.Length || !TryColor(rest[..split], out var source, depth + 1, current, dark)) return false;
+        if (split == rest.Length || !TryColor(rest[..split], out var source, current, colors, depth + 1, ref usesScheme)) return false;
         rest = rest[split..].Trim();
         Vector3 original = new(source.R, source.G, source.B);
         original = rgb ? original * 255 : polar ? ToPolar(ToLab(original)) : ToLab(original);

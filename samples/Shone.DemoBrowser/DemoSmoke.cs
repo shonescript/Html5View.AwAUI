@@ -32,7 +32,7 @@ internal sealed class DemoSmoke : IDisposable
 
     internal bool Passed { get; private set; }
 
-    internal WebBrowser CreateBrowser() => new()
+    internal WebBrowser CreateBrowser() => new DemoBrowser()
     {
         Sites = [_address],
         SiteLabels = ["本地 WebView 回归页"]
@@ -142,7 +142,7 @@ internal sealed class DemoSmoke : IDisposable
             await ClickAsync("browser-engine").ConfigureAwait(false);
             await LoadedAsync().ConfigureAwait(false);
             await VerifyPageAsync("webview-remount.png").ConfigureAwait(false);
-            await ClickAsync("g3-demo-page").ConfigureAwait(false);
+            await ClickAsync("demo-page1").ConfigureAwait(false);
             if (!await OnUi(() => !browser.UsesWebView && browser.Document?.GetText("count") == "00").ConfigureAwait(false))
                 throw new InvalidOperationException("Local Demo page did not restore the custom engine.");
             File.WriteAllText(Path.Combine("artifacts", "browser-shell", "webview-smoke.txt"),

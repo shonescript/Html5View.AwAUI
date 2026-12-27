@@ -376,7 +376,7 @@ public sealed partial class HtmlDocument
         {
             if(frame.Invalid||frame.Child is not {} child)continue;
             var rect=Tree.FrameContentBounds(id);
-            child.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
+            child.SetPreferences(_preferences);
             // Even a display:none frame can have a parser and pending downloads.
             // Use a minimal viewport until a real content box becomes available.
             var viewport = rect.IsEmpty ? new Size(1,1) : rect.Size;

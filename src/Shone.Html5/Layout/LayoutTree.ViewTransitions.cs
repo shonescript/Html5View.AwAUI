@@ -51,7 +51,7 @@ public sealed partial class LayoutTree
     public int BeginViewTransition()
     {
         EndViewTransition();
-        if (_reducedMotion) return 0;
+        if (_preferences.ReducedMotion) return 0;
         double width = Math.Ceiling(Screen.Width * Dpr), height = Math.Ceiling(Screen.Height * Dpr);
         if (width > 8192 || height > 8192 || width * height > 8_388_608) return -1;
         Ensure(true);
@@ -74,7 +74,7 @@ public sealed partial class LayoutTree
     public void CommitViewTransition(double now)
     {
         if (_viewTransition is not { } view) return;
-        if (view.Viewport != _viewport || view.Dpr != Dpr || _reducedMotion)
+        if (view.Viewport != _viewport || view.Dpr != Dpr || _preferences.ReducedMotion)
         {
             EndViewTransition();
             return;

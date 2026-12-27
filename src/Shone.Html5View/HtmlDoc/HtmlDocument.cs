@@ -228,7 +228,7 @@ public sealed partial class HtmlDocument : IDisposable
             }
             else if (_layout.Viewport != viewport || _layout.Dpr != devicePixelRatio)
                 _layout.Resize(viewport,devicePixelRatio);
-            _layout.SetMediaPreferences(_frameParent._reducedMotion, _frameParent._darkScheme, _frameParent._forcedColors);
+            _layout.SetMediaPreferences(_frameParent._preferences);
             _layout.Ensure();
             return;
         }
@@ -238,7 +238,7 @@ public sealed partial class HtmlDocument : IDisposable
             {
                 UpdateTime(_clock?.Invoke() ?? PageTime);
                 _layout.Resize(viewport, devicePixelRatio);
-                _layout.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
+                _layout.SetMediaPreferences(_preferences);
                 ResizeImages();
                 Request();
                 RunScriptTurn("resize", static (script, page) =>
@@ -276,7 +276,7 @@ public sealed partial class HtmlDocument : IDisposable
                 FrameLayout = _trusted ? BlankLayout : null,
                 Published = _canvas.Published
             };
-            _layout.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors);
+            _layout.SetMediaPreferences(_preferences);
             _dom.ImageDisconnected += DisconnectImage;
             _dom.Changed += OnChange;
             _dom.FormValueChanged += OnFormValueChanged;

@@ -9,7 +9,7 @@ namespace Shone;
 /// <summary>A modeless HTML window. The viewer is its entire client area.</summary>
 internal sealed class WebDialog
 {
-    private readonly Shone.Html5Viewer _viewer = new();
+    private readonly Html5Viewer _viewer;
     private readonly Window _window;
     private readonly Window _owner;
     private readonly BrowserPageHost _pages;
@@ -17,8 +17,9 @@ internal sealed class WebDialog
     private string _initialTitle;
 
     internal WebDialog(Window owner, Uri address, string title, CookieContainer cookies,
-        BrowserPageHost.PopupGroup group, Func<Uri?> openerAddress)
+        BrowserPageHost.PopupGroup group, Func<Uri?> openerAddress, string? themeStyle)
     {
+        _viewer = new Html5Viewer { ThemeStyle = themeStyle };
         _owner = owner;
         _openerAddress = openerAddress;
         _initialTitle = Caption(title);

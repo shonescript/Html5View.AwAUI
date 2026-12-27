@@ -40,20 +40,20 @@ public sealed partial class BrowserPageHost
                     });
                     Node action = color ? ColorHandle(dialog, token, Current) :
                         new Button("允许此页面查看显示器信息") { OnClick = _ => dialog.Close(true) };
-                    dialog.Content = new Div
+                    dialog.Content = new DialogContent(_viewer.ThemeStyle, new Div
                     {
-                        Style = "background:white;color:#1c2938;padding:18px;height:100%;display:flex;flex-direction:column;gap:14px;",
+                        Style = "padding:18px;height:100%;display:flex;flex-direction:column;gap:14px;",
                         OnKeyDown = e => { if (e.Key == "Escape") dialog.Close(); },
                         Children =
                         [
-                            new Text(origin),
+                            new Text(origin) { Class = "shone-browser-link" },
                             new Text(color
                                 ? "按住下方取色柄，拖到窗口外的目标像素后松开。仅将该像素的颜色发送给此页面。按 Esc 取消。"
                                 : "此页面希望读取所有显示器的名称、位置、尺寸、工作区和缩放比例。授权仅在当前页面生效。"),
                             action,
                             new Button("取消") { OnClick = _ => dialog.Close() }
                         ]
-                    };
+                    });
                     var result = await dialog.ShowDialogAsync<T>(owner, token).ConfigureAwait(false);
                     dispatcher.Post(() => answer.TrySetResult(Current() && !token.IsCancellationRequested ? result : default));
                 }
@@ -69,7 +69,8 @@ public sealed partial class BrowserPageHost
         dialog.Closed += _ => drag.End();
         return new Div
         {
-            Style = "background:#145ba5;color:white;padding:10px;border-radius:6px;cursor:crosshair;text-align:center;",
+            Class = "shone-browser-primary",
+            Style = "padding:10px;border-radius:6px;cursor:crosshair;text-align:center;",
             TabIndex = 0,
             Children = [new Text("按住并拖动取色")],
             OnPointerDown = e =>

@@ -66,8 +66,8 @@ internal sealed class DemoApplication : Application
                     var bounds = surface.GetBoundingClientRect();
                     point = new Point(bounds.X + button.X + 8, bounds.Y + button.Y + 8);
                 }
-                else if (stage == 1 && page.GetText("count") == "01") point = Center("demo-page");
-                else if (stage == 2 && _browser!.Address == "demo:DemoPage")
+                else if (stage == 1 && page.GetText("count") == "01") point = Center("demo-page3");
+                else if (stage == 2 && _browser!.Address == "demo:DemoPage3")
                 {
                     // The current DemoPage dispatches one synthetic click during setup.
                     // Scroll the event example into view before testing a real pointer.
@@ -85,7 +85,7 @@ internal sealed class DemoApplication : Application
                         bounds.Y + (button.Y + button.Height / 2) * page.Zoom);
                 }
                 else if (stage == 4 && page.GetText("dyn-bubble") == "2" && page.GetText("dyn-btn") == "点击次数：2")
-                    point = Center("g3-demo-page");
+                    point = Center("demo-page1");
                 else
                 {
                     SmokePassed = stage == 6 && page.GetText("count") == "01" && page.GetText("log").Contains("26 cm");

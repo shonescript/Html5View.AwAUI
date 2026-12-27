@@ -89,12 +89,16 @@ public sealed partial class LayoutTree
     public DocumentMetrics Metrics(long frames) => new(_styles, _layouts, _paragraphs, _barriers, _paints, _visited, _batches, frames);
     public Size Viewport => _viewport;
     public float Dpr { get; private set; }
-    private bool _reducedMotion, _darkScheme, _forcedColors;
-    public MediaViewport Media => new(_viewport.Width, _viewport.Height, Dpr, _reducedMotion, _darkScheme, _forcedColors);
-    public bool SetMediaPreferences(bool reducedMotion, bool darkScheme, bool forcedColors = false)
+    private DocumentPreferences _preferences;
+    public MediaViewport Media => new(_viewport.Width, _viewport.Height, Dpr, _preferences.ReducedMotion,
+        _preferences.Colors?.Dark ?? false, _preferences.ForcedColors) { Colors = _preferences.Colors };
+    public bool SetMediaPreferences(bool reducedMotion, bool darkScheme, bool forcedColors = false) =>
+        SetMediaPreferences(new DocumentPreferences(reducedMotion, forcedColors, DocumentColors.Default(darkScheme)));
+
+    internal bool SetMediaPreferences(DocumentPreferences preferences)
     {
-        if ((_reducedMotion, _darkScheme, _forcedColors) == (reducedMotion, darkScheme, forcedColors)) return false;
-        (_reducedMotion, _darkScheme, _forcedColors) = (reducedMotion, darkScheme, forcedColors);
+        if (_preferences == preferences) return false;
+        _preferences = preferences;
         Resize(_viewport, Dpr);
         return true;
     }

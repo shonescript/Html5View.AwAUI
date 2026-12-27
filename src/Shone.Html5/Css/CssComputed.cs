@@ -162,10 +162,11 @@ public sealed partial class CssCascade
             _ => TextDecorationLine.None
         };
         var fg = values[(int)Property.Foreground];
-        Color foreground = fg.Rank == 0 && link ? Color.FromRgb(0, 0, 238) :
+        Color foreground = fg.Rank == 0 && link ? ColorsFor(_darkInk).LinkText :
             fg.Rank == 0 && tag == "mark" ? Color.Black :
+            fg.Unit == Unit.Initial || root && fg.Rank == 0 ? ColorsFor(_darkInk).CanvasText :
             fg.Rank == 0 || fg.Unit is Unit.CurrentColor or Unit.Inherit ? parent.Foreground :
-            fg.Unit == Unit.Initial ? Color.Black : Ink(fg, parent.Foreground);
+            Ink(fg, parent.Foreground);
         if (nativeControl && fg.Rank == 0) foreground = disabledControl ? Color.FromRgb(117, 117, 117) : darkControl ? Color.White : Color.Black;
         var bg = values[(int)Property.Background];
         Color background = bg.Rank == 0 && tag == "mark" ? Color.FromRgb(255, 255, 0) :

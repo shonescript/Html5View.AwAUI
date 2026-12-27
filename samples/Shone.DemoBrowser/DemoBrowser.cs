@@ -11,6 +11,8 @@ public sealed class DemoBrowser : WebBrowser
         ShowDemo(legacyPage);
     }
 
+    internal DemoBrowser(HttpClient http) : base(http) => ShowDemo(false);
+
     private void ShowDemo(bool legacy) =>
     ShowPage(legacy ? DemoPage3.Content : DemoPage1.Content, legacy ? "demo:DemoPage3" : "demo:DemoPage1");
 
@@ -29,6 +31,7 @@ public sealed class DemoBrowser : WebBrowser
       <meta charset="utf-8">
       <title>Shone3D 浏览器渲染测试</title>
       <style>
+        html { color-scheme: light dark; }
         body { margin: 20px; font-family: 'Microsoft YaHei', sans-serif; color: CanvasText; background-color: Canvas; }
         h1 { font-size: 24px; }
         h2 { font-size: 18px; color: light-dark(#245a88, #7db7e8); }
@@ -38,7 +41,7 @@ public sealed class DemoBrowser : WebBrowser
         .active { color: #164528; background-color: #c8f2d4; }
         pre { background-color: light-dark(#f0f2f4, #1f2937); padding: 8px; }
         img { border: 1px solid CanvasText; }
-        .logo-image { background-color: #17324d; }
+        .logo-image { color: white; background-color: #17324d; }
       </style>
     </head>
     <body>
@@ -65,7 +68,7 @@ public sealed class DemoBrowser : WebBrowser
         <h2>3. Svg图像</h2>
         <img width="120" height="60" alt="测试图加载失败"
           src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20120%2060'%3E%3Crect%20width='120'%20height='60'%20fill='%23245a88'/%3E%3Ccircle%20cx='60'%20cy='30'%20r='20'%20fill='%23ffcc44'/%3E%3C/svg%3E">
-        <p class="hint">预期：120 × 60 的蓝色矩形，中央有一个黄色圆，图像外有 1 像素黑框。</p>
+        <p class="hint">预期：120 × 60 的蓝色矩形，中央有一个黄色圆，图像外有 1 像素的文字色边框。</p>
       </div>
 
       <div class="panel">
@@ -90,10 +93,10 @@ public sealed class DemoBrowser : WebBrowser
     </html>
     """;
 
-    private const string DocNodeSource = """
+    internal const string DocNodeSource = """
         html {
             head {
-                style.'p { color: navy; }',
+                style.'html { color-scheme: light dark; } body { color: CanvasText; background-color: Canvas; } p { color: light-dark(navy, #9acbff); }',
                 script.'document.title = "示例";',
             },
             body {

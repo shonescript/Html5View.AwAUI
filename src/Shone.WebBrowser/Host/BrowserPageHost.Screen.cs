@@ -19,10 +19,6 @@ public sealed partial class BrowserPageHost
     {
         document.UsePrimaryScrollbar = true;
         if (HostWindow is not { } window || Root?.Host?.Dispatcher is not { } dispatcher) return;
-        var platformWindow = Root.Host.Window;
-        document.SetMediaPreferences(
-            platformWindow.GetFeature<IReducedMotionPreference>()?.PrefersReducedMotion ?? false,
-            platformWindow.GetFeature<IAppearancePreference>()?.PrefersDark ?? false);
         ConfigureDisplayDevices(document, window, dispatcher);
         document.SetDocumentWindowHandler((child, size, closed) =>
         {
@@ -31,7 +27,7 @@ public sealed partial class BrowserPageHost
             {
                 Title = "Shone.Html5View  /  " + document.Address?.Host, Topmost = true,
                 Size = size, ShowInTaskbar = false, Resizable = false
-            }) { Content = new Shone.Html5View { Document = child } };
+            }) { Content = new Shone.Html5View { Document = child, ThemeStyle = _viewer.ThemeStyle } };
             popup.Closed += _ => closed();
             try { popup.Show(window); }
             catch

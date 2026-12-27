@@ -11,6 +11,7 @@ internal static class G3DemoChecks
 {
     internal static void Run()
     {
+        BrowserShellChecks.ThemeChecks();
         var platform = new HeadlessPlatform();
         using var window = (HeadlessWindow)platform.CreateWindow(new WindowOptions { Size = new Size(980,720) });
         using var renderer = new SoftwareRenderBackend();

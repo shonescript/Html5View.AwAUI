@@ -168,6 +168,8 @@ public class WebViewer : Html5Viewer
 
     protected virtual NodeList BuildToolbarActions() => [];
 
+    protected override string GlobalStyleSheet => BrowserStyles.Controls + BrowserStyles.Shell;
+
     protected override Node Build()
     {
         UseEffect(() =>
@@ -204,7 +206,7 @@ public class WebViewer : Html5Viewer
             {
                 Id = "browser-toolbar",
                 Role = Role.Toolbar,
-                Style = "position:relative;z-index:10;display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:6px;padding:6px;flex-shrink:0;background:#f3f5f7;",
+                Class = "shone-browser-toolbar",
                 Children = buttons
             });
         }
@@ -217,12 +219,13 @@ public class WebViewer : Html5Viewer
         children.Add(new Text(_linkHint.Value is { Length: > 0 } hint ? hint : _status.Value)
         {
             Id = "browser-status",
-            Style = "flex-shrink:0;width:100%;height:24px;padding:3px 8px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#f3f5f7;"
+            Class = "shone-browser-status"
         });
         return new Div
         {
             Id = "browser-shell",
-            Style = "width:100%;height:100%;min-height:0;display:flex;flex-direction:column;",
+            Class = "shone-browser-ui",
+            Style = "width:100%;height:100%;min-height:0;display:flex;flex-direction:column;" + ThemeStyle,
             OnPointerDown = e =>
             {
                 if (_sitesOpen.Peek() && e.Target is Element target && !InsideSites(target)) _sitesOpen.Value = false;
@@ -297,7 +300,8 @@ public class WebViewer : Html5Viewer
                         Id = "browser-sites-menu",
                         Ref = _sitesMenu,
                         Role = Role.Menu,
-                        Style = "position:fixed;left:0;top:0;width:260px;max-width:100vw;max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:4px;padding:6px;background:white;border:1px solid #c8ced6;",
+                        Class = "shone-browser-ui shone-browser-dialog shone-browser-menu",
+                        Style = ThemeStyle,
                         OnKeyDown = e => { if (e.Key == "Escape") _sitesOpen.Value = false; },
                         Children = items
                     }
@@ -306,14 +310,14 @@ public class WebViewer : Html5Viewer
         }
         return new Div
         {
-            Style = "flex:1;min-width:280px;display:flex;align-items:center;gap:6px;",
+            Class = "shone-browser-address",
             Children =
             [
                 new Input
                 {
                     Id = "address-bar",
                     AriaLabel = "地址栏",
-                    Style = "flex: 1; min-width: 0; color: black;",
+                    Style = "flex:1;min-width:0;",
                     Value = _address.Value,
                     Placeholder = "输入完整的 http 或 https 地址",
                     OnInput = e => _address.Value = e.Value ?? "",

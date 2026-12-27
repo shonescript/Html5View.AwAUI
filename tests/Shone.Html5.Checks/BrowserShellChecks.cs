@@ -10,7 +10,7 @@ using AwAUI.WebView;
 
 namespace Shone.Html5;
 
-internal static class BrowserShellChecks
+internal static partial class BrowserShellChecks
 {
     private static void Check(bool condition, string message)
     {
@@ -24,7 +24,7 @@ internal static class BrowserShellChecks
         using var backend = new SoftwareRenderBackend();
         using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher);
         using var handler = new DelayedHandler();
-        var viewer = new WebBrowser(new HttpClient(handler));
+        var viewer = new DemoBrowser(new HttpClient(handler));
         window.Show();
         host.Mount(viewer);
         platform.RunFrame();
@@ -78,13 +78,13 @@ internal static class BrowserShellChecks
         Check(viewer.Document.GetText("count") == "01", "pointer click below toolbar");
         ClickUi("browser-engine");
         Check(viewer.UsesWebView, "switch to WebView");
-        ClickUi("g3-demo-page");
+        ClickUi("demo-page1");
         Check(!viewer.UsesWebView && viewer.Document!.GetText("count") == "00", "demo returns to custom engine");
         for (int i = 0; i < 3; i++)
         {
             var previous = viewer.Document;
-            ClickUi("demo-page");
-            Check(!ReferenceEquals(previous, viewer.Document) && viewer.Address == "demo:DemoPage", "replace document");
+            ClickUi("demo-page3");
+            Check(!ReferenceEquals(previous, viewer.Document) && viewer.Address == "demo:DemoPage3", "replace document");
             var demo = viewer.Document!;
             Check(demo.GetText("dyn-bubble") == "1", "DemoPage initial event");
             demo.ScrollTo(demo.ScrollY + demo.GetBoundingClientRect("dyn-btn").Y - 100);
@@ -92,7 +92,7 @@ internal static class BrowserShellChecks
             ClickPage("dyn-btn");
             Check(demo.GetText("dyn-bubble") == "2" && demo.GetText("dyn-btn") == "点击次数：2",
                 "DemoPage pointer interaction after replacement");
-            ClickUi("g3-demo-page");
+            ClickUi("demo-page1");
             ClickPage("change");
             Check(viewer.Document!.GetText("count") == "01", "G3 pointer interaction after replacement");
         }
@@ -122,7 +122,7 @@ internal static class BrowserShellChecks
         window.SendKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Enter, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(timestamp += 20)));
         platform.RunFrame();
         Check(viewer.Address == "about:blank" && !ReferenceEquals(blank, viewer.Document), "editable address submits with Enter");
-        ClickUi("g3-demo-page");
+        ClickUi("demo-page1");
         viewer.Document!.Zoom = 1.25f;
         platform.RunFrame();
         ClickPage("change");
@@ -147,6 +147,7 @@ internal static class BrowserShellChecks
         TransportChecks();
         HostNavigationChecks();
         WebViewControllerChecks();
+        ThemeChecks();
         Console.WriteLine("Browser shell PASS. Pointer input, engine and document switching, toolbar wrapping, sites, zoom, scrolling and navigation policy.");
     }
 
@@ -157,7 +158,7 @@ internal static class BrowserShellChecks
         using var backend = new SoftwareRenderBackend();
         using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher);
         using var handler = new DelayedHandler();
-        var viewer = new WebBrowser(new HttpClient(handler));
+        var viewer = new DemoBrowser(new HttpClient(handler));
         window.Show();
         host.Mount(viewer);
         platform.RunFrame();
@@ -196,7 +197,7 @@ internal static class BrowserShellChecks
         for (int i = 0; i < 20; i++) { platform.RunFrame(); Thread.Sleep(1); }
         Check(viewer.Document.GetText("external") == "latest:executed", "late response ignored");
         Submit("cancelled");
-        host.Root.Input.DispatchClick(Find(host.Root.RootElement, "g3-demo-page")!);
+        host.Root.Input.DispatchClick(Find(host.Root.RootElement, "demo-page1")!);
         platform.RunFrame();
         Complete(3, "cancelled");
         for (int i = 0; i < 20; i++) { platform.RunFrame(); Thread.Sleep(1); }
@@ -228,7 +229,7 @@ internal static class BrowserShellChecks
             }
             using var handler = new DelayedHandler();
             using var latestHandler = new DelayedHandler();
-            var viewer = new WebBrowser(new HttpClient(handler));
+            var viewer = new DemoBrowser(new HttpClient(handler));
             window.Show();
             host.Mount(viewer);
             platform.RunFrame();
@@ -277,7 +278,7 @@ internal static class BrowserShellChecks
             backend = new HeadlessWebViewBackend { DeferInitialization = true };
             WebViewRegistry.RegisterDefault(backend);
             host.Root.Unmount();
-            viewer = new WebBrowser(new HttpClient(latestHandler));
+            viewer = new DemoBrowser(new HttpClient(latestHandler));
             host.Mount(viewer);
             platform.RunFrame();
             viewer.SwitchRenderingEngine();

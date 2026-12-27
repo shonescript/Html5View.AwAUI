@@ -1756,27 +1756,35 @@ public sealed partial class CssCascade
         return true;
     }
 
-    private static bool TryColor(ReadOnlySpan<char> s, out Color color, int depth = 0, Color? current = null, bool dark = false)
+    private static bool TryColor(ReadOnlySpan<char> s, out Color color, Color? current = null, DocumentColors? colors = null)
+    {
+        bool usesScheme = false;
+        return TryColor(s, out color, current, colors ?? DocumentColors.Default(false), 0, ref usesScheme);
+    }
+
+    // A system keyword nested in a function makes the entire declaration depend on the used color scheme.
+    private static bool TryColor(ReadOnlySpan<char> s, out Color color, Color? current, DocumentColors colors, int depth, ref bool usesScheme)
     {
         color = default;
         if (depth > 12) return false;
         if (s.StartsWith("light-dark(") && s.EndsWith(")"))
         {
+            usesScheme = true;
             var pair = s[11..^1];
             int split = FindTopLevel(pair, ",");
-            if (split == pair.Length || !TryColor(pair[..split].Trim(), out var light, depth + 1, current, dark) ||
-                !TryColor(pair[(split + 1)..].Trim(), out var night, depth + 1, current, dark)) return false;
-            color = dark ? night : light;
+            if (split == pair.Length || !TryColor(pair[..split].Trim(), out var light, current, colors, depth + 1, ref usesScheme) ||
+                !TryColor(pair[(split + 1)..].Trim(), out var night, current, colors, depth + 1, ref usesScheme)) return false;
+            color = colors.Dark ? night : light;
             return true;
         }
         if (s.StartsWith("oklch(from ") || s.StartsWith("oklab(from ") || s.StartsWith("rgb(from "))
-            return RelativeColor(s, depth, current, dark, out color);
+            return RelativeColor(s, depth, current, colors, out color, ref usesScheme);
         if (s.StartsWith("oklab(") || s.StartsWith("oklch(") || s.StartsWith("lab(") || s.StartsWith("lch("))
             return LabColor(s, out color);
         if (s.StartsWith("hwb(")) return HwbColor(s, out color);
         if (s.StartsWith("color(")) return ColorFunction(s, out color);
         if (s is "currentcolor" && current.HasValue) { color = current.Value; return true; }
-        if (s.StartsWith("color-mix(")) return MixColors(s, depth, out color, current, dark);
+        if (s.StartsWith("color-mix(")) return MixColors(s, depth, out color, current, colors, ref usesScheme);
         if (s is "transparent") return true;
         if (s.StartsWith("#")) return Color.TryParse(s, out color);
         if ((s.StartsWith("rgb(") || s.StartsWith("rgba(")) && s.EndsWith(")"))
@@ -1822,7 +1830,20 @@ public sealed partial class CssCascade
             "darkgray" or "darkgrey" => 0xa9a9a9,
             _ => -1
         };
-        if (rgb < 0) return false;
+        if (rgb < 0)
+        {
+            switch (s)
+            {
+                case "canvas": color = colors.Canvas; break;
+                case "canvastext": color = colors.CanvasText; break;
+                case "graytext": color = colors.GrayText; break;
+                case "buttonborder": color = colors.ButtonBorder; break;
+                case "linktext": color = colors.LinkText; break;
+                default: return false;
+            }
+            usesScheme = true;
+            return true;
+        }
         color = Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
         return true;
     }

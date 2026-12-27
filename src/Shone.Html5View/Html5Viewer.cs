@@ -20,6 +20,19 @@ public class Html5Viewer : Component
     public string? StartUrl { get; }
     public HtmlDocument? Document => _document;
     public Html5View? View { get; private set; }
+    /// <summary>AwAUI CSS declarations for this viewer, its viewport and newly opened windows.
+    /// Set color-scheme or override individual --html5-* variables. Null follows the host.</summary>
+    public string? ThemeStyle
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            if (View != null) View.ThemeStyle = value;
+            if (IsMounted) Invalidate();
+        }
+    }
     public event Action<HtmlNavigationRequest>? NavigationRequested;
     public event Action<Uri>? PopupRequested;
     public event Action<Uri, string>? NamedPopupRequested;
@@ -53,10 +66,14 @@ public class Html5Viewer : Component
         PopupRequested?.Invoke(address);
     }
 
+    protected override bool PropsEqual(Component other) => other is Html5Viewer viewer && ThemeStyle == viewer.ThemeStyle;
+    protected override void AdoptProps(Component other) => ThemeStyle = ((Html5Viewer)other).ThemeStyle;
+
     protected override Node Build()
     {
-        View = _document == null ? null : new Html5View { Document = _document };
-        return (Node?)View ?? new Div { Style = "width:100%;height:100%;" };
+        if (_document == null)
+            return new Div { Style = "width:100%;height:100%;" + Html5View.CanvasStyle + ThemeStyle };
+        return View ??= new Html5View { Document = _document, ThemeStyle = ThemeStyle };
     }
 
     protected override void OnMount()

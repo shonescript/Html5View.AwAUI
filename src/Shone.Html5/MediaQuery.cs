@@ -3,7 +3,12 @@ using System.Globalization;
 namespace Shone.Html5;
 
 public readonly record struct MediaViewport(float Width, float Height, float Dpr,
-    bool ReducedMotion = false, bool Dark = false, bool ForcedColors = false);
+    bool ReducedMotion = false, bool Dark = false, bool ForcedColors = false)
+{
+    internal DocumentColors? Colors { get; init; }
+}
+
+internal readonly record struct DocumentPreferences(bool ReducedMotion, bool ForcedColors, DocumentColors? Colors);
 
 // Shared immutable query plan. Unsupported or malformed branches never become true under `not`.
 public sealed class MediaQuery

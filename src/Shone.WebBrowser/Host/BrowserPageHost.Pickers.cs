@@ -8,6 +8,19 @@ namespace Shone.Html5;
 
 public sealed partial class BrowserPageHost
 {
+    // Each modal window has its own UI root and stylesheet registry.
+    private sealed partial class DialogContent(string? themeStyle, Node content) : Component
+    {
+        protected override string GlobalStyleSheet => BrowserStyles.Controls;
+
+        protected override Node Build() => new Div
+        {
+            Class = "shone-browser-ui shone-browser-dialog",
+            Style = "height:100%;" + themeStyle,
+            Children = [content]
+        };
+    }
+
     private void ConfigureInputPickers(HtmlDocument document, Window owner, IDispatcher dispatcher)
     {
         // Start a modal surface after the trusted click has left the script engine.
@@ -33,7 +46,7 @@ public sealed partial class BrowserPageHost
                     {
                         Title = "选择输入值 · " + origin, ShowInTaskbar = false, Size = new Size(420, 540)
                     });
-                    dialog.Content = new ValuePicker(request, dialog);
+                    dialog.Content = new DialogContent(_viewer.ThemeStyle, new ValuePicker(request, dialog));
                     selection = await dialog.ShowDialogAsync<HtmlInputPickerResult>(owner, request.Cancellation).ConfigureAwait(false);
                 }
                 else
@@ -76,13 +89,13 @@ public sealed partial class BrowserPageHost
                             {
                                 Title = "确认分享文件", ShowInTaskbar = false, Size = new Size(440, 230)
                             });
-                            confirm.Content = new Div
+                            confirm.Content = new DialogContent(_viewer.ThemeStyle, new Div
                             {
-                                Style = "padding:20px;gap:14px;display:flex;flex-direction:column;background:white;height:100%;",
+                                Style = "padding:20px;gap:14px;display:flex;flex-direction:column;height:100%;",
                                 Children =
                                 [
                                     new Text($"将文件夹“{directory.Name}”里的 {selected.Count} 个文件分享给以下网站？"),
-                                    new Text(origin) { Style = "color:#1955a5;" },
+                                    new Text(origin) { Class = "shone-browser-link" },
                                     new Div
                                     {
                                         Style = "display:flex;gap:10px;justify-content:flex-end;",
@@ -93,7 +106,7 @@ public sealed partial class BrowserPageHost
                                         ]
                                     }
                                 ]
-                            };
+                            });
                             _ = ConfirmAsync(confirm);
                         }
                         catch (Exception e) { allowed.TrySetException(e); }
@@ -221,7 +234,6 @@ public sealed partial class BrowserPageHost
         private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
         private const string Row = "display:flex;flex-direction:row;align-items:center;gap:4px;flex-shrink:0;";
         private const string Cell = "flex:1;min-width:0;height:30px;padding:3px;text-align:center;border-radius:4px;";
-        private const string Active = "background:#1955a5;color:white;";
 
         private static DateTime InitialMonth(HtmlInputPickerRequest request)
         {
@@ -269,19 +281,21 @@ public sealed partial class BrowserPageHost
                 string text = item.Label.Length != 0 && item.Label != item.Value ? item.Value + "   " + item.Label : item.Value;
                 rows.Add(new Button(text)
                 {
-                    Style = "width:100%;flex-shrink:0;padding:7px;text-align:left;" + (value == item.Value ? Active : ""),
+                    Class = value == item.Value ? "shone-browser-primary" : null,
+                    Style = "width:100%;flex-shrink:0;padding:7px;text-align:left;",
                     Disabled = !Valid(item.Value), OnClick = _ => Submit(item.Value)
                 });
             }
             return new Div
             {
-                Style = "height:100%;display:flex;flex-direction:column;gap:10px;padding:16px;background:white;color:#1c2938;",
+                Style = "height:100%;display:flex;flex-direction:column;gap:10px;padding:16px;",
                 OnKeyDown = e => { if (e.Key == "Escape") dialog.Close(); },
                 Children =
                 [
                     new Text(Valid(value) ? format : "请检查输入格式和范围  " + format)
                     {
-                        Style = Valid(value) ? "font-size:13px;color:#425875;" : "font-size:13px;color:#b42818;"
+                        Class = Valid(value) ? "shone-browser-muted" : "shone-browser-error",
+                        Style = "font-size:13px;"
                     },
                     new Input
                     {
@@ -300,7 +314,7 @@ public sealed partial class BrowserPageHost
                         [
                             new Button("清空") { Disabled = request.Type == "color", OnClick = _ => Submit("") },
                             new Button("取消") { OnClick = _ => dialog.Close() },
-                            new Button("确定") { Disabled = !Valid(value), OnClick = _ => Submit(value), Style = Active }
+                            new Button("确定") { Disabled = !Valid(value), OnClick = _ => Submit(value), Class = "shone-browser-primary" }
                         ]
                     }
                 ]
@@ -349,7 +363,8 @@ public sealed partial class BrowserPageHost
                     if (request.Type == "datetime-local") selected += "T" + (value.Length >= 16 ? value[11..] : "00:00");
                     cells.Add(new Button(day.ToString(Culture) + (months ? " 月" : ""))
                     {
-                        Style = Cell + (selected == value ? Active : ""), OnClick = _ => _value.Value = selected,
+                        Class = selected == value ? "shone-browser-primary" : null,
+                        Style = Cell, OnClick = _ => _value.Value = selected,
                         Disabled = request.Type != "datetime-local" && !Valid(selected)
                     });
                 }
@@ -373,13 +388,13 @@ public sealed partial class BrowserPageHost
                         HtmlInputValue.Format("time", (millis + minutes * 60000 + 86400000) % 86400000))
                 });
             }
-            rows.Add(new Text("调整分钟") { Style = "font-size:13px;color:#425875;" });
+            rows.Add(new Text("调整分钟") { Class = "shone-browser-muted", Style = "font-size:13px;" });
             rows.Add(new Div { Style = Row, Children = cells });
         }
 
         private void Palette(NodeList rows, string value)
         {
-            if (Valid(value)) rows.Add(new Div { Style = $"height:58px;flex-shrink:0;background:{value};border:1px solid #c6cdd6;" });
+            if (Valid(value)) rows.Add(new Div { Class = "shone-browser-swatch", Style = $"height:58px;flex-shrink:0;background:{value};" });
             foreach (string row in new[] { "fff1f2 ffedd5 fef9c3 dcfce7 cffafe dbeafe ede9fe fce7f3",
                 "fb7185 fb923c facc15 4ade80 22d3ee 60a5fa a78bfa f472b6",
                 "e11d48 ea580c ca8a04 16a34a 0891b2 2563eb 7c3aed db2777",
@@ -390,7 +405,7 @@ public sealed partial class BrowserPageHost
                 foreach (string color in row.Split(' '))
                     cells.Add(new Button
                     {
-                        AriaLabel = "#" + color, Style = Cell + $"background:#{color};border:1px solid #c6cdd6;",
+                        Class = "shone-browser-swatch", AriaLabel = "#" + color, Style = Cell + $"background:#{color};",
                         OnClick = _ => _value.Value = "#" + color
                     });
                 rows.Add(new Div { Style = Row, Children = cells });

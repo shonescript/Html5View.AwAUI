@@ -297,7 +297,7 @@ public sealed partial class CssCascade
         // functions here while the element's variables and color scheme are known.
         if (resolved != null && resolved.Contains('(') &&
             !resolved.StartsWith("url(", StringComparison.OrdinalIgnoreCase) &&
-            TryColor(resolved.Trim().ToLowerInvariant(), out var color, dark: _viewport.Dark))
+            TryColor(resolved.Trim().ToLowerInvariant(), out var color, colors: ColorsFor(_viewport.Dark)))
             return ColorText(color);
         return resolved;
     }
@@ -318,7 +318,8 @@ public sealed partial class CssCascade
         paint = default;
         variablesChanged = false;
         string tag = _dom.Tag(id);
-        if (id == 0 || tag == "#document") return new() { Display = BoxDisplay.Block };
+        if (id == 0 || tag == "#document")
+            return new() { Display = BoxDisplay.Block, Foreground = ColorsFor(_viewport.Dark).CanvasText };
         if (tag is "#comment" or "#doctype") return new() { Display = BoxDisplay.None };
         if (tag == "#text") return new()
         {

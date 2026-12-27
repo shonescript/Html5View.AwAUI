@@ -29,7 +29,8 @@ public sealed partial class HtmlDocument
     private bool _isOnline = true;
     private Size _screen;
     private int _maximumTimers = PageTasks.Capacity;
-    private bool _reducedMotion, _darkScheme, _forcedColors;
+    private DocumentPreferences _preferences;
+    private bool _explicitPreferences;
 
     /// <summary>Host connectivity hint for navigator.onLine and window online/offline events.
     /// Network permission and request handling remain separate.</summary>
@@ -49,20 +50,31 @@ public sealed partial class HtmlDocument
 
     /// <summary>Updates CSS and matchMedia on the next layout or owner frame.</summary>
     public void SetMediaPreferences(bool reducedMotion, bool darkColorScheme) =>
-        SetMediaPreferences(reducedMotion, darkColorScheme, _forcedColors);
+        SetMediaPreferences(reducedMotion, darkColorScheme, _preferences.ForcedColors);
 
-    /// <summary>Use the host's motion, preferred color scheme and high-contrast settings.</summary>
+    /// <summary>Override automatic view preferences for this document, including after a host theme change.</summary>
     public void SetMediaPreferences(bool reducedMotion, bool darkColorScheme, bool forcedColors)
     {
         Check();
-        if ((_reducedMotion, _darkScheme, _forcedColors) == (reducedMotion, darkColorScheme, forcedColors)) return;
-        (_reducedMotion, _darkScheme, _forcedColors) = (reducedMotion, darkColorScheme, forcedColors);
+        _explicitPreferences = true;
+        SetPreferences(new(reducedMotion, forcedColors, DocumentColors.Default(darkColorScheme)));
+    }
+
+    internal void ApplyHostPreferences(DocumentPreferences preferences)
+    {
+        if (!_explicitPreferences) SetPreferences(preferences);
+    }
+
+    private void SetPreferences(DocumentPreferences preferences)
+    {
+        if (_preferences == preferences) return;
+        _preferences = preferences;
         Request();
     }
 
     private void ApplyMediaPreferences()
     {
-        if (!Tree.SetMediaPreferences(_reducedMotion, _darkScheme, _forcedColors)) return;
+        if (!Tree.SetMediaPreferences(_preferences)) return;
         ResizeImages();
         RunScriptTurn("matchMedia", static (script, page) => script.UpdateMedia(page.Tree.Media));
     }

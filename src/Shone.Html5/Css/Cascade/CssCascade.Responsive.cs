@@ -215,7 +215,7 @@ public sealed partial class CssCascade
     }
     public bool UpdateMedia(MediaViewport viewport)
     {
-        bool changed = viewport.ForcedColors != _viewport.ForcedColors ||
+        bool changed = viewport.Colors != _viewport.Colors || viewport.ForcedColors != _viewport.ForcedColors ||
             (_usesColorScheme || viewport.ForcedColors) && viewport.Dark != _viewport.Dark ||
             (_hasBorder || _imageSets.Count!=0) && viewport.Dpr != _dpr ||
             _usesViewport && (viewport.Width != _viewport.Width || viewport.Height != _viewport.Height);
