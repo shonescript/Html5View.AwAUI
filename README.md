@@ -11,6 +11,33 @@ Html5View.AwAUI 是基于 AwAUI 的轻量化 HTML5 浏览组件，可嵌入 AwAU
 目前，.net 领域很少有纯托管的浏览器组件，基本上都是使用基于 WebView2 的各种 UI框架包装组件。这些组件背后，都将调用系统的 Edge 或 Chrome 等浏览器，跨进程实现网页浏览。每开一个网页就会耗几十M的内存，同时浏览过程会缓存大量临时文件。为了减少内存和硬盘，提升进程内网页的交互体验和定制扩展能力，个人感觉很有必要开发一个轻量化浏览器。
 最终基于 AwAUI 和 Jaunt，对ShoneHtml 进行重构和简化，开发了支持AOT的轻量化浏览组件 Html5View.AwAUI，可以满足常规网页的快速浏览和交互。
 
+## Html5View 组件关系
+
+当前源码中的类名是 `Html5View`、`Html5Viewer`；桌面示例组件名为 `DemoBrowser`，没有单独的 `DemoViewer` 类。
+
+| 组件 | 功能与用途 | 跨平台 | 双引擎 | 弹出窗口 | 工具栏／菜单 |
+| --- | --- | --- | --- | --- | --- |
+| `Html5View` | 基础视图，嵌入 AwAUI 界面以渲染 HTML 并处理页面交互 | 可嵌入兼容的 AwAUI 宿主，不绑定 Windows | 否，仅自研引擎 | 不负责创建窗口 | 无 |
+| `Html5Viewer` | 内部使用 `Html5View`，提供文档加载和导航请求事件 | 同 `Html5View` | 否，仅自研引擎 | 仅通知宿主，由宿主决定是否打开 | 无 |
+| `WebViewer` | 在 `Html5Viewer` 上增加浏览器界面和引擎切换；自研模式的外部导航由宿主处理 | 仓库中的浏览器项目面向 Windows | 是，自研引擎／系统 WebView | 自研模式仅通知宿主，不自动开窗 | 默认有，可关闭；含地址栏和常用网站菜单 |
+| `WebDialog` | 承载弹出页面的非模态窗口，内容区使用 `Html5Viewer` | 随浏览器项目，面向 Windows | 否，仅自研引擎 | 本身就是弹窗，也可处理子弹窗请求 | 无 |
+| `WebBrowser` | 在 `WebViewer` 上接入页面加载和弹窗处理，用于浏览本地示例及受信任的网页 | 随浏览器项目，面向 Windows | 是，继承自 `WebViewer` | 自研模式下通过 `WebDialog` 打开符合宿主策略的弹窗 | 继承自 `WebViewer`，默认开启 |
+| `DemoBrowser`（示例组件） | 在 `WebBrowser` 上加入内置示例页，用于演示页面渲染和交互 | 示例面向 Windows x64 | 是，自研引擎／WebView2 | 继承 `WebBrowser` 的自研模式弹窗处理 | 有，额外提供示例页切换按钮 |
+
+下图中，空心三角表示继承，实心菱形表示内部组合，虚线箭头表示间接使用。
+
+```mermaid
+classDiagram
+    Component <|-- Html5View
+    Component <|-- Html5Viewer
+    Html5Viewer <|-- WebViewer
+    WebViewer <|-- WebBrowser
+    WebBrowser <|-- DemoBrowser
+    Html5Viewer *-- Html5View : 渲染文档
+    WebDialog *-- Html5Viewer : 承载弹窗内容
+    WebBrowser ..> WebDialog : 通过 BrowserPageHost 创建
+```
+
 ## 运行示例
 
 桌面 Demo 位于 `samples/Shone.DemoBrowser`。示例面向 Windows x64，使用硬件 D3D11 和 WebView2；先初始化仓库子模块，再启动：
