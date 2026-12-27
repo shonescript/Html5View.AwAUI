@@ -69,8 +69,12 @@ internal static partial class BrowserShellChecks
         }
         AssertLayout();
         Check(viewer.Document!.GetText("count") == "00", "initial G3 page");
-        Check(viewer.Sites.Count == 38 && viewer.Sites[0] == "https://www.cnblogs.com/" &&
+        Check(viewer.Sites.Count == 40 && viewer.Sites.Count == viewer.SiteLabels.Count &&
+            viewer.Sites.Distinct(StringComparer.Ordinal).Count() == viewer.Sites.Count &&
+            viewer.Sites[0] == "https://www.cnblogs.com/" &&
             viewer.Sites[1] == "https://awaui.com/" && viewer.Sites[^1] == "https://www.aliyun.com/" &&
+            viewer.Sites.Contains("https://www.vben.pro/") &&
+            viewer.Sites.Contains("https://www.shadcn.com.cn/docs/components") &&
             viewer.Sites.Contains("https://etax.hainan.chinatax.gov.cn:8443/") &&
             viewer.SiteLabels[0] == "技术 · 博客园",
             "complete site catalog");
@@ -99,7 +103,7 @@ internal static partial class BrowserShellChecks
         var current = viewer.Document;
         ClickUi("common-sites");
         Check(Find(host.Root.RootElement, "browser-sites-menu") != null &&
-            Find(host.Root.RootElement, "browser-site-37") != null, "open complete sites menu");
+            Find(host.Root.RootElement, $"browser-site-{viewer.Sites.Count - 1}") != null, "open complete sites menu");
         PngCodec.Save(window.Framebuffer!, Path.Combine(output, "sites.png"));
         ClickUi("common-sites");
         Check(Find(host.Root.RootElement, "browser-sites-menu") == null && ReferenceEquals(current, viewer.Document), "close without navigation");

@@ -21,11 +21,16 @@ public sealed partial class CssCascade
         name.Equals("-webkit-appearance", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("-moz-appearance", StringComparison.OrdinalIgnoreCase);
 
-    public static string? GetProperty(string? cssText, string name, out bool important)
+    // A CSSStyleRule may contain a longer declaration block than an element's
+    // style attribute. Keep the existing inline limit for element.style.
+    public static string? GetProperty(string? cssText, string name, out bool important) =>
+        GetProperty(cssText, name, out important, MaxInlineLength);
+
+    internal static string? GetProperty(string? cssText, string name, out bool important, int maxLength)
     {
         important = false;
         if (string.IsNullOrEmpty(cssText)) return null;
-        Require(cssText.Length <= MaxInlineLength);
+        Require(cssText.Length <= maxLength);
         ReadOnlySpan<char> css = WithoutComments(cssText);
         GridKey gridKey = InlineGridKey(name);
         if (gridKey != GridKey.None) return GetGrid(css, gridKey, out important);
@@ -41,10 +46,12 @@ public sealed partial class CssCascade
         return found;
     }
 
-    public static string[] InlineNames(string? text)
+    public static string[] InlineNames(string? text) => DeclarationNames(text, MaxInlineLength);
+
+    internal static string[] DeclarationNames(string? text, int maxLength)
     {
         if (string.IsNullOrEmpty(text)) return [];
-        Require(text.Length <= MaxInlineLength);
+        Require(text.Length <= maxLength);
         ReadOnlySpan<char> rest = WithoutComments(text);
         var names = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -59,10 +66,13 @@ public sealed partial class CssCascade
         return names.ToArray();
     }
 
-    public static string SetProperty(string? cssText, string name, string? value)
+    public static string SetProperty(string? cssText, string name, string? value) =>
+        SetProperty(cssText, name, value, MaxInlineLength);
+
+    internal static string SetProperty(string? cssText, string name, string? value, int maxLength)
     {
         cssText ??= "";
-        Require(cssText.Length <= MaxInlineLength && name.Length <= MaxInlineLength && value?.Length is not > MaxInlineLength);
+        Require(cssText.Length <= maxLength && name.Length <= maxLength && (value?.Length ?? 0) <= maxLength);
         var replacement = value.AsSpan().Trim();
         if (name.Length == 0 || (name.StartsWith("--", StringComparison.Ordinal) ? !VariableName(name) :
             name.AsSpan().ContainsAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")) ||
@@ -113,11 +123,11 @@ public sealed partial class CssCascade
         }
         if (!replacement.IsEmpty && !replaced)
         {
-            Require((builder?.Length ?? 0) + name.Length + replacement.Length + 3 <= MaxInlineLength);
+            Require((builder?.Length ?? 0) + name.Length + replacement.Length + 3 <= maxLength);
             if (builder == null) return string.Concat(name, ": ", replacement, ";");
             Add(builder, name, replacement);
         }
-        Require(builder?.Length is not > MaxInlineLength);
+        Require((builder?.Length ?? 0) <= maxLength);
         return builder?.ToString() ?? "";
 
         static void Add(StringBuilder builder, ReadOnlySpan<char> key, ReadOnlySpan<char> value)

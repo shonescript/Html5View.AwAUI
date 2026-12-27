@@ -50,6 +50,20 @@ internal static class PageProfile
         for (int i = 0; i < 180; i++) Frame(doc, text, painter, ref now, idle, null);
         idle.Print();
 
+        // Cross the sidebar, content and header. Wheel input alone never
+        // exercises :hover or the initial pointer entry from outside the page.
+        var hover = new FrameStats("pointer-move");
+        long styles = doc.Metrics.Styles;
+        for (int i = 0; i < 24; i++)
+        {
+            float x = width * (i % 2 == 0 ? .1f : .5f);
+            float y = height * (i / 2 + .5f) / 12;
+            Frame(doc, text, painter, ref now, hover, () => doc.RoutePointer("pointermove", new PagePointer(x, y)));
+        }
+        Frame(doc, text, painter, ref now, hover, () => doc.RoutePointer("pointerleave", new PagePointer(-1, -1)));
+        hover.Print();
+        Console.WriteLine($"[profile]   pointer styles={doc.Metrics.Styles - styles}");
+
         // 3. Wheel scrolling, 100 CSS px per notch, down through the first several screens.
         var scroll = new FrameStats("wheel-scroll");
         for (int i = 0; i < 60; i++) Frame(doc, text, painter, ref now, scroll, () => doc.Wheel(new Point(width / 2f, height / 2f), 100));

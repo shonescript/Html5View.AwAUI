@@ -82,6 +82,7 @@ public sealed partial class PageScript : IDisposable
             Limits = new JsLimits
             {
                 Timeout = ExecutionDeadline, MaxInstructions = WorkLimit, MaxStackDepth = 1024,
+                MaxModules = MaxPageModules,
                 // Browser code can recover from a JS recursion limit. Jaunt still
                 // faults the realm when the native stack is running out.
                 CatchableStackOverflow = true,
@@ -91,7 +92,7 @@ public sealed partial class PageScript : IDisposable
             },
             UnhandledRejection = e => _rejection ??= e.Reason
         });
-        engine.SetDynamicModuleResolver((IJsDynamicModuleResolver)_moduleResolver!);
+        engine.SetDynamicModuleResolver(_moduleResolver);
         try
         {
             engine.SetFunction<string, int>("__page_byId", dom.ById);

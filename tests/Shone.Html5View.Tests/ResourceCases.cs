@@ -107,13 +107,15 @@ internal static partial class Program
     private static void CanvasPixels()
     {
         using var page=Drawing("width=2 height=2", """
-            const source=pen.createImageData(4,2);
+            // Keep the byte-for-byte copy test in the backing bitmap's sRGB color space.
+            const source=pen.createImageData(4,2,{colorSpace:'srgb'});
             if(source.colorSpace!=='srgb'||source.data.length!==32||!(source.data instanceof Uint8ClampedArray))throw Error('format');
             source.data.set([1,2,3,255,400,-3,33,90,15,25,35,255,10,20,30,255]);
             pen.globalAlpha=0;pen.putImageData(source,-1,0,3,1,-2,-1);
             source.data.fill(0);
-            const read=pen.getImageData(2,1,-3,-1), blank=pen.createImageData(read);
-            if(read.width!==3||read.height!==1||blank.data.some(x=>x!==0))throw Error('copy');
+            const read=pen.getImageData(2,1,-3,-1,{colorSpace:'srgb'}), blank=pen.createImageData(read);
+            if(read.width!==3||read.height!==1||read.colorSpace!=='srgb'||blank.colorSpace!==read.colorSpace||
+               blank.data.some(x=>x!==0))throw Error('copy');
             log.textContent=read.data.join(',');
             """);
         Require(page.GetText("log")=="0,0,0,0,255,0,33,90,15,25,35,255",page.GetText("log"));
@@ -125,11 +127,15 @@ internal static partial class Program
     {
         using var page=Drawing("", """
             const settings=pen.getContextAttributes();
-            if(!settings.willReadFrequently||settings.alpha!==true||settings.colorSpace!=='srgb'||
+            if(!settings.willReadFrequently||settings.alpha!==true||settings.colorSpace!=='display-p3'||
                pad.width!==300||pad.height!==150||pen!==pad.getContext('2d')||pad.getContext('webgl')!==null||pen.canvas!==pad)
               throw Error('context');
             pad.height=1;pad.width=2;
-            const empty=()=>pen.getImageData(0,0,1,1).data[3]===0;
+            if(pen.createImageData(1,1).colorSpace!==settings.colorSpace)throw Error('image color space');
+            const empty=()=>{
+              const pixel=pen.getImageData(0,0,1,1);
+              return pixel.colorSpace===settings.colorSpace&&pixel.data[3]===0;
+            };
             pen.fillStyle='blue';pen.save();pen.fillRect(0,0,1,1);
             pad.width=2;pen.restore();
             if(!empty()||pen.fillStyle!=='#000000')throw Error('property reset');
@@ -187,8 +193,9 @@ internal static partial class Program
     private static void RectangleSnapshots() => ScriptResult("""
         const panel=document.body.appendChild(document.createElement('div'));
         panel.style.cssText='position:absolute;left:11px;top:15px;width:37px;height:22px';
-        const a=panel.getBoundingClientRect(), descriptor=Object.getOwnPropertyDescriptor(a,'width');
-        if(typeof descriptor.get!=='function'||descriptor.set!==undefined||descriptor.configurable||descriptor.enumerable)
+        const a=panel.getBoundingClientRect(), descriptor=Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype,'width');
+        if(!(a instanceof DOMRect)||Object.hasOwn(a,'width')||typeof descriptor.get!=='function'||
+           descriptor.set!==undefined||!descriptor.configurable||descriptor.enumerable)
           throw Error('descriptor');
         a.custom=1;panel.style.width='75px';
         const b=panel.getBoundingClientRect(), plain=a.toJSON();

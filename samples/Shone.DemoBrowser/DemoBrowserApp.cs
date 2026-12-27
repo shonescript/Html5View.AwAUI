@@ -125,7 +125,7 @@ internal sealed class DemoApplication : Application
             var browser = WebViewSmoke?.CreateBrowser() ?? new DemoBrowser(LegacyPage);
             var main = new Window(new WindowOptions
             {
-                Title = LegacyPage ? "轻量化渲染引擎 Html5View.AwAUI" : "轻量化浏览器 ShoneBrowser.AwAUI",
+                Title = "轻量化渲染组件 Html5View.AwAUI",
                 Size = new Size(1280, 900)
             }) { Content = browser };
             _browser = browser;

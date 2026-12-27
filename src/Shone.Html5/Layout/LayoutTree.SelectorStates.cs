@@ -54,7 +54,7 @@ public sealed partial class LayoutTree
         InvalidateSelectors(parent);
     }
 
-    private void InvalidateRelations(int id, bool branch = false)
+    private void InvalidateRelations(int id, bool branch = false, string? changedAttribute = null)
     {
         if (!_css.Relational) return;
         // RelativeMatch walks DOM children, so a document :has() cannot
@@ -73,7 +73,7 @@ public sealed partial class LayoutTree
 
         void Visit(int candidate)
         {
-            if (!_dom.IsElement(candidate) || !_css.RelationalSubject(candidate)) return;
+            if (!_dom.IsElement(candidate) || !_css.RelationalSubject(candidate, changedAttribute)) return;
             _style.Add(candidate);
             if (_css.RelationalDescendants)
             {

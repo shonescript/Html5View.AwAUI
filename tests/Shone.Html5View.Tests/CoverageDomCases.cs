@@ -42,10 +42,11 @@ internal static partial class Program
             "<script>window.sequence=(window.sequence||'')+'inline/';document.getElementById('log').textContent=window.sequence</script>");
         page.Layout(new TestTextEngine(), new Size(300, 120));
         page.AdvanceFrame(0);
-        // External script fetching is host-owned and is not wired into this
-        // parser path yet. The inline parser barrier still remains ordered.
-        Require(page.GetText("log") == "inline/",
-            "inline parser work was disturbed by an external script tag: " + page.GetText("log"));
+        Require(page.GetText("log") == (deferred ? "inline/" : "external/inline/"),
+            "incorrect data script order at the inline parser barrier: " + page.GetText("log"));
+        page.Evaluate("log.textContent=window.sequence");
+        Require(page.GetText("log") == (deferred ? "inline/external/" : "external/inline/"),
+            "data script did not execute once in document order: " + page.GetText("log"));
     }
 
     private static void DataScriptBeforeLoad()
@@ -55,7 +56,7 @@ internal static partial class Program
             "<script>window.sequence=(window.sequence||'')+'inline/';addEventListener('load',()=>log.textContent=window.sequence+'load')</script>");
         page.Layout(new TestTextEngine(), new Size(300, 120));
         page.AdvanceFrame(0);
-        Require(page.GetText("log") == "inline/load", "load ordering changed when an external script was present: " + page.GetText("log"));
+        Require(page.GetText("log") == "data/inline/load", "data script load order: " + page.GetText("log"));
     }
 
     private static void DynamicDataScriptRunsOnce()
@@ -63,10 +64,12 @@ internal static partial class Program
         string source = DataScript("window.externalRuns=(window.externalRuns||0)+1");
         using var page = HtmlDocument.ParseTrusted("<output id=log>pending</output><script>" +
             "const script=document.createElement('script');script.src='" + source + "';" +
-            "script.onload=()=>log.textContent=String(window.externalRuns);document.head.appendChild(script)</script>");
+            "script.onload=()=>log.textContent+=String(window.externalRuns);document.head.appendChild(script);" +
+            "log.textContent=String(window.externalRuns||0)+'/'</script>");
         page.Layout(new TestTextEngine(), new Size(300, 120));
         page.AdvanceFrame(0);
-        Require(page.GetText("log") == "pending", "dynamic external script changed the document unexpectedly: " + page.GetText("log"));
+        page.AdvanceFrame(16);
+        Require(page.GetText("log") == "0/1", "dynamic data script must load asynchronously once: " + page.GetText("log"));
     }
 
     private static void InvalidDataScriptDoesNotBlockParser()
@@ -111,10 +114,28 @@ internal static partial class Program
 
     private static void LongDataScriptResponseRespectsByteLimit()
     {
-        bool threw = false;
-        try { _ = new HtmlHostResponse(200, null, new byte[2_000_001]); }
-        catch (ArgumentOutOfRangeException) { threw = true; }
-        Require(threw, "script response byte limit accepted an oversized payload");
+        // The URL limit is tested separately. Use a short URL and a host reply
+        // to reach the 16 MiB per-script check without first hitting that limit.
+        using var page = HtmlDocument.ParseTrusted("""
+            <output id=log></output><script>
+            const script=document.createElement('script');script.src='/large.js';
+            script.onload=()=>log.textContent+='loaded';
+            script.onerror=()=>log.textContent+='error';
+            document.head.appendChild(script);
+            </script>
+            """);
+        page.Address = new Uri("https://page.example/");
+        List<HtmlHostRequestToken> requests = [];
+        page.SetRequestHandler(requests.Add);
+        page.Layout(new TestTextEngine(), new Size(300, 120));
+        page.AdvanceFrame(0);
+        var payload = new byte[16 * 1024 * 1024 + 1];
+        "log.textContent+='executed';//"u8.CopyTo(payload);
+        Require(requests.Count == 1 && page.CompleteHostRequest(requests[0], new HtmlHostResponse(200, null, payload)),
+            "script response never reached the script loader");
+        page.AdvanceFrame(16);
+        page.AdvanceFrame(32);
+        Require(page.GetText("log") == "error", "oversized script was not rejected: " + page.GetText("log"));
     }
 
     private static void LongDataScriptDoesNotUseUriConstructor()

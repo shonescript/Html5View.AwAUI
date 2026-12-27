@@ -40,7 +40,7 @@ internal static partial class Program
         using var page = Create("""
             <body style="margin:0"><svg style="display:none"><symbol id=s viewBox="0 0 10 10">
               <path id=p fill="#ff0000" d="M0 0H10V10H0Z"/></symbol></svg>
-            <svg id=icon width=20 height=20><use href="#s"/></svg>
+            <svg id=icon width=20 height=20><use href="#s"/><rect width=6 height=6 fill="blue"/></svg>
             """);
         Require(Pixel(Snapshot(page), 10, 10) == Color.Parse("#ff0000"), "sprite did not initially paint");
         page.SetAttribute("p", "fill", "#00ff00");
@@ -49,9 +49,24 @@ internal static partial class Program
         var oldArt = page.Tree.CachedVector(page.Dom.ById("icon"));
         page.SetAttribute("icon", "style", "width:40px;height:40px");
         page.AdvanceFrame(2);
-        Require(Pixel(Snapshot(page), 30, 30) == Color.Parse("#00ff00"), "resized use retained stale artwork bounds");
+        var enlarged = Snapshot(page);
+        Require(Pixel(enlarged, 30, 30) == Color.Parse("#00ff00"), "resized use retained stale artwork bounds");
         Require(!ReferenceEquals(oldArt, page.Tree.CachedVector(page.Dom.ById("icon"))), "resize retained stale vector");
-        Require(Pixel(Snapshot(page), 10, 10) == Color.Parse("#00ff00"), "resize lost the sprite's original colored area");
+        Require(Pixel(enlarged, 3, 3) == Color.Parse("#0000ff") && Pixel(enlarged, 10, 10) == Color.Parse("#00ff00"),
+            "absolute coordinates scaled with a symbol in a root without a viewBox");
+        Require(Cached(page, "icon").IntrinsicSize == new Size(20, 20), "paint viewport changed the intrinsic SVG size");
+
+        using var hover = Create("""
+            <style>svg{display:block;fill:blue}svg:hover{fill:red}</style>
+            <body style="margin:0"><svg id=swatch width=20 height=20><rect width="20" height="20"/></svg>
+            """);
+        Require(Pixel(Snapshot(hover), 10, 10) == Color.Parse("#0000ff"), "initial SVG fill");
+        hover.RoutePointer("pointermove", new PagePointer(10, 10));
+        hover.AdvanceFrame(1);
+        Require(Pixel(Snapshot(hover), 10, 10) == Color.Parse("#ff0000"), "SVG hover retained cached fill");
+        hover.RoutePointer("pointerleave", new PagePointer(-1, -1));
+        hover.AdvanceFrame(2);
+        Require(Pixel(Snapshot(hover), 10, 10) == Color.Parse("#0000ff"), "SVG hover fill did not reset");
     }
 
     private static void UnsupportedSvgResourcesAreContained()

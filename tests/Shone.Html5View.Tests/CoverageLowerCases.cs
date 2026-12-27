@@ -112,25 +112,32 @@ internal static partial class Program
         page.SetRequestHandler(requests.Add);
         page.Layout(new TestTextEngine(), new Size(280, 100));
         Require(requests.Count == 2, "trusted raster requests were not admitted");
-        CompleteLower(page, requests.Single(r => r.Request.Target.EndsWith("without-type.png", StringComparison.Ordinal)), PngFixture(2, 2));
-        CompleteLower(page, requests.Single(r => r.Request.Target.EndsWith("wide.png", StringComparison.Ordinal)), PngFixture(4097, 1));
+        CompleteLower(page, requests.Single(r => r.Request.Target.EndsWith("without-type.png", StringComparison.Ordinal)), PngFixture(8192, 1));
+        CompleteLower(page, requests.Single(r => r.Request.Target.EndsWith("wide.png", StringComparison.Ordinal)), PngFixture(8193, 1));
         var accepted = page.GetBoundingClientRect("ok");
         var rejected = page.GetBoundingClientRect("too-wide");
-        Require(accepted.Width == 2 && rejected.Width == 0,
+        Require(accepted.Width == 8192 && rejected.Width == 0,
             $"raster byte sniffing or decoded-dimension budget failed ({accepted}/{rejected})");
         page.SetAttribute("ok", "src", "data:image/png;base64," + Convert.ToBase64String(PngFixture(3, 1)));
         Require(page.GetBoundingClientRect("ok").Width == 3, "image replacement did not release and reuse its budget");
 
-        using var budgetPage = HtmlDocument.ParseTrusted("<img id=first src='/large-a.png'><img id=second src='/large-b.png'>");
+        // Each image is within the 8 MP limit. Three fill the 24 MP page
+        // budget exactly, so the fourth fails on cumulative pixels alone.
+        using var budgetPage = HtmlDocument.ParseTrusted("""
+            <img id=a src='/a.png'><img id=b src='/b.png'><img id=c src='/c.png'><img id=extra src='/extra.png'>
+            """);
         budgetPage.Address = new Uri("https://page.example/index");
         List<HtmlHostRequestToken> budgetRequests = [];
         budgetPage.SetRequestHandler(budgetRequests.Add);
         budgetPage.Layout(new TestTextEngine(), new Size(320, 120));
-        byte[] largeRaster = PngFixture(3000, 3000);
-        foreach (var request in budgetRequests) CompleteLower(budgetPage, request, largeRaster, "image/png");
-        Require(budgetPage.GetBoundingClientRect("first").Width == 3000 &&
-            budgetPage.GetBoundingClientRect("second").Width == 0,
-            "page pixel budget admitted two images whose combined pixels exceed the limit");
+        byte[] largeRaster = PngFixture(4000, 2000);
+        foreach (var id in new[] { "a", "b", "c", "extra" })
+        {
+            var request = budgetRequests.Single(r => r.Request.Target == $"https://page.example/{id}.png");
+            CompleteLower(budgetPage, request, id == "extra" ? PngFixture(1, 1) : largeRaster, "image/png");
+            Require(budgetPage.GetBoundingClientRect(id).Width == (id == "extra" ? 0 : 4000),
+                "unexpected cumulative page pixel budget result for " + id);
+        }
     }
 
     private static void DynamicLazyHtmlServedRaster()
@@ -181,29 +188,33 @@ internal static partial class Program
 
     private static void ImageResponseMediaTypeIsChecked()
     {
-        using var page = HtmlDocument.ParseTrusted("<img id=photo src='/photo.png'>");
+        using var page = HtmlDocument.ParseTrusted("<img id=photo src='/photo.png'><img id=generic src='/generic.png'>");
         page.Address = new Uri("https://page.example/index");
         List<HtmlHostRequestToken> requests = [];
         page.SetRequestHandler(requests.Add);
         page.Layout(new TestTextEngine(), new Size(240, 80));
-        Require(requests.Count == 1, "initial image request missing");
-        CompleteLower(page, requests[0], PngFixture(2, 1), "text/html");
+        Require(requests.Count == 2, "initial image requests missing");
+        var photo = requests.Single(r => r.Request.Target == "https://page.example/photo.png");
+        var generic = requests.Single(r => r.Request.Target == "https://page.example/generic.png");
+        CompleteLower(page, generic, PngFixture(2, 1), "text/html");
+        Require(page.GetBoundingClientRect("generic").Width == 2, "trusted raster signature fallback failed");
+        CompleteLower(page, photo, PngFixture(2, 1), "image/jpeg");
         Require(page.GetBoundingClientRect("photo").Width == 0,
-            "a restricted image response accepted raster bytes with a conflicting media type");
+            "a JPEG response accepted PNG bytes");
         page.SetAttribute("photo", "src", "/replacement.png");
         page.AdvanceFrame(16);
-        Require(requests.Count == 2, "dynamic image address change was not requested");
-        CompleteLower(page, requests[1], PngFixture(2, 1), "image/png");
+        Require(requests.Count == 3, "dynamic image address change was not requested");
+        CompleteLower(page, requests[2], PngFixture(2, 1), "image/png");
         Require(page.GetBoundingClientRect("photo").Width == 2, "valid image media type did not permit raster decoding");
         page.SetAttribute("photo", "src", "/stale.png");
         page.AdvanceFrame(16);
-        Require(requests.Count == 3, "stale-generation probe request missing");
-        Require(page.CompleteHostRequest(requests[2], new HtmlHostResponse(200,
+        Require(requests.Count == 4, "stale-generation probe request missing");
+        Require(page.CompleteHostRequest(requests[3], new HtmlHostResponse(200,
             [new("content-type", "image/png")], PngFixture(9, 1))), "queued stale image response was rejected");
         page.SetAttribute("photo", "src", "/latest.png");
         page.AdvanceFrame(16);
-        Require(requests.Count == 4, "latest image generation did not start");
-        CompleteLower(page, requests[3], PngFixture(3, 1), "image/png");
+        Require(requests.Count == 5, "latest image generation did not start");
+        CompleteLower(page, requests[4], PngFixture(3, 1), "image/png");
         Require(page.GetBoundingClientRect("photo").Width == 3, "stale image completion published after its source changed");
     }
 

@@ -158,14 +158,17 @@ public sealed partial class PageScript
             _requestFrame?.Invoke();
             return default;
         });
-        engine.SetFunction<string, string, string>("__page_ruleValue", (css, key) => CssCascade.GetProperty(css, key) ?? "");
+        engine.SetFunction<string, string, string>("__page_ruleValue", (css, key) =>
+            CssCascade.GetProperty(css, key, out _, DomTree.MaxStyleSheetBytes) ?? "");
         engine.SetFunction<string, string, string>("__page_rulePriority", (css, key) =>
         {
-            CssCascade.GetProperty(css, key, out bool important);
+            CssCascade.GetProperty(css, key, out bool important, DomTree.MaxStyleSheetBytes);
             return important ? "important" : "";
         });
-        engine.SetFunction<string, string, string?, string>("__page_ruleWrite", CssCascade.SetProperty);
-        engine.SetFunction<string, string>("__page_ruleNames", css => string.Join('\n', CssCascade.InlineNames(css)));
+        engine.SetFunction<string, string, string?, string>("__page_ruleWrite", (css, key, value) =>
+            CssCascade.SetProperty(css, key, value, DomTree.MaxStyleSheetBytes));
+        engine.SetFunction<string, string>("__page_ruleNames", css =>
+            string.Join('\n', CssCascade.DeclarationNames(css, DomTree.MaxStyleSheetBytes)));
     }
 
     private const string StyleBindings = """

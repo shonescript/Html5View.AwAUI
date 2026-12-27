@@ -150,6 +150,8 @@ internal static partial class Program
             </svg><div style="height:170px"></div>
             """);
         At(Snapshot(page), 10, 10, "#135798");
+        // Deliver first-paint timing before checking for a continuing SVG clock.
+        page.AdvanceFrame(1);
         Require(!page.NeedsFrame, "offscreen or unsupported animation scheduled");
         page.ScrollTo(210);
         page.AdvanceFrame(1000);
@@ -302,16 +304,24 @@ internal static partial class Program
 
     private static void FieldMetrics()
     {
-        using var page = Create("""
-            <style>input,textarea{display:block;font-size:16px;line-height:23px}</style>
+        var text = new TestTextEngine();
+        text.Collection.Register(new BoxFontFace("FieldMono", advance: 500));
+        using var page = HtmlDocument.Parse("""
+            <style>input,textarea{display:block;font-family:FieldMono;font-size:16px;line-height:23px}</style>
             <input id=a size=4 value="longer than four"><input id=b size=10><input id=c size=0><input id=d>
             <input id=e size=3 style="width:61px"><textarea id=f rows=4 cols=12></textarea><textarea id=g rows=1 cols=7></textarea>
             """);
+        page.Layout(text, new Size(Width, Height));
+        page.AdvanceFrame(0);
         Rect Box(string id) => page.GetBoundingClientRect(id);
-        Require(Box("b").Width - Box("a").Width == 48 && Box("c").Width == Box("d").Width && Box("e").Width == 61, "input sizes");
-        Require(Box("f").Height == 92 && Box("g").Height == 23 && Box("f").Width - Box("g").Width == 40, "textarea sizes");
+        // Each column is 8px. The border box also includes 4px per side
+        // on a text input and 3px above and below a textarea.
+        Require(Box("b").Width - Box("a").Width == 48 && Box("c").Width == Box("d").Width && Box("e").Width == 69, "input sizes");
+        Require(Box("f").Height == 98 && Box("g").Height == 29 && Box("f").Width - Box("g").Width == 40, "textarea sizes");
         page.SetAttribute("f", "rows", "3");
         page.SetAttribute("a", "size", "10");
-        Require(Box("f").Height == 69 && Box("a").Width == Box("b").Width, "field metric invalidation");
+        Require(Box("f").Height == 75 && Box("a").Width == Box("b").Width, "field metric invalidation");
+        page.SetAttribute("a", "style", "font-family:monospace");
+        Require(Box("a").Width - Box("b").Width == 80, "column widths did not follow the full-em font");
     }
 }

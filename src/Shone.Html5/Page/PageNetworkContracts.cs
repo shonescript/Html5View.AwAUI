@@ -41,8 +41,8 @@ public readonly record struct HtmlHostHeader(string Name, string Value);
 /// <summary>A host-supplied response. Redirect handling, if any, belongs entirely to the host.</summary>
 public sealed class HtmlHostResponse
 {
-    // HTTP resources can contain large script bundles. Opaque host messages
-    // without a validated final URL keep the smaller direct-response limit.
+    // The host response limit applies with or without a final URL. Consumers
+    // such as scripts and XHR enforce their own smaller limits on use.
     public const int MaxResourceBytes = 64 * 1024 * 1024;
     public HtmlHostResponse(int statusCode, IEnumerable<HtmlHostHeader>? headers, ReadOnlyMemory<byte> body)
         : this(statusCode, headers, body, null) { }

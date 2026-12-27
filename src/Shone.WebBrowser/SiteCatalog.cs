@@ -11,6 +11,8 @@ internal static class SiteCatalog
         Default,
         new("awaui", "AwAUI", "C# UI界面", "https://awaui.com/"),
         new("arc", "UiArc", "UI组件", "https://uiarc.dev/"),
+        new("vben", "VBen", "UI组件", "https://www.vben.pro/"),
+        new("shadcn", "ShadCN", "UI组件", "https://www.shadcn.com.cn/docs/components"),
         new("ebtool", "易白", "测试", "https://ebtool.com/zh-CN/html5-test/"),
         new("h5test", "html5test", "测试", "https://html5test.com/"),
         new("fishbowl", "Toolshu Fishbowl", "示例", "https://toolshu.com/fishbowl"),

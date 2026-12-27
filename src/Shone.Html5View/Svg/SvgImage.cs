@@ -14,11 +14,14 @@ namespace Shone.Html5;
 public sealed partial class SvgImage : PageSvg
 {
     private const int MaxChars = 131072;
-    private readonly SvgDocument drawing;
+    private SvgDocument drawing;
     private readonly Size intrinsicSize;
     private readonly Size aspectRatioSize;
     private readonly bool hasIntrinsicDimensions;
     private bool _inlineUserSpace;
+    private sealed record InlineSource(DomTree Dom, int Root, TextEngine Text, CssCascade Css,
+        Dictionary<(int,string),string>? Animated);
+    private InlineSource? _viewportSource;
 
     private SvgImage(SvgDocument drawing, Size? intrinsicSize = null, Size? aspectRatioSize = null, bool hasIntrinsicDimensions = true)
     {
@@ -115,7 +118,18 @@ public sealed partial class SvgImage : PageSvg
     private Size _size;
     public override bool Draw(DrawingContext dc, Rect bounds, Color currentColor)
     {
-        var size = new Size(bounds.Width, bounds.Height);
+        var size = bounds.Size;
+        if (_viewportSource is { } source && drawing.ViewBox.Size != size)
+        {
+            // AwAUI resolves percentage lengths and <use> viewports during parsing.
+            // Rebuild against the content box without changing intrinsic layout
+            // dimensions or scaling absolute SVG coordinates with the viewport.
+            var resized = BuildInline(source.Dom, source.Root, source.Text, source.Css, source.Animated, size);
+            if (resized == null) return false;
+            drawing = resized.drawing;
+            _layers = resized._layers;
+            _recording = null;
+        }
         if (_recording == null || _size != size || (_layers != null || drawing.UsesCurrentColor) && _options?.CurrentColor != currentColor)
         {
             _size = size;
@@ -163,11 +177,16 @@ public sealed partial class SvgImage : PageSvg
         dc.Restore();
     }
 
-    public static PageSvg? Build(DomTree dom, int root, TextEngine text, CssCascade css, Dictionary<(int,string),string>? animated = null)
+    public static PageSvg? Build(DomTree dom, int root, TextEngine text, CssCascade css, Dictionary<(int,string),string>? animated = null) =>
+        BuildInline(dom, root, text, css, animated, null);
+
+    private static SvgImage? BuildInline(DomTree dom, int root, TextEngine text, CssCascade css,
+        Dictionary<(int,string),string>? animated, Size? viewport)
     {
         var limits = Options(text);
         var xml = new StringBuilder();
         int nodes = 0, start = 0, missing = 0;
+        bool dependsOnViewport = false;
         List<(int Begin, int End, Filter? Effect, int Foreign)>? slices = null;
         var definitions = new StringBuilder();
         var references = new HashSet<int>();
@@ -178,6 +197,8 @@ public sealed partial class SvgImage : PageSvg
             drawing!.Diagnostics.Any(d => d.Code is not (SvgDiagnosticCode.MissingReference or SvgDiagnosticCode.UnsupportedFeature)) ||
             drawing.IntrinsicSize.Width > 1_000_000 || drawing.IntrinsicSize.Height > 1_000_000) return null;
         var image = new SvgImage(drawing) { _missing = missing, _inlineUserSpace = !drawing.HasViewBox };
+        if (viewport == null && image._inlineUserSpace && dependsOnViewport)
+            image._viewportSource = new(dom, root, text, css, animated);
         if (slices != null)
         {
             // Retain document order and isolate the filter to the affected root child.
@@ -251,6 +272,7 @@ public sealed partial class SvgImage : PageSvg
                 return true; // Foreign content is recorded separately, never passed to the SVG resource parser.
             if (tag == "use")
             {
+                dependsOnViewport = true;
                 string? href = (dom.Attribute(id, "href") ?? dom.Attribute(id, "xlink:href"))?.Trim();
                 if (href is not { Length: > 1 and <= 256 } || href[0] != '#' || !dom.IsSvg(dom.ById(href[1..])))
                 {
@@ -277,8 +299,11 @@ public sealed partial class SvgImage : PageSvg
                     "fill-rule" => "nonzero", "fill-opacity" => Attribute("stroke-opacity") ?? "1",
                     "stroke" => "none", _ => Attribute(name)
                 };
+                if (id == root && viewport is { } size && name is "width" or "height")
+                    attribute = (name == "width" ? size.Width : size.Height).ToString(CultureInfo.InvariantCulture);
                 if (id == root && attribute is null or "inherit" or "unset") attribute = inheritedPaint.Value(name);
                 if (attribute == null) continue;
+                if (id != root && attribute.EndsWith('%')) dependsOnViewport = true;
                 if (name is "color" or "fill" or "stroke" or "stroke-width" or "stroke-dasharray" or "stroke-dashoffset" or "stroke-miterlimit" or
                     "stroke-linecap" or "stroke-linejoin" or "fill-rule" or "fill-opacity" or "stroke-opacity")
                     attribute = css.VectorAttribute(id, attribute);

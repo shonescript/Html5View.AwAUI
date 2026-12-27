@@ -4,6 +4,18 @@ namespace Shone.Html5;
 
 public sealed partial class CssCascade
 {
+    // A single positive :is(), :where() or nesting reference constrains
+    // the same node. Follow just one required path through the shared groups,
+    // never a disjunction, negation, :has() anchor or filtered ordinal.
+    private static Part[]? RequiredOption(Part subject)
+    {
+        foreach (ref readonly var test in subject.Tests.AsSpan())
+            if (test is { Name: "", Op: ':' or '&', Negated: false, Nth: null,
+                    Options.Alternatives: [{ Length: > 0 } option] })
+                return option;
+        return null;
+    }
+
     // Each selector has one subject bucket. Pseudo-elements use the same matcher,
     // with separate indices so a content query never inspects the opposite side.
     private sealed class RuleIndex
@@ -21,13 +33,15 @@ public sealed partial class CssCascade
         {
             var subject = parts[0];
             // [id=x] and [class~=x] can use the same exact-token buckets as #x and .x.
-            if (id == null)
-                foreach (ref readonly var test in subject.Tests.AsSpan())
-                {
-                    if (test.Name == "id" && test.Op == '=') id = test.Value;
-                    if (test.Name == "class" && test.Op == '~') cls ??= test.Value;
-                }
+            if (id == null) FindKey(subject, ref id, ref cls);
             bool simple = subject.Tests.Length == 0 || subject.Tests.Length == 1 && (id != null || cls != null);
+            // Keep the full matcher for the wrapper and its combinators. The
+            // inner key only rules out unrelated elements.
+            for (var inner = subject; id == null && cls == null && RequiredOption(inner) is { } option;)
+            {
+                inner = option[0];
+                FindKey(inner, ref id, ref cls);
+            }
             var rule = new Rule(parts, rank, values, variables, content, hasContent ? (important ? Important | rank : rank) : 0,
                 simple, id == null && cls == null && subject.Tag != null, guard, starting);
             HasContent |= hasContent;
@@ -40,6 +54,15 @@ public sealed partial class CssCascade
                 Require(Attributes.Count <= 256);
             }
             else Universal.Append(rule);
+        }
+
+        private static void FindKey(Part part, ref string? id, ref string? cls)
+        {
+            foreach (ref readonly var test in part.Tests.AsSpan())
+            {
+                if (test.Name == "id" && test.Op == '=') id = test.Value;
+                if (test.Name == "class" && test.Op == '~') cls ??= test.Value;
+            }
         }
 
         private static void AddTo(Dictionary<string, RuleBucket> index, string key, Rule rule)
@@ -125,9 +148,12 @@ public sealed partial class CssCascade
     private static AncestorMask RequiredAncestors(Part[] parts)
     {
         AncestorMask mask = default;
-        for (int i = 1; i < parts.Length; ++i)
+        // In :is(.parent > *), .parent is still required even though the
+        // outer subject has neither a class nor an explicit combinator.
+        for (Part[]? path = parts; path != null; path = RequiredOption(path[0]))
+        for (int i = 1; i < path.Length; ++i)
         {
-            var part = parts[i];
+            var part = path[i];
             // For A + B C, B is an ancestor of C but A is not. A selector
             // inside a functional pseudo-class can be optional or negated.
             if (part.Adjacent || IsHostPart(part)) continue;

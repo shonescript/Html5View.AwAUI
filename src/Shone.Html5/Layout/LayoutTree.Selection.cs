@@ -220,17 +220,17 @@ public sealed partial class LayoutTree
         _dom.HoverTarget = hover;
         _dom.PressedTarget = pressed;
         if (!TracksPointer || oldHover == hover && oldPressed == pressed) return false;
-        InvalidateBranches(oldHover, hover);
-        InvalidateBranches(oldPressed, pressed);
+        InvalidateBranches(oldHover, hover, pointer: true);
+        InvalidateBranches(oldPressed, pressed, pointer: true);
         return true;
     }
 
     // Only the two branches below the common ancestor change pseudo-class.
-    private void InvalidateBranches(int previous, int current)
+    private void InvalidateBranches(int previous, int current, bool pointer = false)
     {
         if (previous == current || _all) return;
         int a = previous, b = current, left = -1, right = -1;
-        bool descend = _dom.HasShadow || _css.BranchDescendants;
+        bool descend = !pointer && (_dom.HasShadow || _css.BranchDescendants);
         int depth = Depth(a) - Depth(b);
         while (depth > 0) { left = a; a = Visit(a); depth--; }
         while (depth < 0) { right = b; b = Visit(b); depth++; }
@@ -249,7 +249,26 @@ public sealed partial class LayoutTree
 
         int Visit(int node)
         {
-            if (!descend && _dom.IsElement(node))
+            if (pointer && _dom.IsElement(node))
+            {
+                // Inspect each changed ancestor. Invalidating the highest one
+                // unconditionally would restyle the entire page on entry.
+                // A shadow root elsewhere in the document is independent.
+                // Retain full handling at hosts, inside roots and across slots.
+                bool boundary = _dom.HasShadow && (_dom.IsShadowHost(node) ||
+                    _dom.ShadowScope(node) >= 0 || _dom.AssignedSlot(node) >= 0);
+                var effect = boundary ? CssCascade.PointerEffect.Related : _css.PointerChange(node);
+                if (effect == CssCascade.PointerEffect.Related) StateChanged(node, branch: true);
+                else
+                {
+                    if (_dom.HasShadow) InvalidateHostContexts(node);
+                    _style.Add(node);
+                    // SVG paint properties live in the retained vector, not BoxStyle.
+                    if (effect != CssCascade.PointerEffect.Local || _dom.IsSvg(node)) _subtrees.Add(node);
+                    if (effect == CssCascade.PointerEffect.Following) InvalidateFollowing(node);
+                }
+            }
+            else if (!descend && _dom.IsElement(node))
             {
                 _style.Add(node);
                 InvalidateFollowing(node);

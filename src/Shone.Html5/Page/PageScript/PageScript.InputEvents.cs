@@ -67,7 +67,8 @@ public sealed partial class PageScript
               if(this._path)return;
               Object.assign(this,new MouseEvent(type,{bubbles,cancelable,view,detail,screenX,screenY,
                 clientX,clientY,ctrlKey,altKey,shiftKey,metaKey,button,relatedTarget}));
-              trustedEvents.delete(this);
+              // Object.assign cannot reset the target and cancellation state held in eventStates.
+              super.initEvent(this.type,this.bubbles,this.cancelable);
             }
           }
           class WheelEvent extends MouseEvent {

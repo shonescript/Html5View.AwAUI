@@ -407,7 +407,7 @@ public sealed partial class LayoutTree
         }
         if (!_all)
         {
-            InvalidateRelations(id);
+            InvalidateRelations(id, changedAttribute: kind == DomChange.Attribute ? name : null);
             InvalidateOrdinals(id);
             if (_dom.HasShadow) InvalidateHostContexts(id, name);
             if (kind != DomChange.Attribute || name == "dir") InvalidateAutomaticDirection(_dom.IsElement(id) ? id : _dom.FlatParent(id));

@@ -159,6 +159,7 @@ internal static class Program
             {
                 G3TasksChecks.Run();
                 G3TasksSharedChecks.Run();
+                G3ModuleChecks.Run();
                 RunG3DocumentChecks();
                 G3VariableChecks.Run();
                 G3MediaChecks.Run();

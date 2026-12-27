@@ -45,20 +45,30 @@ internal static partial class Program
         Case("H-0479", ShadowComponentSmoke);
 
         for (int i = 1; i <= 3; i++) Case($"H-0480[{i}]", WindowBoundarySmoke);
-        Case("H-0482", WorkerBoundarySmoke);
-        Case("H-0483", WorkerBoundarySmoke);
-        for (int i = 1; i <= 3; i++) Case($"H-0484[{i}]", WorkerBoundarySmoke);
-        Case("H-0485", WorkerBoundarySmoke);
+        Case("H-0482", () => WorkerBoundarySmoke("new Worker()", "TypeError"));
+        Case("H-0483", () => WorkerBoundarySmoke("new Worker('x',{type:'invalid'})", "TypeError"));
+        Case("H-0484[1]", () => WorkerBoundarySmoke("new Worker('  ')", "SyntaxError"));
+        Case("H-0484[2]", () => WorkerBoundarySmoke("new Worker('x'.repeat(8193))", "QuotaExceededError"));
+        Case("H-0484[3]", () => WorkerBoundarySmoke("start('x'.repeat(8192))", "NotSupportedError"));
+        Case("H-0485", () => WorkerBoundarySmoke("start('data:text/javascript,window.leaked=true')", "NotSupportedError"));
 
         for (int i = 1; i <= 3; i++) Case($"H-0486[{i}]", MessagingSmoke);
         for (int i = 1; i <= 2; i++) Case($"H-0487[{i}]", MessagingSmoke);
         for (int i = 1; i <= 3; i++) Case($"H-0488[{i}]", MessagingSmoke);
         Case("H-0489", MessagingSmoke);
-        for (int i = 1; i <= 2; i++) Case($"H-0490[{i}]", WorkerBoundarySmoke);
-        Case("H-0491", WorkerBoundarySmoke);
-        Case("H-0492", WorkerBoundarySmoke);
-        Case("H-0493", WorkerBoundarySmoke);
-        Case("H-0494", WorkerBoundarySmoke);
+        Case("H-0490[1]", () => WorkerBoundarySmoke("start('job.js','classic').postMessage(1)", "NotSupportedError"));
+        Case("H-0490[2]", () => WorkerBoundarySmoke("start('job.js','module').postMessage(1)", "NotSupportedError"));
+        Case("H-0491", () => WorkerBoundarySmoke("start('blob:unknown').postMessage(()=>{})", "DataCloneError/NotSupportedError"));
+        Case("H-0492", () => WorkerBoundarySmoke("const w=start('job.js');w.terminate();w.terminate();record('done')", "done"));
+        Case("H-0493", () => WorkerBoundarySmoke("""
+            const workers=[];
+            try { for(let i=0;i<33;i++)workers.push(new Worker('job.js')) }
+            finally { record(workers.length);for(const w of workers)w.terminate() }
+            """, "32/QuotaExceededError"));
+        Case("H-0494", () => WorkerBoundarySmoke("""
+            const w=start('blob:test'),buffer=new ArrayBuffer(4);
+            w.postMessage(buffer,[buffer]);record(buffer.byteLength);w.terminate();
+            """, "0"));
         for (int i = 1; i <= 3; i++) Case($"H-0495[{i}]", FrameBoundarySmoke);
         Case("H-0496", FrameBoundarySmoke);
         for (int i = 1; i <= 3; i++) Case($"H-0497[{i}]", FrameBoundarySmoke);
@@ -137,10 +147,31 @@ internal static partial class Program
         Require(page.GetText("log") == "function", "window.open capability disappeared");
     }
 
-    private static void WorkerBoundarySmoke()
+    // This host exposes Worker for compatibility, but cannot run a worker
+    // realm. Startup failure is asynchronous and must not fetch or execute code.
+    private static void WorkerBoundarySmoke(string script, string expected)
     {
-        using var page = UpperPage("<script>log.textContent=String(typeof Worker)</script>");
-        Require(page.GetText("log") == "undefined", "unsupported worker capability was advertised");
+        using var page = HtmlDocument.ParseTrusted($$"""
+            <output id=log></output><script>
+            const events=[];
+            function record(value){events.push(value);log.textContent=events.join('/')}
+            function start(url,type='classic'){
+              const worker=new Worker(url,{type});
+              worker.addEventListener('error',e=>record(e.error.name));
+              worker.addEventListener('message',()=>record('message'));
+              return worker;
+            }
+            try { {{script}} } catch(e) { record(e.name) }
+            </script>
+            """);
+        page.Address = new Uri("https://page.example/index");
+        int requests = 0;
+        page.SetRequestHandler(_ => requests++);
+        page.Layout(new TestTextEngine(), new Size(360, 180));
+        page.AdvanceFrame(16);
+        page.AdvanceFrame(32);
+        page.Evaluate("if(window.leaked)record('leaked')");
+        Require(requests == 0 && page.GetText("log") == expected, "worker boundary: " + page.GetText("log"));
     }
 
     private static void MessagingSmoke()

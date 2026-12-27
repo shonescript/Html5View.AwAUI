@@ -11,7 +11,7 @@ public sealed partial class PageScript
     private readonly JsDictionaryModuleResolver? _modules;
     private readonly Dictionary<string, ExternalModuleSource> _externalModules = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsModule> _compiledExternalModules = new(StringComparer.Ordinal);
-    private readonly IJsModuleResolver? _moduleResolver;
+    private readonly PageModuleResolver _moduleResolver;
     private readonly HashSet<string> _openModules = [];
     private readonly Dictionary<string, List<Action<Exception?>>> _moduleCompletions = new(StringComparer.Ordinal);
     private Queue<(string Id, List<Action<Exception?>> Callbacks, Exception? Error)>? _settledModules;
@@ -27,7 +27,14 @@ public sealed partial class PageScript
     public sealed record ExternalModuleSource(string Id, byte[] Bytes, string Source);
     public static string ModuleCacheKey(string id, string? type) => id + "\0" + (type ?? "");
 
-    private sealed record DynamicModuleNode(Uri Address, Uri Referrer, string? Type, bool Root);
+    private sealed class DynamicModuleNode(Uri address, Uri referrer, string? type, bool root)
+    {
+        public readonly Uri Address = address;
+        public readonly Uri Referrer = referrer;
+        public readonly string? Type = type;
+        public readonly bool Root = root;
+        public HtmlHostRequestToken? Token;
+    }
 
     private sealed class DynamicModuleGraph(
         string specifier, JsDynamicImportPhase phase, Action<JsModuleSource?, Exception?> complete)
@@ -37,27 +44,31 @@ public sealed partial class PageScript
         public readonly Action<JsModuleSource?, Exception?> Complete = complete;
         public readonly Queue<DynamicModuleNode> Pending = [];
         public readonly HashSet<string> Discovered = new(StringComparer.Ordinal);
-        public DynamicModuleNode? CurrentNode;
+        public readonly HashSet<DynamicModuleNode> Active = [];
         public JsModuleSource? RootSource;
-        public HtmlHostRequestToken? Token;
         public CancellationTokenRegistration CancellationRegistration;
-        public long Generation;
         public long Bytes;
-        public int ModuleCount;
         public int CancellationQueued;
         public volatile bool IsCompleted;
     }
 
-    private readonly HashSet<DynamicModuleGraph> _dynamicModuleGraphs = [];
-    private readonly ConcurrentQueue<(DynamicModuleGraph Graph, long Generation,
+    private readonly LinkedList<DynamicModuleGraph> _dynamicModuleGraphs = new();
+    private readonly ConcurrentQueue<(DynamicModuleGraph Graph, DynamicModuleNode? Node,
         HtmlHostResponse? Response, Exception? Error)> _dynamicModuleCompletions = new();
     private readonly ConcurrentQueue<DynamicModuleGraph> _dynamicModuleCancellations = new();
-    private readonly HashSet<string> _dynamicModuleCacheKeys = new(StringComparer.Ordinal);
+    private int _activeDynamicModuleRequests;
+    private bool _modulePumpDeferred;
+    private int _dynamicModuleCacheCount;
     private long _dynamicModuleCacheBytes;
+    // The engine also owns static and inline modules. Keep room for those when
+    // a page has filled its dynamic cache.
+    private const int MaxPageModules = 2048;
     private const int MaxDynamicModuleGraphs = 16;
-    private const int MaxDynamicModulesPerGraph = 64;
+    private const int MaxDynamicRequestsPerGraph = 8;
+    private const int MaxDynamicRequestsPerPage = 16;
+    private const int MaxDynamicModulesPerGraph = 512;
     private const int MaxDynamicModuleBytesPerGraph = 16 * 1024 * 1024;
-    private const int MaxDynamicModulesPerPage = 128;
+    private const int MaxDynamicModulesPerPage = 1024;
     private const int MaxDynamicModuleCacheBytesPerPage = 32 * 1024 * 1024;
 
     private sealed class PageModuleResolver(PageScript page) : IJsDynamicModuleResolver
@@ -84,23 +95,31 @@ public sealed partial class PageScript
                 string cacheKey = ModuleCacheKey(id, type);
                 if (!page._externalModules.TryGetValue(cacheKey, out var external))
                     return page._modules!.Resolve(specifier, referrerId);
-                string canonicalKey = ModuleCacheKey(external.Id, type);
-                if (!page._compiledExternalModules.TryGetValue(canonicalKey, out JsModule? typed))
-                {
-                    var options = ExternalOptions(external.Id);
-                    typed = type switch
-                    {
-                        "json" => JsCompiler.CompileJsonModule(DecodeUtf8(external.Bytes), options),
-                        "text" => JsCompiler.CreateTextModule(DecodeUtf8(external.Bytes), options),
-                        "bytes" => JsCompiler.CreateBytesModule(external.Bytes, options),
-                        not null => JsCompiler.CreateTextModule("", options),
-                        _ => JsCompiler.CompileModule(external.Source, options)
-                    };
-                    if (page._compiledExternalModules.Count < 128) page._compiledExternalModules[canonicalKey] = typed;
-                }
-                return new(type is null ? external.Id : external.Id + "#" + type, typed);
+                return GetOrCompile(external, type);
             }
             return page._modules!.Resolve(specifier, referrerId);
+        }
+
+        // Jaunt binds each ID to the same template for the lifetime of the
+        // realm. The bounded source registry owns one template per URL/type,
+        // including modules reached through redirect aliases or another graph.
+        public JsModuleSource GetOrCompile(ExternalModuleSource external, string? type)
+        {
+            string canonicalKey = ModuleCacheKey(external.Id, type);
+            if (!page._compiledExternalModules.TryGetValue(canonicalKey, out JsModule? module))
+            {
+                var options = ExternalOptions(external.Id);
+                module = type switch
+                {
+                    "json" => JsCompiler.CompileJsonModule(DecodeUtf8(external.Bytes), options),
+                    "text" => JsCompiler.CreateTextModule(DecodeUtf8(external.Bytes), options),
+                    "bytes" => JsCompiler.CreateBytesModule(external.Bytes, options),
+                    not null => JsCompiler.CreateTextModule("", options),
+                    _ => JsCompiler.CompileModule(external.Source, options)
+                };
+                page._compiledExternalModules.Add(canonicalKey, module);
+            }
+            return new(type is null ? external.Id : external.Id + "#" + type, module);
         }
 
         public void ResolveDynamicImport(string specifier, string? referrerId,
@@ -269,28 +288,41 @@ public sealed partial class PageScript
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentNullException.ThrowIfNull(source);
-        string cacheKey = ModuleCacheKey(id, type);
-        var external = new ExternalModuleSource(id, bytes.ToArray(), source);
-        _externalModules[cacheKey] = external;
-        if (requestedId is { Length: > 0 } && requestedId != id)
-            _externalModules[ModuleCacheKey(requestedId, type)] = external;
-        if (type != null) return [];
-        JsModule module = JsCompiler.CompileModule(source, new JsCompileOptions
+        var external = GetOrRegisterExternalModule(id, type, requestedId, bytes, source);
+        return type == null ? _moduleResolver.GetOrCompile(external, type).Module.RequestedModuleRequests : [];
+    }
+
+    private ExternalModuleSource GetOrRegisterExternalModule(string id, string? type, string? requestedId,
+        ReadOnlyMemory<byte> bytes, string? source = null, DynamicModuleGraph? graph = null)
+    {
+        // Separate graphs can finish requests for the same module in either
+        // order. A late reply must not replace the original bytes or template.
+        string key = ModuleCacheKey(id, type);
+        string? alias = requestedId is { Length: > 0 } && requestedId != id ? ModuleCacheKey(requestedId, type) : null;
+        ExternalModuleSource? external = alias == null ? null : _externalModules.GetValueOrDefault(alias);
+        external ??= _externalModules.GetValueOrDefault(key);
+        if (graph != null)
+            ChargeDynamicModuleBytes(graph, Math.Max(bytes.Length, external?.Bytes.Length ?? 0));
+        if (external == null)
         {
-            SourceName = id,
-            MaxSourceLength = CompileOptions.MaxSourceLength,
-            MaxNestingDepth = CompileOptions.MaxNestingDepth,
-            MaxNodes = CompileOptions.MaxNodes,
-            Timeout = CompileDeadline
-        });
-        if (_compiledExternalModules.Count < 128) _compiledExternalModules[cacheKey] = module;
-        return module.RequestedModuleRequests;
+            if (_externalModules.Count >= MaxPageModules)
+                throw new InvalidOperationException("External module registry limit exceeded.");
+            if (graph != null) ReserveDynamicModuleCache(bytes.Length);
+            external = new ExternalModuleSource(id, bytes.ToArray(), source ?? DecodeDynamicModuleSource(bytes.Span));
+            _externalModules.Add(key, external);
+        }
+        if (alias != null) RegisterExternalModuleAlias(external.Id, requestedId!, type);
+        return external;
     }
 
     public void RegisterExternalModuleAlias(string id, string requestedId, string? type)
     {
         if (id == requestedId || !_externalModules.TryGetValue(ModuleCacheKey(id, type), out var source)) return;
-        _externalModules[ModuleCacheKey(requestedId, type)] = source;
+        string alias = ModuleCacheKey(requestedId, type);
+        if (_externalModules.ContainsKey(alias)) return;
+        if (_externalModules.Count >= MaxPageModules)
+            throw new InvalidOperationException("External module registry limit exceeded.");
+        _externalModules.Add(alias, source);
     }
 
     private void StartDynamicModuleGraph(string specifier, string? referrerId,
@@ -326,7 +358,7 @@ public sealed partial class PageScript
 
         var copiedAttributes = attributes.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         var graph = new DynamicModuleGraph(specifier, phase, complete);
-        _dynamicModuleGraphs.Add(graph);
+        _dynamicModuleGraphs.AddLast(graph);
         if (cancellationToken.CanBeCanceled)
             graph.CancellationRegistration = cancellationToken.Register(static state =>
             {
@@ -338,7 +370,7 @@ public sealed partial class PageScript
 
         string? type = copiedAttributes.GetValueOrDefault("type");
         EnqueueDynamicModule(graph, address, DynamicModuleReferrer(referrerId, address), type, root: true);
-        PumpDynamicModuleGraph(graph);
+        PumpDynamicModuleGraphs();
     }
 
     private Uri DynamicModuleReferrer(string? referrerId, Uri fallback)
@@ -436,50 +468,77 @@ public sealed partial class PageScript
         string id = ModuleAddressId(address);
         string key = ModuleCacheKey(id, type);
         if (!graph.Discovered.Add(key)) return;
-        if (++graph.ModuleCount > MaxDynamicModulesPerGraph)
-            throw new InvalidOperationException("Dynamic module graph module limit exceeded.");
+        if (graph.Discovered.Count > MaxDynamicModulesPerGraph)
+            throw new InvalidOperationException($"Dynamic module graph module limit exceeded. Maximum: {MaxDynamicModulesPerGraph}.");
         graph.Pending.Enqueue(new(address, referrer, type, root));
     }
 
-    private void PumpDynamicModuleGraph(DynamicModuleGraph graph)
+    private void PumpDynamicModuleGraphs()
     {
-        if (graph.IsCompleted || _engine == null) return;
-        try
+        if (_engine == null || _modulePumpDeferred) return;
+        // Give each graph one turn per round. Keep the cursor between batches
+        // so the graph that just freed a slot cannot monopolize it.
+        int stalled = 0;
+        bool worked = false;
+        while (stalled < _dynamicModuleGraphs.Count)
         {
-            while (graph.Pending.TryDequeue(out var node))
+            var first = _dynamicModuleGraphs.First!;
+            var graph = first.Value;
+            if (worked && graph.Pending.Count != 0 && Stopwatch.GetElapsedTime(_start) >= TaskSlice)
             {
-                string requestedId = ModuleAddressId(node.Address);
-                string requestedKey = ModuleCacheKey(requestedId, node.Type);
-                if (_externalModules.TryGetValue(requestedKey, out var cached))
-                {
-                    if (cached.Bytes.Length > MaxDynamicModuleBytesPerGraph - graph.Bytes)
-                        throw new InvalidOperationException("Dynamic module graph byte limit exceeded.");
-                    graph.Bytes += cached.Bytes.Length;
-                    RegisterExternalModuleAlias(cached.Id, requestedId, node.Type);
-                    ProcessDynamicModuleSource(graph, node, cached.Id);
-                    continue;
-                }
-                StartDynamicModuleFetch(graph, node);
+                // A long cache-only traversal has no transport completion to
+                // wake the next turn. A null node resumes this same cursor.
+                _modulePumpDeferred = true;
+                _dynamicModuleCompletions.Enqueue((graph, null, null, null));
+                _requestFrame?.Invoke();
                 return;
             }
-            if (graph.RootSource == null)
-                throw new InvalidOperationException($"Cannot find module '{graph.Specifier}'");
-            CompleteDynamicModuleGraph(graph, graph.RootSource, null);
+            _dynamicModuleGraphs.RemoveFirst();
+            _dynamicModuleGraphs.AddLast(first);
+            stalled++;
+            if (Volatile.Read(ref graph.CancellationQueued) != 0 || !graph.Pending.TryPeek(out var node)) continue;
+            string key = ModuleCacheKey(ModuleAddressId(node.Address), node.Type);
+            if (!_externalModules.TryGetValue(key, out var cached) &&
+                (graph.Active.Count >= MaxDynamicRequestsPerGraph || _activeDynamicModuleRequests >= MaxDynamicRequestsPerPage))
+                continue;
+            graph.Pending.Dequeue();
+            stalled = 0;
+            worked = true;
+            try
+            {
+                if (cached != null)
+                {
+                    ChargeDynamicModuleBytes(graph, cached.Bytes.Length);
+                    ProcessDynamicModuleSource(graph, node, cached);
+                    FinishDynamicModuleGraphIfReady(graph);
+                }
+                else StartDynamicModuleFetch(graph, node);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                CompleteDynamicModuleGraph(graph, null, error);
+            }
         }
-        catch (Exception error) when (error is not OutOfMemoryException)
-        {
-            CompleteDynamicModuleGraph(graph, null, error);
-        }
+    }
+
+    private void FinishDynamicModuleGraphIfReady(DynamicModuleGraph graph)
+    {
+        // Only loading overlaps. Jaunt links and evaluates the complete graph
+        // in source order even when sibling responses arrive in reverse.
+        if (graph.Pending.Count != 0 || graph.Active.Count != 0 || Volatile.Read(ref graph.CancellationQueued) != 0) return;
+        if (graph.RootSource == null)
+            throw new InvalidOperationException($"Cannot find module '{graph.Specifier}'");
+        CompleteDynamicModuleGraph(graph, graph.RootSource, null);
     }
 
     private void StartDynamicModuleFetch(DynamicModuleGraph graph, DynamicModuleNode node)
     {
-        graph.CurrentNode = node;
-        long generation = Interlocked.Increment(ref graph.Generation);
+        graph.Active.Add(node);
+        _activeDynamicModuleRequests++;
         if (node.Address.Scheme == "blob")
         {
             var response = ReadBlobScript(node.Address.AbsoluteUri, true, node.Type);
-            _dynamicModuleCompletions.Enqueue((graph, generation, response,
+            _dynamicModuleCompletions.Enqueue((graph, node, response,
                 response == null ? new IOException("Unknown, revoked or incompatible object URL.") : null));
             _requestFrame?.Invoke();
             return;
@@ -490,14 +549,13 @@ public sealed partial class PageScript
         var options = new HtmlFetchOptions(false, false, "", "same-origin", CorsMode: true, ReferrerSource: referrer);
         HtmlHostRequestToken? token = _startFetch?.Invoke("GET", target, default, headers, options, (response, error) =>
         {
-            if (graph.IsCompleted || Volatile.Read(ref graph.Generation) != generation) return;
-            _dynamicModuleCompletions.Enqueue((graph, generation, response, error));
+            if (graph.IsCompleted) return;
+            _dynamicModuleCompletions.Enqueue((graph, node, response, error));
             _requestFrame?.Invoke();
         });
         if (token == null) throw new InvalidOperationException("No explicit module request handler is configured.");
-        graph.Token = token;
-        if (graph.IsCompleted || Volatile.Read(ref graph.Generation) != generation)
-            _cancelFetch?.Invoke(token);
+        node.Token = token;
+        if (graph.IsCompleted) _cancelFetch?.Invoke(token);
     }
 
     private void DeliverDynamicModuleCompletions(JsEngine engine)
@@ -518,13 +576,6 @@ public sealed partial class PageScript
     {
         while (_dynamicModuleCancellations.TryDequeue(out var cancelled))
         {
-            if (cancelled.IsCompleted) continue;
-            Interlocked.Increment(ref cancelled.Generation);
-            if (cancelled.Token is { } token)
-            {
-                cancelled.Token = null;
-                _cancelFetch?.Invoke(token);
-            }
             CompleteDynamicModuleGraph(cancelled, null,
                 new OperationCanceledException("Dynamic module import was cancelled."));
         }
@@ -532,36 +583,28 @@ public sealed partial class PageScript
         int count = Math.Min(64, _dynamicModuleCompletions.Count);
         while (count-- > 0 && _dynamicModuleCompletions.TryDequeue(out var item))
         {
+            if (item.Node == null)
+            {
+                _modulePumpDeferred = false;
+                continue;
+            }
             DynamicModuleGraph graph = item.Graph;
-            if (graph.IsCompleted || Volatile.Read(ref graph.Generation) != item.Generation) continue;
-            graph.Token = null;
+            DynamicModuleNode node = item.Node;
+            // A node belongs to exactly one request. Removing that identity
+            // makes late or duplicate completions harmless after cancellation.
+            if (graph.IsCompleted || !graph.Active.Remove(node)) continue;
+            _activeDynamicModuleRequests--;
             if (item.Error != null || item.Response is not { StatusCode: >= 200 and < 300 } response)
             {
                 CompleteDynamicModuleGraph(graph, null, item.Error ?? new IOException("Dynamic module request failed."));
                 continue;
             }
-            if (response.Body.Length > MaxDynamicModuleBytesPerGraph - graph.Bytes)
-            {
-                CompleteDynamicModuleGraph(graph, null,
-                    new InvalidOperationException("Dynamic module graph byte limit exceeded."));
-                continue;
-            }
-            graph.Bytes += response.Body.Length;
             try
             {
-                DynamicModuleNode node = graph.CurrentNode ??
-                    throw new InvalidOperationException("Dynamic module request lost its graph node.");
-                graph.CurrentNode = null;
-                Uri finalAddress = response.FinalUrl ?? node.Address;
-                string source = DecodeDynamicModuleSource(response.Body.Span);
-                string finalId = ModuleAddressId(finalAddress);
-                string requestedId = ModuleAddressId(node.Address);
-                ReserveDynamicModuleCache(finalId, requestedId, node.Type, response.Body.Length);
-                IReadOnlyList<JsModuleRequest> dependencies = RegisterExternalModule(finalId, response.Body, source,
-                    node.Type, requestedId);
-                var canonicalNode = new DynamicModuleNode(finalAddress, node.Referrer, node.Type, node.Root);
-                ProcessDynamicModuleSource(graph, canonicalNode, finalId, dependencies);
-                PumpDynamicModuleGraph(graph);
+                var external = GetOrRegisterExternalModule(ModuleAddressId(response.FinalUrl ?? node.Address),
+                    node.Type, ModuleAddressId(node.Address), response.Body, graph: graph);
+                ProcessDynamicModuleSource(graph, node, external);
+                FinishDynamicModuleGraphIfReady(graph);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -569,35 +612,32 @@ public sealed partial class PageScript
             }
             if (Stopwatch.GetElapsedTime(_start) >= TaskSlice) break;
         }
+        PumpDynamicModuleGraphs();
     }
 
-    private void ReserveDynamicModuleCache(string id, string requestedId, string? type, int bytes)
+    private static void ChargeDynamicModuleBytes(DynamicModuleGraph graph, int bytes)
     {
-        if (_externalModules.ContainsKey(ModuleCacheKey(id, type)) ||
-            _externalModules.ContainsKey(ModuleCacheKey(requestedId, type))) return;
-        string key = ModuleCacheKey(id, type);
-        if (_dynamicModuleCacheKeys.Contains(key)) return;
-        if (_dynamicModuleCacheKeys.Count >= MaxDynamicModulesPerPage ||
+        if (bytes > MaxDynamicModuleBytesPerGraph - graph.Bytes)
+            throw new InvalidOperationException("Dynamic module graph byte limit exceeded.");
+        graph.Bytes += bytes;
+    }
+
+    private void ReserveDynamicModuleCache(int bytes)
+    {
+        if (_dynamicModuleCacheCount >= MaxDynamicModulesPerPage ||
             bytes > MaxDynamicModuleCacheBytesPerPage - _dynamicModuleCacheBytes)
             throw new InvalidOperationException("Dynamic module page cache limit exceeded.");
-        _dynamicModuleCacheKeys.Add(key);
+        _dynamicModuleCacheCount++;
         _dynamicModuleCacheBytes += bytes;
     }
 
-    private void ProcessDynamicModuleSource(DynamicModuleGraph graph, DynamicModuleNode node, string canonicalId,
-        IReadOnlyList<JsModuleRequest>? knownDependencies = null)
+    private void ProcessDynamicModuleSource(DynamicModuleGraph graph, DynamicModuleNode node, ExternalModuleSource external)
     {
-        string? type = node.Type;
-        var attributes = type == null
-            ? new Dictionary<string, string>(StringComparer.Ordinal)
-            : new Dictionary<string, string>(StringComparer.Ordinal) { ["type"] = type };
-        JsModuleSource source = _moduleResolver!.Resolve(canonicalId, null, attributes) ??
-            throw new InvalidOperationException($"Cannot find module '{canonicalId}'");
+        JsModuleSource source = _moduleResolver.GetOrCompile(external, node.Type);
         if (node.Root) graph.RootSource = source;
-        if (graph.Phase == JsDynamicImportPhase.Source || type != null) return;
-        var dependencies = knownDependencies ?? source.Module.RequestedModuleRequests;
+        if (graph.Phase == JsDynamicImportPhase.Source || node.Type != null) return;
         Uri referrer = DynamicModuleReferrer(source.Id, node.Referrer);
-        foreach (JsModuleRequest request in dependencies)
+        foreach (JsModuleRequest request in source.Module.RequestedModuleRequests)
         {
             if (!TryResolveDynamicModuleAddress(request.Specifier, source.Id, out Uri child))
                 throw new InvalidOperationException($"Cannot resolve module '{request.Specifier}' imported from '{source.Id}'");
@@ -609,12 +649,21 @@ public sealed partial class PageScript
     private void CompleteDynamicModuleGraph(DynamicModuleGraph graph, JsModuleSource? source, Exception? error)
     {
         if (graph.IsCompleted) return;
-        graph.IsCompleted = true;
-        graph.Token = null;
-        graph.CancellationRegistration.Dispose();
-        _dynamicModuleGraphs.Remove(graph);
+        RetireDynamicModuleGraph(graph);
         try { graph.Complete(source, error); }
         catch (Exception callbackError) when (callbackError is not OutOfMemoryException) { _reported ??= callbackError; }
+    }
+
+    private void RetireDynamicModuleGraph(DynamicModuleGraph graph)
+    {
+        graph.IsCompleted = true;
+        graph.CancellationRegistration.Dispose();
+        _dynamicModuleGraphs.Remove(graph);
+        _activeDynamicModuleRequests -= graph.Active.Count;
+        foreach (var node in graph.Active)
+            if (node.Token is { } token) _cancelFetch?.Invoke(token);
+        graph.Active.Clear();
+        graph.Pending.Clear();
     }
 
     private static string DynamicModuleAccept(string? type) => type switch
@@ -639,13 +688,9 @@ public sealed partial class PageScript
     public void DisposeDynamicModuleGraphs()
     {
         foreach (DynamicModuleGraph graph in _dynamicModuleGraphs.ToArray())
-        {
-            graph.IsCompleted = true;
-            graph.CancellationRegistration.Dispose();
-            if (graph.Token is { } token) _cancelFetch?.Invoke(token);
-        }
-        _dynamicModuleGraphs.Clear();
-        _dynamicModuleCacheKeys.Clear();
+            RetireDynamicModuleGraph(graph);
+        _modulePumpDeferred = false;
+        _dynamicModuleCacheCount = 0;
         _dynamicModuleCacheBytes = 0;
         while (_dynamicModuleCancellations.TryDequeue(out _)) { }
         while (_dynamicModuleCompletions.TryDequeue(out _)) { }
@@ -659,16 +704,11 @@ public sealed partial class PageScript
         try
         {
             foreach (DynamicModuleGraph graph in _dynamicModuleGraphs.ToArray())
-            {
-                Interlocked.Increment(ref graph.Generation);
-                if (graph.Token is { } token)
-                {
-                    graph.Token = null;
-                    _cancelFetch?.Invoke(token);
-                }
                 CompleteDynamicModuleGraph(graph, null,
                     new OperationCanceledException("Document detached during dynamic module import."));
-            }
+            _modulePumpDeferred = false;
+            _dynamicModuleCancellations.Clear();
+            _dynamicModuleCompletions.Clear();
         }
         finally { Exit(engine); }
     }

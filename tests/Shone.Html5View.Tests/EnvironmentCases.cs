@@ -32,9 +32,9 @@ internal static partial class Program
     }
 
     private static void CatchMissing() => ScriptResult("""
-        try { document.startViewTransition(()=>out.textContent='wrong'); }
+        try { document.__missingTestMethod(); }
         catch (e) { console.error(e);out.textContent=e.name; }
-        out.textContent+=':continued';
+        document.startViewTransition(()=>out.textContent+=':continued');
         """, "TypeError:continued");
 
     private static void WindowIdentity()
@@ -167,8 +167,10 @@ internal static partial class Program
         page.InputPickerRequested+=requests.Add;
         Require(page.GetText("log")=="NotAllowedError|false:NotAllowedError",page.GetText("log"));
         ClickPicker(page);
+        // A successful picker consumes the click's activation before the second call.
+        Require(requests.SequenceEqual(["color"]) && page.GetText("log").EndsWith("|true:ok:NotAllowedError"),page.GetText("log"));
         page.Evaluate("button.dispatchEvent(new Event('click'))");
-        Require(requests.SequenceEqual(["color"]) && page.GetText("log").EndsWith("|true:ok:NotSupportedError|false:NotAllowedError:NotAllowedError"),page.GetText("log"));
+        Require(requests.SequenceEqual(["color"]) && page.GetText("log").EndsWith("|false:NotAllowedError:NotAllowedError"),page.GetText("log"));
     }
 
     private static void MissingPicker()

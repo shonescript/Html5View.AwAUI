@@ -126,8 +126,23 @@ internal static partial class Program
     }
     private static void CancelledClickDoesNotSubmit()
     {
-        using var page = LanguagePage("<form id=f><button id=b type=submit>go</button></form><script>document.querySelector('#log').textContent=String(typeof document.querySelector('#f').requestSubmit)</script>");
-        Require(page.GetText("log") == "undefined", "form requestSubmit unexpectedly exposed an incomplete API");
+        using var page = LanguagePage("""
+            <form action="https://page.example/save" method=post><button type=submit name=go value=yes>go</button></form>
+            <script>
+            const form=document.querySelector('form'), button=document.querySelector('button'), result=document.querySelector('#log');
+            if(!(form instanceof HTMLFormElement)||typeof form.requestSubmit!=='function')throw Error('form interface');
+            button.addEventListener('click',e=>{e.preventDefault();result.textContent='cancelled'}, {once:true});
+            form.addEventListener('submit',e=>result.textContent+=e.submitter===button?':submit':':wrong');
+            </script>
+            """);
+        List<HtmlNavigationRequest> requests = [];
+        page.NavigationRequested += requests.Add;
+        page.Evaluate("button.click()");
+        Require(page.GetText("log") == "cancelled" && requests.Count == 0, "cancelled click submitted the form");
+        page.Evaluate("button.click()");
+        Require(page.GetText("log") == "cancelled:submit" &&
+            requests is [{ Method: "POST", Address.AbsoluteUri: "https://page.example/save", Body: "go=yes" }],
+            "uncancelled click did not submit exactly once with the clicked button");
     }
     private static void VideoIntrinsicFallback() { using var page=HtmlDocument.ParseTrusted("<video id=v></video>"); page.Layout(new TestTextEngine(),new Size(320,160)); Require(page.GetBoundingClientRect("v").Width==300, "video fallback size"); }
     private static void VideoCssSizeWins() { using var page=HtmlDocument.ParseTrusted("<video id=v style='width:90px;height:40px'></video>"); page.Layout(new TestTextEngine(),new Size(320,160)); Require(page.GetBoundingClientRect("v").Width==90&&page.GetBoundingClientRect("v").Height==40, "video CSS dimensions"); }

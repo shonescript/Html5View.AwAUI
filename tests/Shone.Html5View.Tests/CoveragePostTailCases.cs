@@ -29,7 +29,17 @@ internal static partial class Program
     private static void HostOriginMetadata()
     { using var p=HtmlDocument.ParseTrusted("<script>fetch('/x')</script>");p.Address=new Uri("https://page.example/");List<HtmlHostRequestToken> r=[];p.SetRequestHandler(r.Add);p.Layout(new TestTextEngine(),new Size(120,80));Require(r.Count==1&&r[0].Request.FetchPolicy?.Origin=="https://page.example","host origin metadata missing"); }
     private static void FailedRequestScope(){using var p=HtmlDocument.ParseTrusted("<output id=log></output><script>fetch('/x').catch(()=>log.textContent='failed')</script>");p.Address=new Uri("https://page.example/");List<HtmlHostRequestToken> r=[];p.SetRequestHandler(r.Add);p.Layout(new TestTextEngine(),new Size(120,80));Require(r.Count==1&&p.FailHostRequest(r[0],"denied"),"failed request did not consume its host token");p.AdvanceFrame(1);Require(p.GetText("log")=="failed","failed request did not settle");}
-    private static void ResponseBounds(){bool ok=false;try{_ = new HtmlHostResponse(200,null,new byte[2_000_001]);}catch(ArgumentOutOfRangeException){ok=true;}Require(ok,"response byte bound was not enforced");}
+    private static void ResponseBounds()
+    {
+        const int limit = 64 * 1024 * 1024;
+        Require(HtmlHostResponse.MaxResourceBytes == limit, "unexpected host response budget");
+        var response = new HtmlHostResponse(200, null, new byte[2_000_001]);
+        Require(response.Body.Length == 2_000_001, "host still applies the former direct response limit");
+        // This buffer must be rejected by length before the constructor copies it.
+        try { _ = new HtmlHostResponse(200, null, GC.AllocateUninitializedArray<byte>(limit + 1)); }
+        catch (ArgumentOutOfRangeException e) when (e.ParamName == "body") { return; }
+        throw new InvalidOperationException("response byte bound was not enforced");
+    }
     private static void RequestCountBound(){using var p=HtmlDocument.ParseTrusted("<p>ready</p>");p.Address=new Uri("https://page.example/");List<HtmlHostRequestToken> r=[];p.SetRequestHandler(r.Add);p.Layout(new TestTextEngine(),new Size(120,80));Require(r.Count==0,"idle page created transport requests");}
     private static void RedirectPolicySticky(){using var p=HtmlDocument.ParseTrusted("<output id=log></output><script>fetch('/x',{redirect:'error'})</script>");p.Address=new Uri("https://page.example/");List<HtmlHostRequestToken> r=[];p.SetRequestHandler(r.Add);p.Layout(new TestTextEngine(),new Size(120,80));Require(r.Count==1&&r[0].Request.FetchPolicy!.RejectRedirects,"redirect policy was dropped");}
     private static void ResponseBodyCharge(){bool ok=false;try{_ = new HtmlHostResponse(200,null,new byte[1_000_000]);ok=true;}catch{}Require(ok,"bounded response was rejected");}

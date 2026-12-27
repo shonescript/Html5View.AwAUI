@@ -716,60 +716,107 @@ public sealed partial class CssCascade
     public bool BranchDescendants { get; private set; }
     public bool RelationalSiblings { get; private set; }
     public bool RelationalDescendants { get; private set; }
-    private List<(Part Subject, Part[] Context, int Index)>? _relationalSubjects;
+    private readonly record struct SelectorTarget(Part Subject, Part[] Context, int Index);
+    private List<(SelectorTarget Target, string? Attribute)>? _relationalSubjects;
 
-    public bool RelationalSubject(int id)
+    public bool RelationalSubject(int id) => RelationalSubject(id, null);
+
+    internal bool RelationalSubject(int id, string? changedAttribute)
     {
         if (_relationalSubjects == null) return false;
-        foreach (var (subject, context, index) in _relationalSubjects)
+        foreach (var (target, attribute) in _relationalSubjects)
         {
-            if (!Possible(subject, id) || !ReferenceEquals(subject, context[index]) && !Possible(context[index], id)) continue;
-            // A bare :has() may itself be scoped by an ancestor. Require
-            // its static tag/id/class qualifiers in order. Relax > to a
-            // descendant search and stop at siblings to avoid false misses.
-            int ancestor = id;
-            for (int i = index + 1; i < context.Length && !context[i].Adjacent; i++)
-            {
-                do ancestor = _dom.SelectorParent(ancestor);
-                while (ancestor > 0 && !Possible(context[i], ancestor));
-                if (ancestor <= 0) break;
-            }
-            if (ancestor > 0) return true;
+            if (changedAttribute != null && attribute != null &&
+                !attribute.Equals(changedAttribute, StringComparison.OrdinalIgnoreCase)) continue;
+            if (PossibleTarget(target, id)) return true;
         }
         return false;
-
     }
 
-    private bool Possible(Part subject, int node)
+    private bool PossibleTarget(SelectorTarget target, int id) =>
+        Possible(target.Subject, id) &&
+        (ReferenceEquals(target.Subject, target.Context[target.Index]) || Possible(target.Context[target.Index], id)) &&
+        PossibleAncestors(target.Context, target.Index, id);
+
+    // A sibling's ancestors are also ancestors of the subject. Skip the
+    // sibling itself (it may just have changed), and relax > to descendant.
+    // In particular, .panel > svg ~ * cannot affect a body following head.
+    private bool PossibleAncestors(Part[] context, int index, int node)
     {
-        if (subject.Tag != null && !_dom.MatchesType(node, subject.Tag)) return false;
-        foreach (var test in subject.Tests)
+        for (int i = index + 1; i < context.Length; i++)
         {
-            if (test.Op == '=' && test.Name == "id" && _dom.Attribute(node, "id") != test.Value ||
-                test.Op == '~' && test.Name == "class" && !HasWord(_dom.Attribute(node, "class"), test.Value))
-                return false;
+            if (context[i].Adjacent) continue;
+            do node = _dom.SelectorParent(node);
+            while (node > 0 && !Possible(context[i], node, checkAncestors: false));
+            if (node <= 0) return false;
         }
         return true;
     }
 
-    private List<Part>? _siblingTargets;
+    private bool Possible(Part subject, int node, bool checkAncestors = true)
+    {
+        for (var part = subject; ; )
+        {
+            if (part.Tag != null && !_dom.MatchesType(node, part.Tag)) return false;
+            foreach (ref readonly var test in part.Tests.AsSpan())
+            {
+                if (test.Op == '?' && _dom.Attribute(node, test.Name) == null ||
+                    test.Op == '=' && _dom.Attribute(node, test.Name) != test.Value ||
+                    test.Op == '~' && !HasWord(_dom.Attribute(node, test.Name), test.Value))
+                    return false;
+            }
+            if (RequiredOption(part) is not { } option) return true;
+            // :is(.panel > *):has(...) can only be affected inside a panel.
+            // Do not recurse into additional ancestor searches on that walk.
+            if (checkAncestors && !PossibleAncestors(option, 0, node)) return false;
+            part = option[0];
+        }
+    }
+
+    // Direct :hover and :active rules only need the node's own style. A
+    // matching ancestor may also affect descendants. Keep the conservative
+    // sibling/relational path for selectors that can leave that subtree.
+    internal enum PointerEffect { Local, Subtree, Following, Related }
+    private List<(Part Subject, PointerEffect Effect)>? _pointerBranches;
+
+    internal PointerEffect PointerChange(int id)
+    {
+        if (_pointerBranches == null) return PointerEffect.Local;
+        if (_pointerBranches.Count > 256) return PointerEffect.Related;
+        var effect = PointerEffect.Local;
+        foreach (var (subject, required) in _pointerBranches)
+        {
+            if (effect >= required || !Possible(subject, id)) continue;
+            effect = required;
+            if (effect == PointerEffect.Related) break;
+        }
+        return effect;
+    }
+
+    private List<SelectorTarget>? _siblingTargets;
     public bool MayDependOnSibling(int id)
     {
         if (_siblingTargets == null || _siblingTargets.Count > 256) return true;
         foreach (var target in _siblingTargets)
-            if (Possible(target, id)) return true;
+            if (PossibleTarget(target, id)) return true;
         return false;
     }
 
-    private void RegisterDependencies(Part[] parts, bool nested, Part[]? outer = null, int outerIndex = 0)
+    private void RegisterDependencies(Part[] parts, bool nested, Part[]? outer = null, int outerIndex = 0,
+        bool related = false)
     {
+        // For .article :where(h1 + *) the sibling target is still inside
+        // .article. Only the rightmost compound shares the outer subject.
+        SelectorTarget Target(int index) => index == 0 && outer != null
+            ? new(parts[index], outer, outerIndex) : new(parts[index], parts, index);
+
         for (int i = 0; i < parts.Length; i++)
         {
             int first = i;
             while (first > 0 && parts[first].Adjacent) first--;
             AdjacentDepth = parts[i].General || nested && parts[i].Adjacent
                 ? int.MaxValue : Math.Max(AdjacentDepth, i - first);
-            if (i > 0 && parts[i].Adjacent) (_siblingTargets ??= []).Add(parts[i - 1]);
+            if (i > 0 && parts[i].Adjacent) (_siblingTargets ??= []).Add(Target(i - 1));
             foreach (var test in parts[i].Tests)
             {
                 if (test.Options is { } group)
@@ -781,8 +828,14 @@ public sealed partial class CssCascade
                         Relational = true;
                         RelationalDescendants |= nested || i > 0;
                         RelationalSiblings |= group.Alternatives.Any(static part => part.Length > 0 && part[^1].Adjacent);
-                        (_relationalSubjects ??= []).Add(i == 0 && outer != null
-                            ? (parts[i], outer, outerIndex) : (parts[i], parts, i));
+                        // Only a change to data-slot can affect a simple
+                        // :has([data-slot=...]) through an attribute mutation.
+                        // Structural edits and complex relatives stay unrestricted.
+                        string? attribute = group.Alternatives is [[{ Tests: [var condition] },
+                            { Tag: null, Tests: [{ Op: '&', Options: var anchor }] }]] && ReferenceEquals(anchor, Anchor) &&
+                            condition.Op is '?' or '=' or '~' or '^' or '$' or '*' or '|'
+                            ? condition.Name : null;
+                        (_relationalSubjects ??= []).Add((Target(i), attribute));
                     }
                     if (_registered.Add(group))
                     {
@@ -792,14 +845,20 @@ public sealed partial class CssCascade
                         // an nth filter or a shared nesting (&) reference.
                         bool same = test is { Name: "", Op: ':', Nth: null };
                         bool propagate = i == 0 && outer != null;
+                        // A nesting reference can be shared by several rules
+                        // with different combinators. Classify it conservatively.
+                        bool outside = related || parts[i].Adjacent || !same;
                         foreach (var option in group.Alternatives)
-                            RegisterDependencies(option, true, same ? propagate ? outer : parts : null, propagate ? outerIndex : i);
+                            RegisterDependencies(option, true, same ? propagate ? outer : parts : null, propagate ? outerIndex : i, outside);
                     }
                 }
                 else if (test.Op == ':')
                 {
                     Structural |= test.Name != "root";
                     UsesPointerState |= test.Name is "hover" or "active";
+                    if ((nested || i > 0) && test.Name is "hover" or "active")
+                        (_pointerBranches ??= []).Add((parts[i], related ? PointerEffect.Related :
+                            parts[i].Adjacent ? PointerEffect.Following : PointerEffect.Subtree));
                     UsesFocus |= test.Name is "focus" or "focus-visible";
                     UsesFocusWithin |= test.Name == "focus-within";
                     UsesTarget |= test.Name is "target" or "target-within";

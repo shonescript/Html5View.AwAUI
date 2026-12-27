@@ -76,11 +76,14 @@ internal static partial class Program
             """);
         int notifications = 0;
         page.Attach(() => notifications++);
+        // Attach schedules a frame. Drain it before counting notifications caused by clicks.
+        Require(page.NeedsFrame && notifications == 0, "expected a pending attachment frame");
+        page.AdvanceFrame(1);
         Press(page);
         Require(page.GetText("key") == "AB" && notifications == 1, $"stop propagation {page.GetText("key")}/{notifications}");
         page.AdvanceFrame(16);
         Press(page);
-        Require(page.GetText("key") == "ABBCD", "once listener blocked next bubble");
+        Require(page.GetText("key") == "ABBCD" && notifications == 2, "once listener blocked next bubble or frame");
         page.Detach();
     }
 

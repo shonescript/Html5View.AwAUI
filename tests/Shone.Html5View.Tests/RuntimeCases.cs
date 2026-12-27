@@ -108,21 +108,30 @@ internal static partial class Program
 
     private static void FaultBudget(bool stack)
     {
-        string source = stack ? "function dive(n){return 1+dive(n+1)} dive(1)" : "for(let x=1;x>0;x++){}";
+        string source = stack
+            ? "function dive(n){return 1+dive(n+1)} try{dive(1)}catch(e){document.title=e.name;throw e}"
+            : "for(let x=1;x>0;x++){}";
         using var page = HtmlDocument.ParseTrusted($"""
             <title id=t>old</title><div id=keep>before</div>
             <script>document.title="kept"; {source}</script>
-            <script>document.title='second'</script><div id=tail>after</div>
+            <script>document.title+=':second'</script><div id=tail>after</div>
             """);
         List<Exception> errors = [];
         page.ScriptError += (_, error) => errors.Add(error);
         page.Layout(new TestTextEngine(), new Size(250, 120));
         page.AdvanceFrame(0);
-        Require(errors is [Jaunt.JsLimitExceededException problem] &&
-            problem.Kind == (stack ? Jaunt.JsLimitKind.StackDepth : Jaunt.JsLimitKind.Instructions),
-            $"budget {string.Join(",", errors)}");
-        Require(!page.HasScriptRuntime && page.GetText("t") == "kept" && page.GetText("keep") == "before" &&
-            page.GetText("tail") == "after", "faulted page lost markup");
+        if (stack)
+        {
+            Require(errors is [Jaunt.JsException { Name: "RangeError" }] &&
+                page.HasScriptRuntime && page.GetText("t") == "RangeError:second",
+                $"recursion should be catchable and allow the next script: {string.Join(",", errors)}");
+        }
+        else
+        {
+            Require(errors is [Jaunt.JsLimitExceededException { Kind: Jaunt.JsLimitKind.Instructions }] &&
+                !page.HasScriptRuntime && page.GetText("t") == "kept", $"instruction budget {string.Join(",", errors)}");
+        }
+        Require(page.GetText("keep") == "before" && page.GetText("tail") == "after", "script error lost markup");
         page.SetText("keep", "host");
         Require(!page.GetBoundingClientRect("keep").IsEmpty && errors.Count == 1, "secondary fault or unusable host");
     }
@@ -144,7 +153,8 @@ internal static partial class Program
     private static void InlineMime()
     {
         using var page = HtmlDocument.ParseTrusted("""
-            <title id=t>before</title><script type="Text/RMS">document.title += '-live';</script>
+            <title id=t>before</title><script type="Text/JavaScript">document.title += '-live';</script>
+            <script type="Text/RMS">document.title='nonstandard'</script>
             <script type="application/json">document.title='invalid'</script>
             <script type="text/unknown">document.title='unknown'</script>
             """);

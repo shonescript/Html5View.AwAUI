@@ -256,8 +256,27 @@ public sealed partial class LayoutTree
             else width ??= Math.Max(1, MathF.Ceiling(ChoiceLabel(id, value, s).Width));
         }
         float rows = Dimension(id, "rows") is > 0 and var lines ? lines : 2;
-        width ??= Dimension(id, "width") ?? Math.Min(1000000, MathF.Ceiling(columns * s.FontSize * (multiline ? .6f : .615f)));
+        width ??= Dimension(id, "width") ?? TextFieldWidth(s, columns, multiline);
         height ??= Dimension(id, "height") ?? Math.Min(1000000, (multiline ? rows : 1) * s.LineHeight);
+    }
+
+    private float TextFieldWidth(in BoxStyle style, float columns, bool multiline)
+    {
+        // Size describes character slots, independent of the current value. Reserve
+        // room for a wider final glyph or the vertical scrollbar only once per field.
+        var font = Font(style);
+        var names = font.FontFamilies.Count == 0 ? _text.DefaultFontFamilies : font.FontFamilies;
+        var query = new FontQuery(names, font.FontWeight, font.FontStyle);
+        float advance = font.FontSize * .5f, extra = 0;
+        if (_text.Fonts.Match(query) is { } face && face.TryGetGlyph('0', out var zero))
+        {
+            float scale = face.Metrics.GetScale(font.FontSize);
+            float measured = face.GetAdvance(zero) * scale;
+            if (measured > 0) advance = measured;
+            extra = Math.Max(0, face.Metrics.AdvanceWidthMax * scale - advance);
+        }
+        if (multiline) extra = ListScrollBarWidth(style);
+        return Math.Min(1_000_000, MathF.Ceiling(columns * advance + extra));
     }
 
     private string ButtonText(int id) => _dom.FormValue(id) is { Length: > 0 } value ? value :

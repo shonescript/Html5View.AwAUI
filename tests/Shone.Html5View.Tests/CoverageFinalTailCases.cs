@@ -49,7 +49,30 @@ internal static partial class Program
  private static void XhrReopen(){using var p=HtmlDocument.ParseTrusted("<output id=log></output><script>const q=new XMLHttpRequest();q.open('GET','/a');q.open('GET','/b');log.textContent=q.readyState</script>");p.Address=new Uri("https://page.example/");p.Layout(new TestTextEngine(),new Size(100,60));Require(p.GetText("log")=="1","XHR reopen did not return to opened state");}
  private static void SyncXhrRejected(){using var p=ScriptPage("<output id=x></output>","let n='';try{new XMLHttpRequest().open('GET','/x',false)}catch(e){n=e.name};log.textContent=n");Require(p.GetText("log")=="TypeError","sync XHR was accepted");}
  private static void CrossOriginOpenBoundary(){using var p=HtmlDocument.ParseTrusted("<p>ok</p>");p.Address=new Uri("https://page.example/");List<HtmlNavigationRequest>r=[];p.NavigationRequested+=r.Add;p.Layout(new TestTextEngine(),new Size(100,60));p.Evaluate("location.href='https://other.example/'");Require(r.Count==1,"cross-origin navigation was hidden from host");}
- private static void SyncBudgetBound(){bool ok=false;try{_ = new HtmlHostResponse(200,null,new byte[2_000_001]);}catch(ArgumentOutOfRangeException){ok=true;}Require(ok,"sync body budget was not enforced");}
+ private static void SyncBudgetBound()
+ {
+     using var page = HtmlDocument.ParseTrusted("""
+         <output id=log></output><script>
+         function read(url) {
+           const xhr=new XMLHttpRequest();xhr.open('GET',url,false);
+           try{ xhr.send();return xhr.responseText }catch(e){ return e.name }
+         }
+         log.textContent=[read('/ok'),read('/large'),read('/ok')].join('|');
+         </script>
+         """);
+     page.Address = new Uri("https://page.example/");
+     page.SetRequestHandler(_ => throw new InvalidOperationException("unexpected async request"));
+     int calls = 0;
+     page.SetSynchronousRequestHandler(token =>
+     {
+         calls++;
+         return new HtmlHostResponse(200, null, token.Request.Target.EndsWith("/large", StringComparison.Ordinal)
+             ? new byte[4 * 1024 * 1024 + 1] : "ok"u8.ToArray());
+     });
+     page.Layout(new TestTextEngine(), new Size(100, 60));
+     Require(calls == 3 && page.GetText("log") == "ok|NetworkError|ok",
+         "sync XHR did not enforce its 4 MiB decoded response limit: " + page.GetText("log"));
+ }
  private static void DeadlineOrdering(){using var p=HtmlDocument.ParseTrusted("<p id=x>ok</p><script>while(true){}</script>");p.ScriptError+=(_,_)=>{};p.Layout(new TestTextEngine(),new Size(100,60));Require(p.GetText("x")=="ok","deadline ordering lost DOM");}
  private static void CollapsedSpanGeometry(){using var p=HtmlDocument.Parse("<section><span id=x style='display:block;width:10px;height:10px'></span></section>");p.Layout(new TestTextEngine(),new Size(100,60));Require(p.GetBoundingClientRect("x").Width==10,"collapsed span geometry changed");}
  private static void TransformOrder(){using var p=HtmlDocument.Parse("<div id=x style='width:10px;height:10px;transform:rotate(0deg) scale(2)'></div>");p.Layout(new TestTextEngine(),new Size(100,60));Require(p.GetBoundingClientRect("x").Width==20,"transform order changed static geometry");}

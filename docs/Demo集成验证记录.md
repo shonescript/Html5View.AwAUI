@@ -8,7 +8,7 @@ Windows 10.0.22621 x64，.NET SDK 11.0.100，Intel UHD Graphics 硬件 D3D11，W
 - 用 `dotnet tests/Shone.Html5.Checks/bin/Release/net11.0/Shone.Html5.Checks.dll` 分别运行 `--browser-shell` 和 `--g3-demo`，两项通过。检查覆盖系统主题切换、自定义样式及恢复、浅色和深色高对比度、显式网页颜色、默认文字和链接、首帧脚本与媒体查询。两页标题、段落和所测提示文字的对比度至少为 4.5∶1。
 - `artifacts/browser-shell/` 中的 `demo-page2-{light,dark}.png`、`docnode-page-{light,dark}.png` 为软件渲染截图，使用系统字体。离线测试未下载 html2 远程 Logo，图中保留了加载失败时的替代文本。
 - 直接运行 `samples/Shone.DemoBrowser/bin/Release/net11.0/Shone.DemoBrowser.exe` 的 `--smoke` 和 `--webview-smoke` 均返回 0，见 `desktop-smoke.log`、`webview-smoke.txt`。窗口必须能绘制，隐藏启动会导致指针测试超时。
-- 额外运行 `tests/Shone.Html5View.Tests` 和 `tests/Shone.Html5View.AwAUI.Tests` 的 Release 程序，分别通过 876 项、30 项，失败 37 项、6 项。用改动前的 `a3a540d` 和同一 Jaunt.X 修订在隔离副本中重跑，失败编号及报错首行全部一致。对照结果见 `artifacts/browser-shell/baseline-comparison.log`。这些既有失败仍未解决。
+- 额外运行 `tests/Shone.Html5View.Tests` 和 `tests/Shone.Html5View.AwAUI.Tests` 的 Release 程序，分别通过 876 项、30 项，失败 37 项、6 项。用改动前的 `a3a540d` 和同一 Jaunt.X 修订在隔离副本中重跑，失败编号及报错首行全部一致。对照结果见 `artifacts/browser-shell/baseline-comparison.log`。后续排查和修正见[兼容测试失败分析](Html5View兼容测试失败分析.md)。
 
 以上检查不覆盖公网资源、实际屏显性能和长期稳定性。裁剪及 NativeAOT 结果见 [发布验证记录](Html5View%20NativeAOT验证记录.md)。
 

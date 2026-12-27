@@ -24,7 +24,9 @@ internal static partial class Program
         const options={createHTML:value=>'<b>'+value+'</b>',createScript:value=>'void '+value,createScriptURL:value=>'local/'+value};
         const rule=trustedTypes.createPolicy('render',options);
         check(rule===trustedTypes.getPolicy('render')&&trustedTypes.getPolicy('other')===null,'policy lookup');
-        check(rule.createHTML(7)==='<b>7</b>'&&rule.createScript(9)==='void 9'&&rule.createScriptURL('a')==='local/a','mapping');
+        const html=rule.createHTML(7),script=rule.createScript(9),url=rule.createScriptURL('a');
+        check(trustedTypes.isHTML(html)&&trustedTypes.isScript(script)&&trustedTypes.isScriptURL(url),'trusted types');
+        check(String(html)==='<b>7</b>'&&String(script)==='void 9'&&String(url)==='local/a','mapping');
         expect('TypeError',()=>trustedTypes.createPolicy('render',{}));
         """);
 
@@ -83,13 +85,15 @@ internal static partial class Program
             verify(hash instanceof ArrayBuffer&&new Uint8Array(hash).toHex()==='2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824','digest');
             const bulk=await crypto.subtle.digest('SHA-256',new Uint8Array(5242880));
             verify(bulk instanceof ArrayBuffer&&bulk.byteLength===32,'large buffer');
-            result.textContent='ok';
+            result.textContent+='ok';
             """,requests.Add);
         page.AdvanceFrame(1);
         Require(requests.Count==1&&page.GetText("out")=="","early load or missed request");
         Require(page.CompleteHostRequest(requests[0],new HtmlHostResponse(200,null,new byte[]{67,255,68})),"rejected reply");
         page.AdvanceFrame(2);
-        Require(page.GetText("out")=="ok!",page.GetText("out"));
+        // Completing a deferred module can queue the window load event for the next frame.
+        if (!page.WindowLoaded && page.NeedsFrame) page.AdvanceFrame(3);
+        Require(page.WindowLoaded && page.GetText("out")=="ok!",page.GetText("out"));
     }
 
     private static void StreamChunks()

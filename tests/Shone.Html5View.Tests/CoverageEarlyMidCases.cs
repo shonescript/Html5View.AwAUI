@@ -31,28 +31,29 @@ internal static partial class Program
     {
         using var page = HtmlDocument.ParseTrusted("<output id=log></output><script>" + """
             const entries=[];
-            fetch('/status').then(response=>entries.push(response.status+'|'+response.ok));
-            fetch('/redirect',{redirect:'error'}).catch(error=>entries.push(error.name));
+            fetch('/status').then(response=>entries[0]=response.status+'|'+response.ok);
+            fetch('/redirect',{redirect:'error'}).catch(error=>entries[1]=error.name);
+            fetch('/large').catch(error=>entries[2]=error.name);
             """ + "</script>");
         page.Address = new Uri("https://page.example/index");
         List<HtmlHostRequestToken> requests = [];
         page.SetRequestHandler(requests.Add);
         page.Layout(new TestTextEngine(), new Size(320, 120));
-        Require(requests.Count == 2 && requests[1].Request.FetchPolicy is { RejectRedirects: true },
+        Require(requests.Count == 3 && requests[1].Request.FetchPolicy is { RejectRedirects: true },
             "fetch requests did not preserve the redirect policy");
         Require(page.CompleteHostRequest(requests[0], new HtmlHostResponse(503, null, "service unavailable"u8.ToArray(),
             null, "Service Unavailable")), "HTTP error response was rejected by transport");
         Require(page.CompleteHostRequest(requests[1], new HtmlHostResponse(302,
             [new("location", "https://page.example/final")], default,
             new Uri("https://page.example/final"))), "redirect response was rejected by transport");
-        page.AdvanceFrame(16);
+        // The transport accepts this response. The script-facing fetch body
+        // limit is 4 MiB and must reject it without hiding the HTTP status above.
+        Require(page.CompleteHostRequest(requests[2], new HtmlHostResponse(200, null, new byte[4 * 1024 * 1024 + 1])),
+            "large response did not reach fetch");
+        for (int i = 1; i <= requests.Count; i++) page.AdvanceFrame(i * 16);
         page.Evaluate("log.textContent=entries.join('/')");
-        Require(page.GetText("log").StartsWith("503|false", StringComparison.Ordinal),
-            "HTTP status was hidden or a forbidden redirect was followed: " + page.GetText("log"));
-        bool oversizedRejected = false;
-        try { _ = new HtmlHostResponse(200, null, new byte[2_000_001]); }
-        catch (ArgumentOutOfRangeException) { oversizedRejected = true; }
-        Require(oversizedRejected, "an oversized host response was accepted");
+        Require(page.GetText("log") == "503|false/TypeError/RangeError",
+            "unexpected HTTP status, redirect policy or response body limit: " + page.GetText("log"));
     }
 
     private static void DeepFrameAndDisposedNavigation()
@@ -79,11 +80,12 @@ internal static partial class Program
     {
         using var page = ScriptPage("<canvas id=pad width=1 height=1></canvas>", """
             const pen=document.querySelector('#pad').getContext('2d');
-            const buffers=[];for(let i=0;i<2048;i++)buffers.push(pen.createImageData(4096,1));
+            let widthError='';try{pen.createImageData(2049,1)}catch(e){widthError=e.name}
+            const buffers=[];for(let i=0;i<2048;i++)buffers.push(pen.createImageData(2048,2));
             let error='';try{pen.createImageData(1,1)}catch(e){error=e.name}
-            log.textContent=[buffers.length,buffers[0].data.length,error].join('|');
+            log.textContent=[widthError,buffers.length,buffers[0].data.length,error].join('|');
             """);
-        Require(page.GetText("log") == "2048|16384|RangeError",
+        Require(page.GetText("log") == "RangeError|2048|16384|RangeError",
             "retained ImageData buffers did not share the bounded page budget: " + page.GetText("log"));
     }
 
@@ -211,12 +213,19 @@ internal static partial class Program
     private static void Utf8SheetBudgetRejectsAtomically()
     {
         using var page = ScriptPage("<div id=box></div>", """
-            const sheet=new CSSStyleSheet();sheet.replaceSync('#box{width:13px}');document.adoptedStyleSheets=[sheet];
-            let error='';try{sheet.replaceSync('#box{width:88px;--long:"'+('界'.repeat(700000))+'"}')}
+            const sheet=new CSSStyleSheet(),box=document.querySelector('#box');
+            sheet.replaceSync('#box{width:13px;--long:"'+('界'.repeat(700000))+'"}');
+            document.adoptedStyleSheets=[sheet];
+            const style=sheet.cssRules[0].style;
+            const before=[style.length,style.width,getComputedStyle(box).width];
+            style.setProperty('width','27px','important');
+            let error='';try{sheet.replaceSync('#box{width:88px;--long:"'+('界'.repeat(1400000))+'"}')}
             catch(e){error=e.name}
-            log.textContent=[error,sheet.cssRules[0].style.width,getComputedStyle(document.querySelector('#box')).width].join('|');
+            log.textContent=[...before,error,style===sheet.cssRules[0].style,style.width,
+              style.getPropertyPriority('width'),getComputedStyle(box).width].join('|');
             """);
-        Require(page.GetText("log") == "RangeError|13px|13px", "UTF-8 stylesheet budget failure partially published a replacement");
+        Require(page.GetText("log") == "2|13px|13px|RangeError|true|27px|important|27px",
+            "long rule access or atomic UTF-8 stylesheet replacement failed: " + page.GetText("log"));
     }
 
     private static void InlineModuleLoadWaitsForSettlement()

@@ -39,7 +39,13 @@ internal static partial class Program
             """);
         page.Layout(new TestTextEngine(), new Size(800, 400));
         var mark = page.GetBoundingClientRect("mark");
-        Require(mark.Width == 54 && mark.Height == 54, $"nested child size {mark}");
+        // 9cqw fixes the width. The sibling heading makes the flex line taller
+        // than a square, and normal cross-axis alignment stretches the item.
+        var track = page.GetBoundingClientRect("track");
+        Require(mark.Width == 54 && mark.Height == track.Height && mark.Height > mark.Width,
+            $"nested child {mark} did not stretch to {track}");
+        page.SetAttribute("mark", "style", "align-self:flex-start");
+        Require(page.GetBoundingClientRect("mark") is { Width:54, Height:54 }, "unstretched child lost its aspect ratio");
         BoxStyle Current(string key) => page.Tree.ContainerStyleAt(page.Dom.ById(key));
         Require(Current("title").FontSize == 24 && Current("sub").FontSize == 24, "heading list");
         Require(Current("grid").Display == BoxDisplay.Grid && Current("lane").Display == BoxDisplay.Flex &&
@@ -86,7 +92,7 @@ internal static partial class Program
     {
         using var page = HtmlDocument.Parse("""
             <style>@media(min-width:300px){.item{width:5px;height:1px;&{width:10px;height:2px}width:15px;
-              @supports selector(&){@layer local{@media(max-width:700px){height:3px}}}
+              @supports selector(&){@layer local{@media(max-width:700px){height:3px;margin-left:7px}}}
               @bad{height:97px} @starting-style{width:93px}
               &::before{content:"{x;y}"}
               [title="C&D,E"]{display:flex}
@@ -95,8 +101,9 @@ internal static partial class Program
             <span id=out title="C&D,E" class="m&n"></span>
             """);
         page.Layout(new TestTextEngine(), new Size(600, 200));
-        Require(page.GetBoundingClientRect("x").Width == 15 && page.GetBoundingClientRect("x").Height == 3,
-            "nested conditions/source-order declarations");
+        // The layer contributes the margin, but the unlayered height wins.
+        Require(page.GetBoundingClientRect("x") is { Width:15, Height:2 } &&
+            page.Tree.ContainerStyleAt(page.Dom.ById("x")).MarginLeft == 7, "nested layer precedence and source order");
         var css = new CssCascade(page.Dom);
         css.UpdateMedia(new(600, 200, 1));
         Require(css.PseudoContent(page.Dom.ById("x"), true) == "{x;y}", "punctuation inside generated content");
@@ -104,8 +111,8 @@ internal static partial class Program
             Style(page, "out") is { Display:BoxDisplay.Inline, Height:null }, "quoted and escaped ampersands");
         Require(Style(page, "x", 250).Width == null, "outer media condition lost");
         page.Layout(new TestTextEngine(), new Size(800, 200));
-        Require(page.GetBoundingClientRect("x").Width == 15 && page.GetBoundingClientRect("x").Height == 2,
-            "media resize did not restore earlier nested declaration");
+        Require(page.GetBoundingClientRect("x") is { Width:15, Height:2 } &&
+            page.Tree.ContainerStyleAt(page.Dom.ById("x")).MarginLeft == 0, "media resize retained the nested layer");
     }
 
     private static void NearestNamedContainer()
