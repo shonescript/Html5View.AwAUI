@@ -3,15 +3,16 @@
 Html5View.AwAUI 是基于 AwAUI 的轻量化 HTML5 浏览组件，可嵌入 AwAUI 桌面应用，用于显示 HTML 文档并处理页面脚本、样式和用户交互。它包含自定义 HTML 渲染路径；仓库中的浏览器 Demo 另提供系统 WebView 对照入口。
 
 > 本项目当前以仓库源码形式提供，项目未配置为可打包发布的 NuGet 包。集成前请先确认目标应用使用兼容的 AwAUI 版本和运行环境。
-> 项目使用了扩展版Jaunt.X（https://github.com/shonescript/Jaunt.X，相对主库补充Html5兼容性），暂时需要以git submodule形式嵌入项目，后续扩展合并进Jaunt主库后将改为nuget Jaunt。
+> 项目使用了扩展版Jaunt.X（https://github.com/shonescript/Jaunt.X，相对主库补充Html5兼容性），暂时需要以git submodule形式嵌入项目，后续扩展若合并进Jaunt主库后将改为nuget Jaunt。
 
 ## 项目背景
 最初在 ShoneScript（https://github.com/shonescript/ShoneScript）项目中，为了给各种脚本（如ShoneJs, ShonePy等）提供宿主，做了一个轻量化浏览组件 ShoneHtml，可以对接显示各种脚本，而不单单 javascript 。
 随着项目进展，为了提高 javascript 解析运行能力，又接进去 ClearScript V8 和 Jaunt 引擎，还添加了 WebView 渲染模式，从而形成了轻量化浏览器原型，实现了 Html5 常用的 html + css + javascript 特性，经过测试兼容标准可达到 60% 左右。 
 目前，.net 领域很少有纯托管的浏览器组件，基本上都是使用基于 WebView2 的各种 UI框架包装组件。这些组件背后，都将调用系统的 Edge 或 Chrome 等浏览器，跨进程实现网页浏览。每开一个网页就会耗几十M的内存，同时浏览过程会缓存大量临时文件。为了减少内存和硬盘，提升进程内网页的交互体验和定制扩展能力，个人感觉很有必要开发一个轻量化浏览器。
 最终基于 AwAUI 和 Jaunt，对ShoneHtml 进行重构和简化，开发了支持AOT的轻量化浏览组件 Html5View.AwAUI，可以满足常规网页的快速浏览和交互。
+<img width="1001" height="890" alt="image" src="https://github.com/user-attachments/assets/4cf21d46-0cae-4419-bed3-a243080fb66f" />
 
-## Html5View 组件关系
+## Html5View 系列组件关系
 
 当前源码中的类名是 `Html5View`、`Html5Viewer`；桌面示例组件名为 `DemoBrowser`，没有单独的 `DemoViewer` 类。
 
