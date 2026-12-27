@@ -17,7 +17,7 @@ public sealed partial class Html5View
     {
         ScrollController = _scroll,
         Style = _nativeScroll
-            ? "display:block;width:100%;height:100%;overflow-x:hidden;overflow-y:auto;"
+            ? $"display:block;width:100%;height:100%;overflow-x:hidden;overflow-y:auto;scrollbar-color:{ScrollThumb} {ScrollTrack};"
             : "display:block;width:100%;height:100%;overflow:hidden;pointer-events:none;",
         Children = [new DrawingSurface
         {

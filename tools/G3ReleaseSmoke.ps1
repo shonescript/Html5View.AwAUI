@@ -25,23 +25,72 @@ function Get-PublishedExe([string]$dir, [string]$name) {
     if (-not (Test-Path -LiteralPath $path)) { throw "Published executable missing: $path" }
     return $path
 }
+function Assert-ProjectDependencies([string]$project) {
+    $name = [IO.Path]::GetFileNameWithoutExtension($project)
+    $assets = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $project) 'obj/project.assets.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $webView = $name -in @('Shone.WebBrowser','Shone.DemoBrowser','Shone.Html5.Checks','Shone.Html5.WebViewProbe')
+    $video = $name -in @('Shone.Html5View','Shone.WebBrowser','Shone.DemoBrowser','Shone.Html5.Checks',
+        'Shone.Html5.GpuProbe','Shone.Html5View.Tests','Shone.Html5View.AwAUI.Tests','Shone.Html5View.HtmlDiff','Shone.Html5View.SiteCompare')
+    foreach ($framework in $assets.project.frameworks.PSObject.Properties.Value) {
+        $direct = $framework.dependencies
+        if ([bool]$direct.SharpH26X -ne ($name -eq 'Shone.Html5View') -or $direct.SharpMP4Common) {
+            throw "Unexpected direct video dependency in $project"
+        }
+    }
+    foreach ($library in $assets.libraries.PSObject.Properties.Name) {
+        if ($library -match '^(SharpMP4|Jaunt\.Jit)/' -or
+            (-not $webView -and $library -match '^AwAUI\.WebView[^/]*/') -or
+            ($library -match '^(SharpH26X|SharpMP4Common)/' -and
+                (-not $video -or $library -notin @('SharpH26X/0.5.0','SharpMP4Common/0.5.0')))) {
+            throw "Unexpected dependency $library in $project"
+        }
+    }
+    if ($video) {
+        foreach ($target in $assets.targets.PSObject.Properties.Value) {
+            if ($name -ne 'Shone.Html5View') {
+                $view = ($target.PSObject.Properties | Where-Object Name -Like 'Shone.Html5View/*').Value
+                if ($view.type -ne 'project' -or $view.dependencies.SharpH26X -ne '0.5.0') {
+                    throw "Expected SharpH26X 0.5.0 through Shone.Html5View in $project"
+                }
+            }
+            if ($target.'SharpH26X/0.5.0'.type -ne 'package' -or
+                $target.'SharpH26X/0.5.0'.dependencies.SharpMP4Common -ne '0.5.0' -or
+                $target.'SharpMP4Common/0.5.0'.type -ne 'package') {
+                throw "Missing SharpH26X 0.5.0 or its SharpMP4Common 0.5.0 dependency in $project"
+            }
+        }
+    }
+}
 function Publish([string]$project, [string]$name, [string]$mode) {
     $dir = Join-Path $out ("publish\{0}-{1}" -f $name, $mode)
     $flags = @('-c','Release','-r','win-x64','--self-contained','true','-p:PublishTrimmed=true')
     if ($mode -eq 'aot') { $flags += '-p:PublishAot=true' }
     $flags += @('-o',$dir)
     Invoke-Logged "publish-$name-$mode" 'dotnet' (@('publish',$project) + $flags)
-    $notices = @('Jaunt.LICENSE.txt','Jaunt.THIRD_PARTY_NOTICES.md','AwAUI.Canvas2D.LICENSE.txt','SimdCodecs.LICENSE.txt')
-    if ($name -eq 'Shone.Html5View.Demo') { $notices += 'SharpH26X.LICENSE.txt' }
+    Assert-ProjectDependencies $project
+    $notices = @('Jaunt.LICENSE.txt','Jaunt.THIRD_PARTY_NOTICES.md','AwAUI.Canvas2D.LICENSE.txt',
+        'SimdCodecs/SimdCodecs.LICENSE.txt','Movie/SharpH26X.LICENSE.txt')
     foreach ($notice in $notices) {
         if (-not (Test-Path -LiteralPath (Join-Path $dir $notice) -PathType Leaf)) { throw "Missing $notice in $dir" }
     }
     # Only the Windows comparison hosts use WebView. The renderer and GPU probe remain independent.
-    $comparisonHost = $mode -eq 'trim' -and $name -in @('Shone.Html5View.Demo','Shone.Html5.Checks')
+    $comparisonHost = $mode -eq 'trim' -and $name -in @('Shone.DemoBrowser','Shone.Html5.Checks')
+    # Trimming can remove unused media readers. NativeAOT ships no managed video DLLs.
+    $videoDlls = @()
+    if ($mode -eq 'trim') {
+        $deps = Get-Content -LiteralPath (Join-Path $dir "$name.deps.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        $runtime = $deps.targets.($deps.runtimeTarget.name)
+        foreach ($package in @('SharpH26X','SharpMP4Common')) {
+            if ($runtime."$package/0.5.0".runtime) {
+                if (-not (Test-Path -LiteralPath (Join-Path $dir "$package.dll") -PathType Leaf)) { throw "Missing $package.dll in $dir" }
+                $videoDlls += "$package.dll"
+            }
+        }
+    }
     foreach ($dll in Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.dll') {
         if ($comparisonHost -and $dll.Name -in @('AwAUI.WebView.dll','AwAUI.WebView.Desktop.dll','AwAUI.WebView.Win32.dll')) { continue }
         if ($dll.Name -match '^(AwAUI\.WebView.*|AwAUI\.Canvas2D|Jaunt\.Jit|Jaunt\.Generators|Microsoft\.CodeAnalysis.*|SharpMP4)\.dll$' -or
-            ($name -ne 'Shone.Html5View.Demo' -and $dll.Name -in @('SharpH26X.dll','SharpMP4Common.dll')) -or
+            ($dll.Name -in @('SharpH26X.dll','SharpMP4Common.dll') -and $dll.Name -notin $videoDlls) -or
             ($mode -eq 'aot' -and $dll.Name -match '^(coreclr|clrjit|hostfxr|hostpolicy|Shone\..*)\.dll$')) {
             throw "Unexpected runtime dependency $($dll.FullName)"
         }
@@ -104,16 +153,12 @@ try {
     try {
         Invoke-Logged 'restore-locked' 'dotnet' @('restore','Html5View.slnx','--locked-mode')
         # Inspect the inputs too: native linking may hide dependencies from the DLL scan.
-        foreach ($project in @('src/Shone.Html5.Core','src/Shone.Html5View','tools/Shone.Html5.GpuProbe')) {
-            $assets = Get-Content -LiteralPath "$project/obj/project.assets.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-            foreach ($library in $assets.libraries.PSObject.Properties.Name) {
-                if ($library -match '^(AwAUI\.WebView[^/]*|SharpH26X|SharpMP4Common|SharpMP4|Jaunt\.Jit)/') {
-                    throw "Unexpected dependency $library in $project"
-                }
-            }
+        $solution = [xml](Get-Content -LiteralPath 'Html5View.slnx' -Raw -Encoding UTF8)
+        foreach ($project in $solution.Solution.Folder.Project.Path) {
+            Assert-ProjectDependencies $project
         }
         foreach ($tag in @('trim','aot')) {
-            $demo = Publish 'samples/Shone.Html5View.Demo/Shone.Html5View.Demo.csproj' 'Shone.Html5View.Demo' $tag
+            $demo = Publish 'samples/Shone.DemoBrowser/Shone.DemoBrowser.csproj' 'Shone.DemoBrowser' $tag
             Invoke-Logged "$tag-demo-smoke" $demo @('--smoke')
             if ($Smoke) { continue }
             $checks = Publish 'tests/Shone.Html5.Checks/Shone.Html5.Checks.csproj' 'Shone.Html5.Checks' $tag

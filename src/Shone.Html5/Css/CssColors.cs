@@ -8,7 +8,7 @@ internal sealed record DocumentColors(bool Dark, Color Canvas, Color CanvasText,
     private static readonly DocumentColors Light = new(false, Color.White, Color.Black,
         Color.FromRgb(109, 109, 109), Color.FromRgb(118, 118, 118), Color.FromRgb(0, 0, 238));
     private static readonly DocumentColors Night = new(true, Color.FromRgb(18, 18, 18), Color.White,
-        Color.FromRgb(160, 160, 160), Color.FromRgb(107, 107, 107), Color.FromRgb(158, 158, 255));
+        Color.FromRgb(142, 142, 142), Color.FromRgb(107, 107, 107), Color.FromRgb(158, 158, 255));
 
     internal static DocumentColors Default(bool dark) => dark ? Night : Light;
 }
@@ -241,6 +241,15 @@ public sealed partial class CssCascade
     private bool _usesColorScheme, _darkInk;
     internal DocumentColors ColorsFor(bool dark) =>
         _viewport.Colors is { } colors && colors.Dark == dark ? colors : DocumentColors.Default(dark);
+
+    internal bool DarkScheme(string? scheme) => scheme switch
+    {
+        "dark" or "only dark" => true, "light" or "only light" => false, _ => _viewport.Dark
+    };
+
+    // Relative luminance at which black and white have equal WCAG contrast.
+    private static bool IsLight(Color color) =>
+        Vector3.Dot(ToLinear(new(color.R, color.G, color.B)), new(.2126f, .7152f, .0722f)) > .179f;
 
     private static bool ParseInk(ReadOnlySpan<char> text, CssCascade? owner, out Declaration result)
     {

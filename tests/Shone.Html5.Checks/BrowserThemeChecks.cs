@@ -5,6 +5,7 @@ using AwAUI.Platform;
 using AwAUI.Render;
 using AwAUI.Text;
 using AwAUI.Text.Testing;
+using AwAUI.Themes.Fluent;
 using AwAUI.UI;
 
 namespace Shone.Html5;
@@ -21,7 +22,7 @@ internal static partial class BrowserShellChecks
             ? new DefaultTextEngine(new FontCollection { SystemFonts = new DirectorySystemFontProvider([fonts]) },
                 BasicTextShaper.Instance, ["Segoe UI", "Microsoft YaHei", "sans-serif"])
             : new TestTextEngine();
-        using var host = new UIHost(window, renderer, text, platform.Dispatcher);
+        using var host = new UIHost(window, renderer, text, platform.Dispatcher, platform.HeadlessSettings);
         using var handler = new FixtureHandler();
         var browser = new DemoBrowser(new HttpClient(handler));
         window.Show();
@@ -85,6 +86,12 @@ internal static partial class BrowserShellChecks
         }
 
         var current = browser.Document;
+        host.UseFluentTheme();
+        browser.ThemeStyle = "color-scheme:light;";
+        Render();
+        Check(Element("browser-shell").ComputedStyle!.BackgroundColor.Value.R > .5 &&
+            Element("browser-back").ComputedStyle!.BackgroundColor.Value.R > .5 && CanvasPixel().R > .5,
+            "local light scheme with dark Fluent host");
         browser.ThemeStyle = "color-scheme:light;--html5-canvas:#fff4dd;--html5-text:#382509;" +
             "--html5-chrome:#d8e6ff;--html5-control:#e1eeff;--html5-field:#fafcff;--html5-surface:#fff0e8;";
         Render();
@@ -102,10 +109,38 @@ internal static partial class BrowserShellChecks
         browser.ThemeStyle = null;
         Render();
         Check(current == browser.Document && current!.Tree.Media.Dark && CanvasPixel().R < .5, "return to host colors");
+        platform.HeadlessSettings.SetHighContrast(true);
+        Render();
+        Check(current!.Tree.Media.ForcedColors && CanvasPixel() == Color.Black, "high contrast canvas");
+        Contrast(Style("p").Foreground, CanvasPixel(), "high contrast text");
+        platform.AppearancePreference.PrefersDark = false;
+        Render();
+        Check(CanvasPixel() == Color.White, "light high contrast canvas");
+        Contrast(Style("p").Foreground, CanvasPixel(), "light high contrast text");
+        Contrast(Element("browser-status").ComputedStyle!.Color.Value,
+            Element("browser-shell").ComputedStyle!.BackgroundColor.Value, "light high contrast status");
+        platform.HeadlessSettings.SetHighContrast(false);
+        platform.AppearancePreference.PrefersDark = true;
+        browser.LoadUntrustedHtml("<body style='background:white'><p>plain</p><a href='#'>link</a></body>");
+        Render();
+        Contrast(Style("p").Foreground, CanvasPixel(), "legacy white background");
+        Contrast(Style("a").Foreground, CanvasPixel(), "legacy link");
+        browser.LoadHtml("<body style='background:white;color:inherit'><p>inherited</p></body>");
+        Render();
+        Contrast(Style("p").Foreground, CanvasPixel(), "inherited default text on white");
+        browser.LoadHtml("<html style='color:navy'><body style='background:white;color:inherit'><p>navy</p></body></html>");
+        Render();
+        Check(Style("p").Foreground == Color.Parse("#000080"), "explicit inherited text on white");
+        browser.LoadHtml("<body style='color:#1c2938'><p>plain</p></body>");
+        Render();
+        Contrast(Style("p").Foreground, CanvasPixel(), "legacy dark text");
+        browser.LoadHtml("<html style='color-scheme:only light'><p>light</p></html>");
+        Render();
+        Check(CanvasPixel() == Color.White && Style("p").Foreground == Color.Black, "author forces light canvas");
         host.Root.Unmount();
 
         var view = new Html5View { Html = """
-            <p id=mode></p><script>
+            <p id=mode></p><div style="color:color-mix(in srgb, CanvasText 80%, Canvas)">mixed</div><script>
             const m=matchMedia('(prefers-color-scheme: dark)'), out=document.getElementById('mode');
             out.textContent=m.matches?'D':'L'; m.onchange=e=>out.textContent+=e.matches?'D':'L';
             </script><a href='#mode'>link</a>
@@ -115,9 +150,11 @@ internal static partial class BrowserShellChecks
         var document = view.CurrentDocument!;
         Check(document.GetText("mode") == "D", "first script sees host theme");
         Contrast(document.Tree.ContainerStyleAt(document.Dom.Query("p")).Foreground, CanvasPixel(), "unstyled document");
+        Contrast(document.Tree.ContainerStyleAt(document.Dom.Query("div")).Foreground, CanvasPixel(), "dark mixed system colors");
         platform.AppearancePreference.PrefersDark = false;
         Render();
         Check(document.GetText("mode") == "DL" && CanvasPixel().R > .5, "single media change");
+        Contrast(document.Tree.ContainerStyleAt(document.Dom.Query("div")).Foreground, CanvasPixel(), "light mixed system colors");
         document.SetMediaPreferences(true, true, false);
         Render();
         Check(document.Tree.Media.ReducedMotion && document.GetText("mode") == "DLD" && CanvasPixel().R < .5, "explicit document preferences");

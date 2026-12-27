@@ -73,7 +73,9 @@ public class Html5Viewer : Component
     {
         if (_document == null)
             return new Div { Style = "width:100%;height:100%;" + Html5View.CanvasStyle + ThemeStyle };
-        return View ??= new Html5View { Document = _document, ThemeStyle = ThemeStyle };
+        if (View is not { IsMounted: true })
+            View = new Html5View { Document = _document, ThemeStyle = ThemeStyle };
+        return View;
     }
 
     protected override void OnMount()

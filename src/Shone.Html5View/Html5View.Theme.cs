@@ -8,6 +8,8 @@ namespace Shone;
 public sealed partial class Html5View
 {
     internal const string CanvasStyle = "background-color:var(--html5-canvas,Canvas);color:var(--html5-text,CanvasText);";
+    private const string ScrollTrack = "var(--html5-scroll-track,light-dark(#00000014,#ffffff20))";
+    private const string ScrollThumb = "var(--html5-scroll-thumb,light-dark(#505050a6,#d0d0d0a6))";
     private string? _themeStyle;
     private DocumentColors? _colors;
 

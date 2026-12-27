@@ -218,13 +218,13 @@ public sealed partial class Html5View : Component
         Id = "html5-scroll-track",
         Ref = _scrollTrack,
         Style = "position:absolute;right:2px;top:2px;bottom:2px;width:10px;display:none;border-radius:5px;" +
-            "background:var(--html5-scroll-track,light-dark(#00000014,#ffffff20));",
+            $"background:{ScrollTrack};",
         Children = [new Div
         {
             Id = "html5-scroll-thumb",
             Ref = _scrollThumb,
             Style = "position:absolute;left:1px;top:0;width:8px;height:20px;border-radius:4px;" +
-                "background:var(--html5-scroll-thumb,light-dark(#505050a6,#d0d0d0a6));",
+                $"background:{ScrollThumb};",
             OnPointerDown = e =>
             {
                 if (e.Button != PointerButtons.Left || _page is not { Initialized: true } page || _scrollTrack.Current is not { } track || _scrollThumb.Current is not { } thumb) return;

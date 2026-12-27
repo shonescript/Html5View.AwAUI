@@ -150,6 +150,8 @@ public readonly record struct BoxStyle
     public int FontWeight { get; init; } = 400;
     public FontFamilyList? FontList { get; init; }
     public bool Bold => FontWeight >= 600;
+    internal bool UsesDefaultText { get; init; }
+    internal bool LightDefaults { get; init; }
     public Color Foreground { get; init; } = Color.Black;
     public Color Background { get; init; } = Color.Transparent;
     public BoxShadow Shadow { get; init; }

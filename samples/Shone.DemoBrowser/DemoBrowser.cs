@@ -93,7 +93,7 @@ public sealed class DemoBrowser : WebBrowser
     </html>
     """;
 
-    internal const string DocNodeSource = """
+    private const string DocNodeSource = """
         html {
             head {
                 style.'html { color-scheme: light dark; } body { color: CanvasText; background-color: Canvas; } p { color: light-dark(navy, #9acbff); }',

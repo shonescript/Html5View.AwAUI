@@ -809,6 +809,7 @@ public sealed partial class LayoutTree
             before.Flow != after.Flow && _css.FlowMayInherit ||
             before.ContainerInline != after.ContainerInline || before.WidthSize != after.WidthSize || before.Ratio != after.Ratio ||
             _css.GridMayInherit && before.Grid != after.Grid ||
+            before.UsesDefaultText != after.UsesDefaultText || before.LightDefaults != after.LightDefaults ||
             before.TextShadow != after.TextShadow || before.Invisible != after.Invisible || before.IgnorePointer != after.IgnorePointer || before.Foreground != after.Foreground || before.FontSize != after.FontSize ||
             before.LineHeight != after.LineHeight || before.LineScale != after.LineScale || before.FontWeight != after.FontWeight || before.FontList != after.FontList ||
             before.LetterSpacing != after.LetterSpacing || before.WordSpacing != after.WordSpacing ||

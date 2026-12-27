@@ -275,6 +275,11 @@ internal static partial class BrowserShellChecks
             Pump(() => webViewElement.Snapshot is null && !webViewElement.IsOccludedByOverlay &&
                 webViewElement.LastSubmittedLayout is { IsVisible: true });
 
+            var local = viewer.Document;
+            Click("browser-engine");
+            Check(!viewer.UsesWebView && viewer.Document == local && Element("html5-scroll-track").GetBoundingClientRect().Height > 0,
+                "restoring a local page rebuilds its scrollbar");
+
             backend = new HeadlessWebViewBackend { DeferInitialization = true };
             WebViewRegistry.RegisterDefault(backend);
             host.Root.Unmount();

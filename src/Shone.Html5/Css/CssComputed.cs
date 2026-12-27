@@ -94,10 +94,7 @@ public sealed partial class CssCascade
             "dark light" or "light dark" => _viewport.Dark,
             _ => false
         };
-        _darkInk = options?.Get("color-scheme") switch
-        {
-            "dark" or "only dark" => true, "light" or "only light" => false, _ => _viewport.Dark
-        };
+        _darkInk = DarkScheme(options?.Get("color-scheme"));
         if (root) _rootFont = font;
         int listDepth = 0;
         if (tag is "ul" or "ol" or "menu")
@@ -162,7 +159,7 @@ public sealed partial class CssCascade
             _ => TextDecorationLine.None
         };
         var fg = values[(int)Property.Foreground];
-        Color foreground = fg.Rank == 0 && link ? ColorsFor(_darkInk).LinkText :
+        Color foreground = fg.Rank == 0 && link ? ColorsFor(_darkInk && !parent.LightDefaults).LinkText :
             fg.Rank == 0 && tag == "mark" ? Color.Black :
             fg.Unit == Unit.Initial || root && fg.Rank == 0 ? ColorsFor(_darkInk).CanvasText :
             fg.Rank == 0 || fg.Unit is Unit.CurrentColor or Unit.Inherit ? parent.Foreground :
@@ -182,6 +179,18 @@ public sealed partial class CssCascade
         {
             if (bg.Rank == 0) background = darkControl ? Color.FromRgb(42,42,42) : Color.White;
             if (fg.Rank == 0) foreground = darkControl ? Color.White : Color.Black;
+        }
+        // Legacy pages often specify just a white background or just dark body
+        // text. Adapt only UA defaults and preserve explicitly inherited ink.
+        bool usesDefaultText = false, lightDefaults = false;
+        if (_darkInk && options?.Get("color-scheme") is null or "normal" && !nativeControl && !openPopover)
+        {
+            usesDefaultText = (root || parent.UsesDefaultText) &&
+                (fg.Unit is Unit.Inherit or Unit.CurrentColor || fg.Rank == 0 && !link && tag != "mark");
+            lightDefaults = background.IsOpaque ? IsLight(background) :
+                parent.LightDefaults || (root || tag == "body") && !usesDefaultText && foreground.IsOpaque && !IsLight(foreground);
+            if (usesDefaultText && lightDefaults != parent.LightDefaults)
+                foreground = ColorsFor(!lightDefaults).CanvasText;
         }
         ref readonly var shadowValue = ref values[(int)Property.BoxShadow];
         BoxShadow shadow = shadowValue.Unit switch
@@ -355,6 +364,7 @@ public sealed partial class CssCascade
             SpacingX = Scalar(values, Property.SpacingX, tag == "table" ? 2 : parent.SpacingX, parent.SpacingX, em: font),
             SpacingY = Scalar(values, Property.SpacingY, tag == "table" ? 2 : parent.SpacingY, parent.SpacingY, em: font),
             Marker = (MarkerType)Scalar(values, Property.Marker, (int)marker, (int)parent.Marker, (int)MarkerType.Disc),
+            UsesDefaultText = usesDefaultText, LightDefaults = lightDefaults,
             FontSize = font, LineHeight = line, LineScale = lineScale, FontWeight = weight, FontList = list, Foreground = foreground, Background = background, Shadow = shadow,
             FontStyle = style, Family = family,
             WhiteSpace = (WhiteSpace)Scalar(values, Property.WhiteSpace, (int)space, (int)parent.WhiteSpace),

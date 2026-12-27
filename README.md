@@ -38,13 +38,38 @@ classDiagram
     WebBrowser ..> WebDialog : 通过 BrowserPageHost 创建
 ```
 
+## 主题与自定义样式
+
+`Html5View`、`Html5Viewer`、`WebViewer` 和 `WebBrowser` 默认随 AwAUI 宿主切换浅色、深色和高对比度。设置实例的 `ThemeStyle` 可以局部覆盖 AwAUI CSS 变量，也可以通过 `color-scheme` 固定配色。运行时修改立即应用，当前页面无需重新加载。
+
+```csharp
+using Shone;
+
+// 只调整圆角和间距，配色继续跟随系统。
+var browser = new WebBrowser { ThemeStyle = "--html5-radius:8px;--html5-gap:8px;" };
+
+// 固定深色，并成对指定页面底色和文字色。
+browser.ThemeStyle = "color-scheme:dark;--html5-canvas:#182334;--html5-text:#eef5ff;";
+browser.ThemeStyle = null; // 恢复宿主主题
+```
+
+| 区域 | 可覆盖的 CSS 变量 |
+| --- | --- |
+| 页面和滚动条 | `--html5-canvas`、`--html5-text`、`--html5-scroll-track`、`--html5-scroll-thumb` |
+| 工具栏和状态栏 | `--html5-chrome`、`--html5-chrome-text`、`--html5-gap`、`--html5-padding`、`--html5-status-size` |
+| 按钮和输入框 | `--html5-control`、`--html5-control-text`、`--html5-field`、`--html5-field-text`、`--html5-hover`、`--html5-pressed` |
+| 菜单和对话框 | `--html5-surface`、`--html5-surface-text`、`--html5-muted`、`--html5-error` |
+| 边框和强调色 | `--html5-border`、`--html5-radius`、`--html5-accent`、`--html5-accent-text` |
+
+菜单使用当前实例的样式。`WebDialog` 和配套对话框在创建时继承打开它们的实例设置。自研引擎把页面配色用作默认值，并保留网页明确指定的颜色。页面可使用 `color-scheme: light dark`、`Canvas`、`CanvasText`、`light-dark()` 和 `prefers-color-scheme` 响应主题变化。系统 WebView2 内的网页配色由 WebView2 管理。
+
 ## 运行示例
 
 桌面 Demo 位于 `samples/Shone.DemoBrowser`。示例面向 Windows x64，使用硬件 D3D11 和 WebView2；先初始化仓库子模块，再启动：
 
 ```powershell
 git submodule update --init --recursive
-dotnet run --project samples/Shone.DemoBrowser
+dotnet run --project samples/Shone.DemoBrowser/Shone.DemoBrowser.csproj
 ```
 
 Demo 包含本地 HTML 页面和浏览器界面，可用于体验页面渲染与交互。界面中的网络页面加载由 Demo 自身的宿主实现负责；它不是可直接用于生产环境的通用网络策略配置。
